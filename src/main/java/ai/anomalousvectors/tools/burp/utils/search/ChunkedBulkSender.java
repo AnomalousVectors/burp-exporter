@@ -245,7 +245,7 @@ public final class ChunkedBulkSender {
             int maxBatch,
             long maxBytes,
             long maxWaitMs) {
-        RuntimeConfig.ExportRunToken token = RuntimeConfig.currentExportRunToken();
+        RuntimeConfig.ExportRunToken token = ExportRunContext.captureToken();
         if (!RuntimeConfig.isExportRunActive(token)) {
             return new Result(0, 0, 0L, 0L);
         }
@@ -504,6 +504,9 @@ public final class ChunkedBulkSender {
             }
             int attempted = attemptedRef.get();
             long attemptedBytes = attemptedBytesRef.get();
+            if (ExportRunContext.isStale()) {
+                return failedResult(attempted, attemptedBytes, attemptedTrafficRoutes);
+            }
             if (status < 200 || status >= 300) {
                 Logger.logDebug(RuntimeConfig.searchDestinationLogPrefix()
                         + " ChunkedBulkSender bulk request failed: "

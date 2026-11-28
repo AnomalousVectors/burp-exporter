@@ -39,6 +39,10 @@ import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
  * ({@link BatchSizeController}), adaptive payload budget ({@link BulkByteBudget}, initially about
  * 1 MiB and capped at 5 MiB), and a 100-millisecond flush-age target. Shared
  * live HTTP, WebSocket, and streaming-recovery producers use this delivery path.</p>
+ *
+ * <p>Admission captures its originating run before preparation. The delivery worker retains that
+ * context through Files and database completion, so late work cannot consume a later run's queue
+ * or apply its delivery outcomes to the later run's counters and adaptive controls.</p>
  */
 public final class TrafficExportQueue {
     /** Serializes run-fenced admission with Stop's discard, never document preparation. */
@@ -254,27 +258,35 @@ public final class TrafficExportQueue {
      * Offers a traffic document when export sinks are active.
      *
      * <p>Uses the same synchronous preparation and spill admission as {@link #offer(Map)}.</p>
+     * <p>A run change during preparation or admission rejects the retired offer.</p>
      *
      * @param document document to enqueue; {@code null} is ignored
      * @return {@code true} when the document was queued or spilled; {@code false} when it was dropped
      */
     public static boolean offerAccepted(Map<String, Object> document) {
-        return offerAccepted(document, TrafficRouteBucket.fromDocument(document));
+        return offerAccepted(document, null);
     }
 
     static boolean offerAccepted(
             Map<String, Object> document, TrafficRouteBucket.Route route) {
-        if (document == null) {
+        var token = ExportRunContext.captureToken();
+        return ExportRunContext.call(token, () -> offerForRun(document, route, token));
+    }
+
+    private static boolean offerForRun(Map<String, Object> document,
+            TrafficRouteBucket.Route route, RuntimeConfig.ExportRunToken token) {
+        if (document == null || !RuntimeConfig.isExportRunActive(token)) {
             return false;
         }
         TrafficRouteBucket.Route resolvedRoute = route == null
                 ? TrafficRouteBucket.fromDocument(document)
                 : route;
-        if (!isRouteCurrentlyEnabled(resolvedRoute)) {
+        if (!RuntimeConfig.isExportRunActive(token) || !isRouteCurrentlyEnabled(resolvedRoute)) {
             return false;
         }
-        if (!spillQueue.canAcceptBytes(1L)
-                && !ExportAdmissionController.memAccepts(queueBytesHeld.get(), 1L)) {
+        if (!ExportAdmissionController.memAccepts(queueBytesHeld.get(), 1L)
+                && !spillQueue.canAcceptBytes(1L)) {
+            if (ExportRunContext.isStale()) return false;
             ExportAdmissionController.noteSpillFullReject();
             ExportStats.recordTrafficQueueDrop(1);
             ExportStats.recordTrafficSpillDrop(1);
@@ -283,7 +295,8 @@ public final class TrafficExportQueue {
             return false;
         }
         TrafficQueueEntry entry = TrafficQueueEntry.from(document, resolvedRoute);
-        return offerEntry(entry);
+        return offerEntry(entry, () -> RuntimeConfig.isExportRunActive(token)
+                && isRouteCurrentlyEnabled(resolvedRoute));
     }
 
     /**
@@ -294,17 +307,7 @@ public final class TrafficExportQueue {
      * disk I/O, preventing delayed old-run preparation from refilling a stopped or newer run.</p>
      */
     static boolean offerForRun(Map<String, Object> document, RuntimeConfig.ExportRunToken token) {
-        if (!RuntimeConfig.isExportRunActive(token)) {
-            return false;
-        }
-        TrafficRouteBucket.Route route = TrafficRouteBucket.fromDocument(document);
-        TrafficQueueEntry entry = TrafficQueueEntry.from(document, route);
-        return offerEntry(entry, () -> RuntimeConfig.isExportRunActive(token)
-                && isRouteCurrentlyEnabled(route));
-    }
-
-    private static boolean offerEntry(TrafficQueueEntry entry) {
-        return offerEntry(entry, () -> true);
+        return ExportRunContext.call(token, () -> offerForRun(document, null, token));
     }
 
     private static boolean offerEntry(TrafficQueueEntry entry,
@@ -325,7 +328,8 @@ public final class TrafficExportQueue {
         }
         // Disk admission owns its own fence. Never hold the memory/run lock during file I/O.
         TrafficSpillFileQueue.OfferResult spillResult = spillQueue.offerDetailed(entry, ownerActive);
-        if (spillResult == TrafficSpillFileQueue.OfferResult.REJECTED_STALE) return false;
+        if (spillResult == TrafficSpillFileQueue.OfferResult.REJECTED_STALE
+                || !ownerActive.getAsBoolean()) return false;
         if (spillResult == TrafficSpillFileQueue.OfferResult.QUEUED) {
             ExportStats.recordTrafficSpillEnqueued(1);
             OVERFLOW_LOGS.record("spill_queued", 1, TrafficExportQueue::overflowContext);
@@ -439,12 +443,18 @@ public final class TrafficExportQueue {
     }
 
     private static void startWorkerIfNeeded() {
-        if (drainDisabledForTests) {
+        var token = RuntimeConfig.currentExportRunToken();
+        if (drainDisabledForTests || !RuntimeConfig.isExportRunActive(token)) {
             return;
         }
         if (workerStarted.compareAndSet(false, true)) {
             long generation = workerGeneration.incrementAndGet();
-            Thread t = new Thread(() -> TrafficExportQueue.drainLoop(generation), "burp-exporter-traffic-export");
+            // Scope the whole worker, not just transport: returned outcomes, Files-only writes
+            // and adaptive controls must still belong to this run after a blocking call.
+            Thread t = new Thread(() -> ExportRunContext.call(token, () -> {
+                drainLoop(generation);
+                return null;
+            }), "burp-exporter-traffic-export");
             t.setDaemon(true);
             synchronized (TrafficExportQueue.class) {
                 drainWorker = t;
@@ -549,7 +559,7 @@ public final class TrafficExportQueue {
             }
             BatchSizeController batchController = BatchSizeController.getInstance();
             while (true) {
-                if (isStopRequested(generation)) {
+                if (isStopRequested(generation) || ExportRunContext.isStale()) {
                     break;
                 }
                 RuntimeConfig.TrafficExportGate trafficGate = RuntimeConfig.trafficExportGate();
@@ -599,14 +609,14 @@ public final class TrafficExportQueue {
                     Thread.currentThread().interrupt();
                     break;
                 }
-                if (isStopRequested(generation)) {
+                if (isStopRequested(generation) || ExportRunContext.isStale()) {
                     break;
                 }
                 if (fileOnly) {
                     activeDrainBatches.incrementAndGet();
                     try {
                         FileOnlyDrainResult result = drainToFileOnly(maxBatch, maxBytes);
-                        if (result.attemptedCount == 0) {
+                        if (result.attemptedCount == 0 || ExportRunContext.isStale()) {
                             continue;
                         }
                         batchController.recordSuccess(result.attemptedCount);
@@ -624,7 +634,7 @@ public final class TrafficExportQueue {
                             queue, maxBatch, maxBytes, BATCH_MAX_WAIT_MS);
                     long durationMs = (System.nanoTime() - startNs) / 1_000_000;
 
-                    if (result.attemptedCount == 0) {
+                    if (result.attemptedCount == 0 || ExportRunContext.isStale()) {
                         continue;
                     }
                     applyBulkOutcome(result, durationMs, maxBatch);
@@ -687,7 +697,7 @@ public final class TrafficExportQueue {
      * Applies index-level and per-route accounting for a streaming bulk push outcome.
      *
      * <p>Package-private for unit-test access; production callers invoke it from
-     * {@link #drainLoop()} once per completed bulk. Delegates index-level counters and the
+     * the run-scoped drain worker once per completed bulk. Delegates index-level counters and the
      * panel-warn/last-error on partial failure to
      * {@link BulkOutcomeRecorder#record(String, String, String, int, int, boolean)}, then
      * layers per-tool-type and per-source counts derived from {@link ChunkedBulkSender.Result}.
@@ -736,14 +746,14 @@ public final class TrafficExportQueue {
      * @param targetDocs desired minimum queued docs before bulk send
      */
     private static void refillFromSpill(int targetDocs) {
-        if (!ExportAdmissionController.shouldRefillFromSpill()) {
+        if (ExportRunContext.isStale() || !ExportAdmissionController.shouldRefillFromSpill()) {
             return;
         }
         while (queue.size() < targetDocs) {
-            if (!ExportAdmissionController.shouldRefillFromSpill()) {
+            if (ExportRunContext.isStale() || !ExportAdmissionController.shouldRefillFromSpill()) {
                 return;
             }
-            TrafficQueueEntry entry = spillQueue.pollEntry();
+            TrafficQueueEntry entry = spillQueue.pollEntry(ExportRunContext::allowsRunMutation);
             if (entry == null) {
                 return;
             }
@@ -751,13 +761,15 @@ public final class TrafficExportQueue {
                 continue;
             }
             if (!queue.offerWithinBudget(entry)) {
-                TrafficSpillFileQueue.OfferResult spillResult = spillQueue.offerDetailed(entry);
+                TrafficSpillFileQueue.OfferResult spillResult = spillQueue.offerDetailed(
+                        entry, ExportRunContext::allowsRunMutation);
+                if (ExportRunContext.isStale()) return;
                 if (spillResult != TrafficSpillFileQueue.OfferResult.QUEUED) {
                     recordSpillRejection(spillResult, true);
                 }
                 return;
             }
-            ExportStats.recordTrafficSpillDequeued(1);
+            if (!ExportRunContext.isStale()) ExportStats.recordTrafficSpillDequeued(1);
         }
     }
 
@@ -775,7 +787,7 @@ public final class TrafficExportQueue {
         int attempted = 0;
         long exportedBytes = 0;
         List<PreparedExportDocument> batch = new ArrayList<>(Math.max(1, maxBatch));
-        while (attempted < maxBatch && exportedBytes < maxBytes) {
+        while (!ExportRunContext.isStale() && attempted < maxBatch && exportedBytes < maxBytes) {
             TrafficQueueEntry entry;
             try {
                 entry = attempted == 0
@@ -835,7 +847,7 @@ public final class TrafficExportQueue {
     private static boolean awaitInitialWarmup(long generation) {
         long deadline = System.currentTimeMillis() + STARTUP_GRACE_MAX_MS;
         while (System.currentTimeMillis() < deadline) {
-            if (isStopRequested(generation)) {
+            if (isStopRequested(generation) || ExportRunContext.isStale()) {
                 return false;
             }
             if (!RuntimeConfig.isExportReady()) {
@@ -856,7 +868,9 @@ public final class TrafficExportQueue {
     }
 
     private static void spillRequeuedEntry(TrafficQueueEntry entry) {
-        TrafficSpillFileQueue.OfferResult spillResult = spillQueue.offerDetailed(entry);
+        TrafficSpillFileQueue.OfferResult spillResult = spillQueue.offerDetailed(
+                entry, ExportRunContext::allowsRunMutation);
+        if (ExportRunContext.isStale()) return;
         if (spillResult == TrafficSpillFileQueue.OfferResult.QUEUED) {
             ExportStats.recordTrafficSpillEnqueued(1);
             return;
@@ -884,6 +898,12 @@ public final class TrafficExportQueue {
         }
 
         private boolean offerWithinBudget(TrafficQueueEntry entry) {
+            synchronized (RUN_ADMISSION) {
+                return !ExportRunContext.isStale() && offerOwned(entry);
+            }
+        }
+
+        private boolean offerOwned(TrafficQueueEntry entry) {
             long bytes = entryBytes(entry);
             if (!reserveWithinBudget(bytes)) {
                 return false;
@@ -914,16 +934,28 @@ public final class TrafficExportQueue {
 
         @Override
         public TrafficQueueEntry poll() {
-            TrafficQueueEntry entry = super.poll();
-            recordDequeuedBytes(entry);
-            return entry;
+            synchronized (RUN_ADMISSION) {
+                if (ExportRunContext.isStale()) return null;
+                TrafficQueueEntry entry = super.poll();
+                recordDequeuedBytes(entry);
+                return entry;
+            }
         }
 
         @Override
         public TrafficQueueEntry poll(long timeout, TimeUnit unit) throws InterruptedException {
-            TrafficQueueEntry entry = super.poll(timeout, unit);
-            recordDequeuedBytes(entry);
-            return entry;
+            // Wait outside the discard lock, then check ownership under the same lock as
+            // dequeue. A stopped waiter must never remove a later run's entry.
+            long deadline = System.nanoTime() + unit.toNanos(timeout);
+            while (!ExportRunContext.isStale()) {
+                if (Thread.interrupted()) throw new InterruptedException();
+                TrafficQueueEntry entry = poll();
+                if (entry != null) return entry;
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0L) return null;
+                awaitEntry(Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remaining)));
+            }
+            return null;
         }
 
         @Override

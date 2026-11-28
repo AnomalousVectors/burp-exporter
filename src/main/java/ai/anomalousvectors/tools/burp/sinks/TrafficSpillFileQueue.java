@@ -30,6 +30,7 @@ import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.Version;
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.ExportPressureLogThrottler;
 import ai.anomalousvectors.tools.burp.utils.DiskSpaceGuard;
 import ai.anomalousvectors.tools.burp.utils.ManagedDiskPaths;
@@ -298,6 +299,7 @@ final class TrafficSpillFileQueue {
 
     // Keep repeated storage failures visible without emitting captured JSON or one log per item.
     private void logFailure(String reason, Exception failure) {
+        if (ExportRunContext.isStale()) return;
         failures.record(reason, 1, () -> "error=" + failure.getClass().getSimpleName()
                 + "; affected traffic could not be retained in spill storage.");
     }
@@ -328,9 +330,14 @@ final class TrafficSpillFileQueue {
     }
 
     TrafficQueueEntry pollEntry() {
+        return pollEntry(() -> true);
+    }
+
+    /** Checks the caller's run under the spill lock before removing any queued file. */
+    TrafficQueueEntry pollEntry(java.util.function.BooleanSupplier ownerActive) {
         lock.lock();
         try {
-            while (!files.isEmpty()) {
+            while (ownerActive.getAsBoolean() && !files.isEmpty()) {
                 byte[] payload = readAndRemoveSpill(files.removeFirst());
                 if (payload == null) {
                     continue;
@@ -713,6 +720,7 @@ final class TrafficSpillFileQueue {
     }
 
     private void recordReadDrop(String reason, String logReason, Exception failure) {
+        if (ExportRunContext.isStale()) return;
         ExportStats.recordTrafficSpillDrop(1);
         ExportStats.recordTrafficDropReason(reason, 1);
         logFailure(logReason, failure);

@@ -87,6 +87,7 @@ public final class FileExportService {
             return;
         }
 
+        if (ExportRunContext.isStale()) return;
         FileExportStats.recordLastError(document.indexKey(), null);
         long written = 0L;
         if (jsonl != null) {
@@ -177,6 +178,7 @@ public final class FileExportService {
         }
 
         long startedAtMs = System.currentTimeMillis();
+        if (ExportRunContext.isStale()) return;
         FileExportStats.recordLastError(first.indexKey(), null);
         long written = 0L;
         if (jsonl != null) {
@@ -404,6 +406,7 @@ public final class FileExportService {
     }
 
     private static void recordFailure(PreparedExportDocument document, String message) {
+        if (ExportRunContext.isStale()) return;
         FileExportStats.recordFailure(document.indexKey(), 1);
         if (FileExportStats.getLastError(document.indexKey()) == null) {
             FileExportStats.recordLastError(document.indexKey(), message);
@@ -526,6 +529,7 @@ public final class FileExportService {
 
         synchronized boolean registerArtifact(
                 String indexKey, FileUtil.CreateResult created) {
+            if (ExportRunContext.isStale()) return false;
             if (created == null
                     || created.status() == FileUtil.Status.FAILED
                     || created.path() == null) {
@@ -534,6 +538,7 @@ public final class FileExportService {
             Path path = created.path().toAbsolutePath().normalize();
             try {
                 ArtifactSnapshot snapshot = snapshot(path);
+                if (ExportRunContext.isStale()) return false;
                 ArtifactState artifact =
                         new ArtifactState(indexKey, path, snapshot.identity(), snapshot.size());
                 artifacts.put(path, artifact);
@@ -553,7 +558,7 @@ public final class FileExportService {
         }
 
         synchronized boolean verifyBeforeAppend(Path path, String indexKey) {
-            if (globallyDisabled) {
+            if (globallyDisabled || ExportRunContext.isStale()) {
                 return false;
             }
             Path normalized = path.toAbsolutePath().normalize();
@@ -564,6 +569,7 @@ public final class FileExportService {
                         Files.createFile(normalized);
                     }
                     ArtifactSnapshot snapshot = snapshot(normalized);
+                    if (ExportRunContext.isStale()) return false;
                     artifact = new ArtifactState(
                             indexKey, normalized, snapshot.identity(), snapshot.size());
                     artifacts.put(normalized, artifact);
@@ -675,6 +681,7 @@ public final class FileExportService {
         }
 
         synchronized void disableAll(String reason, boolean continueOpensearch) {
+            if (ExportRunContext.isStale()) return;
             String suffix = continueOpensearch && !RuntimeConfig.searchBaseUrl().isBlank()
                     ? " " + RuntimeConfig.searchDestinationDisplayName() + " export continues."
                     : "";
@@ -781,6 +788,7 @@ public final class FileExportService {
         }
 
         private void disableForIntegrity(String indexKey, String reason) {
+            if (ExportRunContext.isStale()) return;
             FileExportStats.recordArtifactIntegrityFailure(indexKey, reason);
             disableAll(reason, true);
         }

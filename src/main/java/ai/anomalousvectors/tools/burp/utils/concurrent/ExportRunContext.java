@@ -6,10 +6,11 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 
 /**
- * Propagates export-run ownership through queued logs, reporters, and snapshot I/O.
+ * Propagates export-run ownership through queued logs, reporters, and destination delivery.
  *
- * <p>Unscoped live and shutdown paths remain allowed. Snapshot flush tasks install their captured
- * token so downstream accounting can reject a late outcome after Stop or a subsequent Start.</p>
+ * <p>Unscoped shutdown paths remain allowed. Snapshot flush tasks and traffic workers install
+ * their captured token so downstream accounting can reject a late outcome after Stop or a
+ * subsequent Start. Live producers capture ownership before deferred preparation.</p>
  *
  * <p>The context is thread-local and is not inherited by child threads. Its methods are safe to
  * call concurrently because each thread owns its own context value.</p>

@@ -167,7 +167,7 @@ class WorkerShutdownTest {
     }
 
     @Test
-    void invalidatedTrafficRun_waitsWithoutRepeatedDestinationLookups() throws Exception {
+    void invalidatedTrafficRun_retiresWorkerWithoutRepeatedDestinationLookups() throws Exception {
         MontoyaApi previousApi = MontoyaApiProvider.get();
         MontoyaApi api = mock(MontoyaApi.class);
         CountDownLatch firstLookup = new CountDownLatch(1);
@@ -196,19 +196,23 @@ class WorkerShutdownTest {
             TrafficExportQueueTestSupport.configureRunningTraffic(List.of("scanner"));
             MontoyaApiProvider.set(api);
             callStatic(TrafficExportQueue.class, "startWorkerIfNeeded");
+            Thread previous = getStatic(TrafficExportQueue.class, "drainWorker", Thread.class);
             assertThat(firstLookup.await(5, TimeUnit.SECONDS)).isTrue();
 
             RuntimeConfig.invalidateExportRun();
 
             assertThat(RuntimeConfig.isExportReady()).isTrue();
-            assertThat(repeatedInactiveLookup.await(300, TimeUnit.MILLISECONDS))
-                    .as("An invalidated run must wait rather than retry an immediately skipped bulk")
-                    .isFalse();
+            previous.join(1_000L);
+            assertThat(previous.isAlive()).as("An invalidated run retires its worker").isFalse();
+            assertThat(repeatedInactiveLookup.getCount()).isEqualTo(1L);
 
             RuntimeConfig.setExportRunning(false);
             replacementStarted.set(true);
             RuntimeConfig.setExportRunning(true);
-            assertThat(resumedLookup.await(1, TimeUnit.SECONDS))
+            callStatic(TrafficExportQueue.class, "startWorkerIfNeeded");
+            assertThat(getStatic(TrafficExportQueue.class, "drainWorker", Thread.class))
+                    .isNotSameAs(previous);
+            assertThat(resumedLookup.await(5, TimeUnit.SECONDS))
                     .as("A replacement run must resume normal destination polling")
                     .isTrue();
         } finally {

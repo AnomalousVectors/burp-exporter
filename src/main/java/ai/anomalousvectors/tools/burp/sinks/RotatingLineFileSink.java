@@ -14,6 +14,7 @@ import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.DiskSpaceGuard;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
 
 /**
@@ -91,7 +92,7 @@ abstract class RotatingLineFileSink implements FileSink {
      * @return appended byte count, or {@code 0} when no complete append occurred
      */
     protected long appendBytes(byte[] bytes) {
-        if (bytes == null || bytes.length == 0) {
+        if (bytes == null || bytes.length == 0 || ExportRunContext.isStale()) {
             return 0L;
         }
         try {
@@ -102,11 +103,14 @@ abstract class RotatingLineFileSink implements FileSink {
                 return 0L;
             }
             DiskSpaceGuard.ensureWritable(target, bytes.length, "file export");
+            if (ExportRunContext.isStale()) return 0L;
             long written = appendBytesWithRetries(target, bytes);
+            if (ExportRunContext.isStale()) return written;
             FileExportService.recordArtifactAppend(
                     rootDirectory, indexName, indexKey, extension, written);
             return written;
         } catch (IOException e) {
+            if (ExportRunContext.isStale()) return 0L;
             Logger.logError("[Files] Write failed for " + indexName + extension + ": " + DiagnosticText.exceptionMessage(e));
             FileExportStats.recordLastError(indexKey, summarize(e));
             return 0L;
@@ -125,6 +129,7 @@ abstract class RotatingLineFileSink implements FileSink {
         IOException lastFailure = null;
         int attemptsMade = 0;
         for (int attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
+            if (ExportRunContext.isStale()) return 0L;
             attemptsMade = attempt;
             long originalSize = -1L;
             try {
@@ -133,7 +138,11 @@ abstract class RotatingLineFileSink implements FileSink {
                 return bytes.length;
             } catch (IOException e) {
                 lastFailure = e;
-                if (!restoreOriginalSize(target, originalSize) || attempt >= MAX_WRITE_ATTEMPTS) {
+                // Restore a partial append even after retirement, but do not retry it or
+                // publish its failure into the successor run.
+                boolean restored = restoreOriginalSize(target, originalSize);
+                if (ExportRunContext.isStale()) return 0L;
+                if (!restored || attempt >= MAX_WRITE_ATTEMPTS) {
                     break;
                 }
                 Logger.logWarnPanelOnly("[Files] Write retry "
@@ -146,6 +155,7 @@ abstract class RotatingLineFileSink implements FileSink {
                     Thread.currentThread().interrupt();
                     break;
                 }
+                if (ExportRunContext.isStale()) return 0L;
                 FileExportStats.recordRetryAttempt(indexKey, 1);
             }
         }

@@ -18,6 +18,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -62,6 +66,59 @@ class RepeaterTabsIndexReporterTest {
     private static void resetReporterStateAndDrainEdt() throws Exception {
         RepeaterTabsIndexReporter.clearSessionState();
         SwingUtilities.invokeAndWait(() -> { });
+    }
+
+    @Test
+    void delayedTabBuild_cannotQueueOrSuppressSameTabInNextRun() throws Exception {
+        ConfigState.State previousState = RuntimeConfig.getState();
+        boolean previousRunning = RuntimeConfig.isExportRunning();
+        CountDownLatch building = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Void> completion = null;
+        try {
+            TrafficExportQueue.setDrainDisabledForTests(true);
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater_tabs"));
+            HttpRequestResponse exchange = scopedRepeaterRequestResponse("https://example.test/tab");
+            HttpRequest request = exchange.request();
+            when(exchange.request()).thenAnswer(invocation -> {
+                building.countDown();
+                if (!release.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out releasing the tab build");
+                }
+                return request;
+            });
+            Class<?> itemType = Class.forName(
+                    "ai.anomalousvectors.tools.burp.sinks.RepeaterTabsIndexReporter$CapturedRepeaterItem");
+            Constructor<?> constructor = itemType.getDeclaredConstructor(
+                    String.class, String.class, HttpRequestResponse.class, long.class, String.class, String.class);
+            constructor.setAccessible(true);
+            Object item = constructor.newInstance("slot-1", "fingerprint", exchange, 1L, "Tab", null);
+            completion = CompletableFuture.runAsync(() ->
+                    callStatic(RepeaterTabsIndexReporter.class, "queueForCurrentRun", item));
+            assertThat(building.await(5, TimeUnit.SECONDS)).isTrue();
+            RuntimeConfig.setExportRunning(false);
+            RepeaterTabsIndexReporter.clearRunState();
+            TrafficExportQueue.clearPendingWork();
+            RuntimeConfig.setExportRunning(true);
+            release.countDown();
+            completion.get(5, TimeUnit.SECONDS);
+            assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+            Set<?> queued = getStatic(RepeaterTabsIndexReporter.class, "QUEUED_FOR_EXPORT", Set.class);
+            assertThat(queued).isEmpty();
+
+            callStatic(RepeaterTabsIndexReporter.class, "queueForCurrentRun", item);
+            assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
+        } finally {
+            release.countDown();
+            if (completion != null) completion.get(5, TimeUnit.SECONDS);
+            RuntimeConfig.setExportRunning(false);
+            TrafficExportQueue.setDrainDisabledForTests(false);
+            TrafficExportQueue.stopWorker();
+            TrafficExportQueue.clearPendingWork();
+            RepeaterTabsIndexReporter.clearRunState();
+            RuntimeConfig.updateState(previousState);
+            RuntimeConfig.setExportRunning(previousRunning);
+        }
     }
 
     @Test

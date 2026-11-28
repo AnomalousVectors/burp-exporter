@@ -28,6 +28,7 @@ import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import ai.anomalousvectors.tools.burp.utils.ScopeFilter;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.export.BulkPushOutcome;
 import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
@@ -74,7 +75,7 @@ public final class RepeaterTabsIndexReporter {
     private static final int STARTUP_EXPORT_SUMMARY_WAIT_MS = 5_000;
     private static final int STARTUP_DUPLICATE_SLOT_TRACE_LIMIT = 3;
     private static final Map<String, CapturedRepeaterItem> CAPTURED = new ConcurrentHashMap<>();
-    private static final Set<String> QUEUED_FOR_EXPORT = ConcurrentHashMap.newKeySet();
+    private static volatile Set<String> QUEUED_FOR_EXPORT = ConcurrentHashMap.newKeySet();
     private static final Set<String> SCOPE_FILTERED_FOR_EXPORT = ConcurrentHashMap.newKeySet();
     private static final Set<String> STARTUP_TRACE_LOGGED = ConcurrentHashMap.newKeySet();
     private static final Set<String> STARTUP_OBSERVED_SLOTS = ConcurrentHashMap.newKeySet();
@@ -248,7 +249,7 @@ public final class RepeaterTabsIndexReporter {
         STARTUP_METADATA_SUMMARY.clear();
         STARTUP_SLOT_TO_FINGERPRINT.clear();
         STARTUP_DUPLICATE_SLOT_TRACE_COUNTS.clear();
-        QUEUED_FOR_EXPORT.clear();
+        QUEUED_FOR_EXPORT = ConcurrentHashMap.newKeySet();
         SCOPE_FILTERED_FOR_EXPORT.clear();
         setCurrentStartupSelectionMetadata(null);
         currentStartupSessionId = RepeaterMetadataTraceLabels.NONE;
@@ -908,6 +909,12 @@ public final class RepeaterTabsIndexReporter {
      *
      */
     private static void queueForCurrentRun(CapturedRepeaterItem item) {
+        ExportRunToken token = ExportRunContext.captureToken();
+        ExportRunContext.run(token, () -> queueForRun(item, token, QUEUED_FOR_EXPORT));
+    }
+
+    private static void queueForRun(CapturedRepeaterItem item, ExportRunToken token,
+            Set<String> queued) {
         boolean exportRunning = RuntimeConfig.isExportRunning();
         boolean anyTrafficEnabled = RuntimeConfig.isAnyTrafficExportEnabled();
         boolean repeaterTabsEnabled = RuntimeConfig.isTrafficToolTypeEnabled(TOOL_TYPE_KEY);
@@ -916,7 +923,7 @@ public final class RepeaterTabsIndexReporter {
                 || !exportRunning
                 || !anyTrafficEnabled
                 || !repeaterTabsEnabled
-                || QUEUED_FOR_EXPORT.contains(item.captureKey)) {
+                || queued.contains(item.captureKey)) {
             return;
         }
         Map<String, Object> document;
@@ -926,15 +933,18 @@ public final class RepeaterTabsIndexReporter {
                     item.repeaterTabName,
                     item.repeaterGroupName);
         } catch (RuntimeException e) {
+            if (ExportRunContext.isStale()) return;
             Logger.logErrorPanelOnly("[RepeaterTabs] Failed to build traffic document for captured tab: "
                     + summarizeThrowable(e));
             return;
         }
+        if (!RuntimeConfig.isExportRunActive(token) || queued != QUEUED_FOR_EXPORT) return;
         if (document == null) {
             recordScopeSkipIfFiltered(item);
             return;
         }
-        if (!QUEUED_FOR_EXPORT.add(item.captureKey)) {
+        // Retired builds can only touch their original set, never suppress a new run's tab.
+        if (!queued.add(item.captureKey)) {
             return;
         }
         Logger.logTrace("[RepeaterTabs] Queued captured tab for export captureKey="
@@ -944,7 +954,7 @@ public final class RepeaterTabsIndexReporter {
                 + " tab=" + safeLogValue(item.repeaterTabName)
                 + " group=" + safeLogValue(item.repeaterGroupName)
                 + " path=" + safeLogValue(document.get("path") == null ? null : String.valueOf(document.get("path"))));
-        TrafficExportQueue.offer(document);
+        TrafficExportQueue.offerForRun(document, token);
     }
 
     private static boolean shouldCaptureForCurrentRun(String capturePath) {
