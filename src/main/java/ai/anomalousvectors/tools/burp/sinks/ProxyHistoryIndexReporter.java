@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
@@ -97,7 +98,7 @@ public final class ProxyHistoryIndexReporter {
                     "ProxyHistory",
                     () -> runStartupBacklogSlice(apiRef, token));
         } catch (Exception e) {
-            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            String msg = DiagnosticText.exceptionMessage(e);
             Logger.logWarnPanelOnly("[SnapshotExport] ProxyHistory: push failed: " + msg);
         }
     }

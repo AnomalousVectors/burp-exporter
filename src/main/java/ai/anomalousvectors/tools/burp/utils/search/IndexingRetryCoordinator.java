@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.sinks.ExportReporterLifecycle;
 import ai.anomalousvectors.tools.burp.sinks.SearchRecoveryBootstrap;
 import ai.anomalousvectors.tools.burp.sinks.TrafficRouteBucket;
@@ -893,7 +894,7 @@ public final class IndexingRetryCoordinator {
         consecutiveFailures.set(0);
         String detail = status == null || status.message() == null || status.message().isBlank()
                 ? "capacity pressure"
-                : SearchDiagnosticText.singleLine(status.message(), 180);
+                : DiagnosticText.singleLine(status.message(), 180);
         BulkRateLimitBackoff.noteCapacityProbeFailure(detail);
         int queued = queue.totalSize();
         Logger.logWarnPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
@@ -1144,7 +1145,7 @@ public final class IndexingRetryCoordinator {
         SearchRecoveryBootstrap.RecoveryPreparation preparation =
                 recoveryPreparer.prepare(baseUrl, identityChanged, token);
         if (!preparation.ready()) {
-            authorizationFailureDetail = SearchDiagnosticText.singleLine(preparation.detail(), 180);
+            authorizationFailureDetail = DiagnosticText.singleLine(preparation.detail(), 180);
             scheduleNextAuthorizationProbe(attempt);
             Logger.logWarnPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
                     + " Authorization returned, but index revalidation is not ready:"
@@ -1214,7 +1215,7 @@ public final class IndexingRetryCoordinator {
         if (status == null || status.message() == null || status.message().isBlank()) {
             return "authorization rejected";
         }
-        return SearchDiagnosticText.singleLine(status.message(), 180);
+        return DiagnosticText.singleLine(status.message(), 180);
     }
 
     private static String normalizeClusterUuid(String clusterUuid) {
@@ -1407,10 +1408,10 @@ public final class IndexingRetryCoordinator {
         String cause = "unknown";
         if (result != null && result.failedItems != null && !result.failedItems.isEmpty()) {
             SearchClientWrapper.FailedItem first = result.failedItems.get(0);
-            String type = SearchDiagnosticText.singleLine(first.type(), 80);
-            String reason = SearchDiagnosticText.singleLine(first.reason(), 160);
+            String type = DiagnosticText.singleLine(first.type(), 80);
+            String reason = DiagnosticText.singleLine(first.reason(), 160);
             cause = type.isEmpty() ? reason : (reason.isEmpty() ? type : type + ": " + reason);
-            cause = SearchDiagnosticText.singleLine(cause, 160);
+            cause = DiagnosticText.singleLine(cause, 160);
         } else if (result != null && result.breakdown() != null && result.breakdown().failed() > 0) {
             cause = "bulk_item_failures=" + result.breakdown().failed();
         } else {
@@ -1648,7 +1649,7 @@ public final class IndexingRetryCoordinator {
         if (previous != null && !previous.isBlank() && queue.totalSize() > 0) {
             Logger.logInfoPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
                     + " Retry drain destination updated while backlog exists: "
-                    + previous + " -> " + baseUrl);
+                    + DiagnosticText.value(previous) + " -> " + DiagnosticText.value(baseUrl));
         }
     }
 

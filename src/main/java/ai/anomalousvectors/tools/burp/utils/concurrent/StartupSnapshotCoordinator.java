@@ -9,6 +9,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
@@ -419,7 +420,7 @@ public final class StartupSnapshotCoordinator {
                     step.work().run();
                 } catch (RuntimeException e) {
                     if (RuntimeConfig.isExportRunActive(step.token())) {
-                        String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                        String msg = DiagnosticText.exceptionMessage(e);
                         Logger.logWarnPanelOnly("[StartupExport] " + step.name() + " failed: " + msg);
                     }
                 }

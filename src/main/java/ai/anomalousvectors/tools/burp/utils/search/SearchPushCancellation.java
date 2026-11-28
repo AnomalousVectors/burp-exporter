@@ -1,5 +1,6 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 
@@ -102,7 +103,7 @@ public final class SearchPushCancellation {
             root = root.getCause();
         }
         String message = root.getMessage();
-        return SearchDiagnosticText.singleLine(
+        return DiagnosticText.singleLine(
                 message == null ? root.getClass().getSimpleName() : message,
                 512);
     }

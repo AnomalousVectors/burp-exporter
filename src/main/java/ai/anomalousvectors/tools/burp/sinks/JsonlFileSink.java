@@ -5,6 +5,7 @@ import java.util.List;
 
 import tools.jackson.core.JacksonException;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.export.ExportLineCodec;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
@@ -21,7 +22,7 @@ final class JsonlFileSink extends RotatingLineFileSink {
         try {
             return List.of(ExportLineCodec.jsonDocumentLine(document.document()));
         } catch (JacksonException e) {
-            Logger.logError("[Files] JSONL serialize failed for " + document.indexName() + ": " + e.getMessage());
+            Logger.logError("[Files] JSONL serialize failed for " + document.indexName() + ": " + DiagnosticText.exceptionMessage(e));
             return List.of();
         }
     }

@@ -25,6 +25,7 @@ import tools.jackson.core.ObjectReadContext;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.Version;
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
@@ -526,7 +527,7 @@ final class TrafficSpillFileQueue {
                         + directoryPath() + ".");
             }
         } catch (IOException e) {
-            Logger.logError("[TrafficSpill] Init failed: " + e.getMessage());
+            Logger.logError("[TrafficSpill] Init failed: " + DiagnosticText.exceptionMessage(e));
         } finally {
             lock.unlock();
         }
@@ -544,7 +545,7 @@ final class TrafficSpillFileQueue {
         try {
             return extractEntry(Files.readAllBytes(file));
         } catch (IOException | JacksonException e) {
-            Logger.logError("[TrafficSpill] Purge read failed: " + e.getMessage());
+            Logger.logError("[TrafficSpill] Purge read failed: " + DiagnosticText.exceptionMessage(e));
             return null;
         }
     }

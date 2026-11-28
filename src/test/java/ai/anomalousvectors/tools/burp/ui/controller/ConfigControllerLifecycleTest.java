@@ -18,6 +18,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.WholeFileSave;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigImportReport;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigParseResult;
@@ -62,18 +63,37 @@ class ConfigControllerLifecycleTest {
 
     @ParameterizedTest
     @EnumSource(ConfigState.SearchDestination.class)
-    void testConnection_thrownProbeNormalizesAllLineBreaksInLogOnly(
+    void testConnection_thrownProbeUsesOneBoundedDetailWithinStructuredStatus(
             ConfigState.SearchDestination destination) throws Exception {
         String detail = "first\r\nsecond\rthird\nfourth\u2028fifth";
         String panelStatus = "Connection: Failed\nAuthentication: Not tested\nTrust: Not tested\n"
-                + destination.displayName() + " version: unknown\nDetails: " + detail;
+                + destination.displayName()
+                + " version: unknown\nDetails: IllegalStateException: first second third fourth fifth";
         assertConnectionResult(
                 destination,
                 (selected, url) -> { throw new IllegalStateException(detail); },
                 panelStatus,
                 "WARN",
                 "Connection: Failed; Authentication: Not tested; Trust: Not tested; "
-                        + destination.displayName() + " version: unknown; Details: first; second; third; fourth; fifth");
+                        + destination.displayName()
+                        + " version: unknown; Details: IllegalStateException: first second third fourth fifth");
+    }
+
+    @ParameterizedTest
+    @EnumSource(ConfigState.SearchDestination.class)
+    void testConnection_largeThrownDetailIsBoundedBeforeStatusAndLogging(
+            ConfigState.SearchDestination destination) throws Exception {
+        IllegalStateException failure = new IllegalStateException("remote detail ".repeat(10_000));
+        String detail = DiagnosticText.exceptionMessage(failure);
+        String statusPrefix = "Connection: Failed\nAuthentication: Not tested\nTrust: Not tested\n";
+        assertThat(detail).contains("[truncated;", "id=");
+        assertConnectionResult(
+                destination,
+                (selected, url) -> { throw failure; },
+                statusPrefix + destination.displayName() + " version: unknown\nDetails: " + detail,
+                "WARN",
+                "Connection: Failed; Authentication: Not tested; Trust: Not tested; "
+                        + destination.displayName() + " version: unknown; Details: " + detail);
     }
 
     /** Await the owned worker before checking both EDT status and synchronous log publication. */

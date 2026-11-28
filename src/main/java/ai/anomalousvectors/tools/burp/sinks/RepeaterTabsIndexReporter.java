@@ -1,5 +1,6 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.sinks.RepeaterTabMetadataHeuristics.InferenceResult;
 import ai.anomalousvectors.tools.burp.sinks.RepeaterTabMetadataHeuristics.SelectedTabSnapshot;
 import java.awt.Component;
@@ -330,7 +331,7 @@ public final class RepeaterTabsIndexReporter {
         // During startup we only want one historic capture per logical tab slot.
         // Burp can rebind the same slot through nested editors with a different
         // fingerprint, which should not produce a second export document.
-        String storedFingerprint = safeLogValue(fingerprint);
+        String storedFingerprint = RepeaterTabsCapturePolicy.safeLogValue(fingerprint);
         return STARTUP_SLOT_TO_FINGERPRINT.putIfAbsent(slotKey, storedFingerprint);
     }
 
@@ -338,7 +339,7 @@ public final class RepeaterTabsIndexReporter {
         if (slotKey == null) {
             return null;
         }
-        return STARTUP_SLOT_TO_FINGERPRINT.put(slotKey, safeLogValue(fingerprint));
+        return STARTUP_SLOT_TO_FINGERPRINT.put(slotKey, RepeaterTabsCapturePolicy.safeLogValue(fingerprint));
     }
 
     /** Opens the startup-only Repeater-tab capture window for the current run generation. */
@@ -733,8 +734,8 @@ public final class RepeaterTabsIndexReporter {
         }
         STARTUP_METADATA_SUMMARY.recordObservation(capturePath, metadata);
         String logKey = currentStartupSessionId()
-                + "|" + safeLogValue(fingerprint)
-                + "|" + safeLogValue(capturePath);
+                + "|" + RepeaterTabsCapturePolicy.safeLogValue(fingerprint)
+                + "|" + RepeaterTabsCapturePolicy.safeLogValue(capturePath);
         if (!STARTUP_TRACE_LOGGED.add(logKey)) {
             return;
         }
@@ -751,7 +752,8 @@ public final class RepeaterTabsIndexReporter {
     }
 
     private static int incrementDuplicateSlotTraceCount(String startupSlotKey, String capturePath) {
-        String counterKey = safeLogValue(startupSlotKey) + "|" + safeLogValue(capturePath);
+        String counterKey = RepeaterTabsCapturePolicy.safeLogValue(startupSlotKey)
+                + "|" + RepeaterTabsCapturePolicy.safeLogValue(capturePath);
         return STARTUP_DUPLICATE_SLOT_TRACE_COUNTS
                 .computeIfAbsent(counterKey, ignored -> new AtomicInteger(0))
                 .incrementAndGet();
@@ -763,7 +765,7 @@ public final class RepeaterTabsIndexReporter {
     }
 
     private static String safeLogValue(String value) {
-        return RepeaterTabsCapturePolicy.safeLogValue(value);
+        return DiagnosticText.value(RepeaterTabsCapturePolicy.safeLogValue(value));
     }
 
     private static String currentStartupSessionId() {
@@ -965,10 +967,7 @@ public final class RepeaterTabsIndexReporter {
         if (throwable == null) {
             return "<null>";
         }
-        StringBuilder out = new StringBuilder(throwable.getClass().getName());
-        if (throwable.getMessage() != null && !throwable.getMessage().isBlank()) {
-            out.append(": ").append(throwable.getMessage());
-        }
+        StringBuilder out = new StringBuilder(DiagnosticText.exceptionMessage(throwable));
         StackTraceElement[] stack = throwable.getStackTrace();
         int frames = Math.min(stack.length, 5);
         if (frames > 0) {
@@ -987,12 +986,9 @@ public final class RepeaterTabsIndexReporter {
         }
         Throwable cause = throwable.getCause();
         if (cause != null && cause != throwable) {
-            out.append(" | cause=").append(cause.getClass().getName());
-            if (cause.getMessage() != null && !cause.getMessage().isBlank()) {
-                out.append(": ").append(cause.getMessage());
-            }
+            out.append(" | cause=").append(DiagnosticText.exceptionMessage(cause));
         }
-        return out.toString();
+        return DiagnosticText.preview(out.toString(), DiagnosticText.EXCEPTION_BYTES);
     }
 
     /**
@@ -1006,7 +1002,7 @@ public final class RepeaterTabsIndexReporter {
             HttpRequestResponse tempFileCopy = requestResponse.copyToTempFile();
             return tempFileCopy != null ? tempFileCopy : requestResponse;
         } catch (RuntimeException e) {
-            Logger.logDebug("[RepeaterTabs] Failed to create temp-file copy: " + e.getMessage());
+            Logger.logDebug("[RepeaterTabs] Failed to create temp-file copy: " + DiagnosticText.exceptionMessage(e));
             return requestResponse;
         }
     }
@@ -1122,7 +1118,7 @@ public final class RepeaterTabsIndexReporter {
         try {
             return api.scope().isInScope(url);
         } catch (RuntimeException e) {
-            Logger.logDebug("[RepeaterTabs] Scope lookup failed: " + e.getMessage());
+            Logger.logDebug("[RepeaterTabs] Scope lookup failed: " + DiagnosticText.exceptionMessage(e));
             return false;
         }
     }

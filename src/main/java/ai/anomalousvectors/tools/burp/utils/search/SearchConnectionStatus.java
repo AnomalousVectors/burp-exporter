@@ -1,5 +1,7 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
+
 /**
  * Destination-neutral connection-test result for the Config panel.
  *
@@ -28,14 +30,14 @@ public record SearchConnectionStatus(
      * Normalizes all destination-provided values before they can reach the Config status panel.
      */
     public SearchConnectionStatus {
-        productName = SearchDiagnosticText.singleLine(productName, 128);
-        distribution = SearchDiagnosticText.singleLine(distribution, 128);
-        version = SearchDiagnosticText.singleLine(version, 128);
-        clusterUuid = SearchDiagnosticText.singleLine(clusterUuid, 256);
-        message = SearchDiagnosticText.singleLine(message, 1_024);
-        connectionStatus = SearchDiagnosticText.singleLine(connectionStatus, 128);
-        authenticationStatus = SearchDiagnosticText.singleLine(authenticationStatus, 128);
-        trustStatus = SearchDiagnosticText.singleLine(trustStatus, 512);
+        productName = DiagnosticText.singleLine(productName, 128);
+        distribution = DiagnosticText.singleLine(distribution, 128);
+        version = DiagnosticText.singleLine(version, 128);
+        clusterUuid = DiagnosticText.singleLine(clusterUuid, 256);
+        message = DiagnosticText.singleLine(message, 1_024);
+        connectionStatus = DiagnosticText.singleLine(connectionStatus, 128);
+        authenticationStatus = DiagnosticText.singleLine(authenticationStatus, 128);
+        trustStatus = DiagnosticText.singleLine(trustStatus, 512);
     }
 
     /**

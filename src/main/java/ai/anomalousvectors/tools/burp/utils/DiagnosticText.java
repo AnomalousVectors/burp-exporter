@@ -1,33 +1,46 @@
-package ai.anomalousvectors.tools.burp.utils.search;
+package ai.anomalousvectors.tools.burp.utils;
 
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.HexFormat;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import javax.crypto.Mac;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
 
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
 
 /**
- * Normalizes untrusted search-destination text before it reaches operator diagnostics.
+ * Normalizes untrusted text before it reaches user-facing diagnostics.
  *
- * <p>Search databases and intermediary gateways can return captured field values, credentials,
- * multi-line text, or very large bodies in normal error responses. This boundary applies known
+ * <p>Exceptions, configuration files, databases, and intermediary gateways can supply captured
+ * field values, credentials, multi-line text, or very large details. This boundary applies known
  * credential redaction and UTF-8 byte limits before a message reaches the shared logging listener
  * bus. It does not claim to discover arbitrary secrets.</p>
  *
- * <p>Stateless and thread-safe. Credential values are read from the in-memory session store only
- * while constructing a diagnostic string and are never retained by this class.</p>
+ * <p>Thread-safe. The lazy fingerprint key is private to this loaded class. Credential values
+ * are read from the in-memory session store only while constructing a diagnostic string and
+ * are never retained by this class.</p>
  */
-public final class SearchDiagnosticText {
+public final class DiagnosticText {
 
     /** Maximum UTF-8 bytes retained from a response body. */
     public static final int RESPONSE_BODY_PREVIEW_BYTES = 4 * 1024;
 
     /** Maximum UTF-8 bytes emitted for one complete response diagnostic. */
     public static final int RESPONSE_DIAGNOSTIC_BYTES = 8 * 1024;
+
+    /** Maximum UTF-8 bytes in an exception summary, including its type. */
+    public static final int EXCEPTION_BYTES = 1_024;
+
+    /** Maximum UTF-8 bytes in a configuration value, path, or display label preview. */
+    public static final int VALUE_BYTES = 512;
 
     private static final int MAX_SOURCE_CHARS = 16 * 1024;
     private static final String REDACTED = "***";
@@ -56,14 +69,105 @@ public final class SearchDiagnosticText {
     private static final Pattern FIELD_VALUE_PREVIEW = Pattern.compile(
             "(?i)(preview of field(?:'s)? value\\s*:\\s*)(?:\\[[^\\]]*]|\\\"[^\\\"]*\\\"|'[^']*'|\\S+)");
 
-    private SearchDiagnosticText() {
+    private static final Pattern URI_USER_INFO = Pattern.compile("(?i)(https?://)[^\\s/?#]*@");
+
+    private DiagnosticText() {
         throw new AssertionError("No instances");
+    }
+
+    /**
+     * Returns a bounded, redacted, single-line diagnostic value with distinct truncation identity.
+     *
+     * <p>Short values use the existing normalization policy. Shortened values include their
+     * original UTF-16 length and a keyed fingerprint of the complete original value. Fingerprints
+     * are stable within this extension load; the private ephemeral key prevents a diagnostic from
+     * exposing an offline guessable digest of an embedded credential. Hashing is performed only
+     * for shortened details, with fixed-size scratch storage. This is not a traffic identity.</p>
+     *
+     * @param value diagnostic detail; {@code null} produces empty text
+     * @param maxUtf8Bytes inclusive output budget; non-positive produces empty text
+     * @return normalized preview; the original text is not retained
+     */
+    public static String preview(String value, int maxUtf8Bytes) {
+        if (value == null || value.isEmpty() || maxUtf8Bytes <= 0) return "";
+        String normalized = singleLine(value, MAX_SOURCE_CHARS * 4);
+        if (value.length() <= MAX_SOURCE_CHARS
+                && normalized.getBytes(StandardCharsets.UTF_8).length <= maxUtf8Bytes) {
+            return normalized;
+        }
+        String marker = "... [truncated; chars=" + value.length()
+                + "; id=" + fingerprint(value) + "]";
+        return truncateUtf8(normalized, maxUtf8Bytes, marker, true);
+    }
+
+    /**
+     * Returns a standard preview for a configuration value, path, or user-supplied label.
+     *
+     * @param value untrusted diagnostic detail; may be {@code null}
+     * @return single-line preview bounded by {@link #VALUE_BYTES}
+     */
+    public static String value(String value) {
+        return preview(value, VALUE_BYTES);
+    }
+
+    /**
+     * Returns a bounded exception type and message without retaining its throwable or stack.
+     *
+     * @param failure exception whose detail is displayed; {@code null} produces {@code unknown}
+     * @return redacted single-line summary bounded by {@link #EXCEPTION_BYTES}
+     */
+    public static String exceptionMessage(Throwable failure) {
+        if (failure == null) return "unknown";
+        String type = singleLine(failure.getClass().getSimpleName(), 128);
+        if (type.isBlank()) type = "Exception";
+        String message = failure.getMessage();
+        if (message == null || message.isBlank()) return type;
+        return type + ": " + preview(message,
+                EXCEPTION_BYTES - type.getBytes(StandardCharsets.UTF_8).length - 2);
+    }
+
+    /** Fingerprints UTF-16 code units so malformed surrogate sequences remain distinguishable. */
+    private static String fingerprint(String value) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(FingerprintKey.VALUE);
+            byte[] block = new byte[4_096];
+            int used = 0;
+            for (int i = 0; i < value.length(); i++) {
+                char unit = value.charAt(i);
+                block[used++] = (byte) (unit >>> 8);
+                block[used++] = (byte) unit;
+                if (used == block.length) {
+                    mac.update(block);
+                    used = 0;
+                }
+            }
+            if (used > 0) mac.update(block, 0, used);
+            return HexFormat.of().formatHex(mac.doFinal());
+        } catch (GeneralSecurityException failure) {
+            throw new IllegalStateException("Diagnostic fingerprint unavailable", failure);
+        }
+    }
+
+    /** Initialized only when a diagnostic actually needs truncation identity. */
+    private static final class FingerprintKey {
+        private static final SecretKey VALUE = create();
+
+        private static SecretKey create() {
+            try {
+                KeyGenerator generator = KeyGenerator.getInstance("HmacSHA256");
+                generator.init(256);
+                return generator.generateKey();
+            } catch (GeneralSecurityException failure) {
+                throw new IllegalStateException("Diagnostic fingerprint key unavailable", failure);
+            }
+        }
     }
 
     /**
      * Returns one bounded line suitable for a structured diagnostic field.
      *
-     * @param value destination-provided value; {@code null} becomes empty
+     * @param value untrusted diagnostic value; {@code null} becomes empty
      * @param maxUtf8Bytes inclusive UTF-8 byte limit; non-positive returns empty
      * @return redacted, line-normalized, byte-bounded text
      */
@@ -74,6 +178,9 @@ public final class SearchDiagnosticText {
         String lineStructured = boundedSource(value)
                 .replace("\r\n", "\n")
                 .replace('\r', '\n')
+                .replace('\u0085', '\n')
+                .replace('\u2028', '\n')
+                .replace('\u2029', '\n')
                 .replaceAll("[\\p{Cc}&&[^\\n\\t]]", " ");
         String normalized = redact(lineStructured)
                 .replaceAll("[\\n\\t\\f]+", " ")
@@ -186,7 +293,16 @@ public final class SearchDiagnosticText {
     }
 
     private static String boundedSource(String value) {
-        return value.length() <= MAX_SOURCE_CHARS ? value : value.substring(0, MAX_SOURCE_CHARS);
+        if (value.length() <= MAX_SOURCE_CHARS) return value;
+        int limit = MAX_SOURCE_CHARS;
+        // Do not expose the beginning of a known credential cut by the source-work envelope.
+        for (String secret : knownCredentialValues()) {
+            int start = Math.max(0, MAX_SOURCE_CHARS - secret.length() + 1);
+            int end = (int) Math.min((long) value.length(), (long) MAX_SOURCE_CHARS + secret.length() - 1L);
+            int crossing = value.indexOf(secret, start, end);
+            if (crossing >= 0 && crossing < MAX_SOURCE_CHARS) limit = Math.min(limit, crossing);
+        }
+        return value.substring(0, limit) + (limit < MAX_SOURCE_CHARS ? REDACTED : "");
     }
 
     private static String redact(String value) {
@@ -199,6 +315,7 @@ public final class SearchDiagnosticText {
         redacted = replaceGroup(SENSITIVE_INLINE_HEADER, redacted, 1);
         redacted = replaceOuterGroups(SENSITIVE_JSON_FIELD, redacted);
         redacted = replaceGroup(SENSITIVE_PARAMETER, redacted, 1);
+        redacted = URI_USER_INFO.matcher(redacted).replaceAll("$1***@");
         return replaceGroup(FIELD_VALUE_PREVIEW, redacted, 1);
     }
 
@@ -272,7 +389,7 @@ public final class SearchDiagnosticText {
             int maxBytes,
             String marker,
             boolean forceMarker) {
-        if (value == null || value.isEmpty() || maxBytes <= 0) {
+        if (value == null || maxBytes <= 0) {
             return "";
         }
         if (!forceMarker && value.getBytes(StandardCharsets.UTF_8).length <= maxBytes) {

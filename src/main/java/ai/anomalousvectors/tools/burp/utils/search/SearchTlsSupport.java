@@ -14,6 +14,7 @@ import javax.net.ssl.SSLContext;
 
 import org.apache.hc.core5.ssl.SSLContextBuilder;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
@@ -304,7 +305,7 @@ public final class SearchTlsSupport {
         if (ConfigState.OPEN_SEARCH_TLS_PINNED.equals(mode) && !hasPinnedCertificate(destination)) {
             return "Pinned certificate not imported";
         }
-        String safeDetail = SearchDiagnosticText.singleLine(detail, 512);
+        String safeDetail = DiagnosticText.singleLine(detail, 512);
         if (looksLikeTrustFailure(safeDetail)) {
             return "Failed: " + safeDetail;
         }

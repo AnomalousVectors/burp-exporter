@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.core5.http.ParseException;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.sinks.FileExportService;
 import ai.anomalousvectors.tools.burp.sinks.TrafficQueueEntry;
 import ai.anomalousvectors.tools.burp.sinks.TrafficRouteBucket;
@@ -306,7 +307,7 @@ public final class ChunkedBulkSender {
                         attemptedTrafficRoutes);
             } catch (IOException | RuntimeException e) {
                 long attemptedBytes = attemptedBytesRef.get();
-                String reason = SearchDiagnosticText.singleLine(
+                String reason = DiagnosticText.singleLine(
                         e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(),
                         1_024);
                 if (ExportRunContext.allowsRunMutation()) {
@@ -452,7 +453,7 @@ public final class ChunkedBulkSender {
     }
 
     private static String clampReason(String reason) {
-        String safe = SearchDiagnosticText.singleLine(reason, 160);
+        String safe = DiagnosticText.singleLine(reason, 160);
         return safe.isBlank() ? "unknown" : safe;
     }
 

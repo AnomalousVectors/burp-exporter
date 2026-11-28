@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
+
 
 /**
  * Shared formatting for search-database HTTP request/response logging.
@@ -75,7 +77,7 @@ public final class SearchLogFormat {
      * Builds a safe response diagnostic from status, pre-redacted headers, and a body preview.
      *
      * <p>Header lines are normalized and bounded. The body is redacted and limited by
-     * {@link SearchDiagnosticText#RESPONSE_BODY_PREVIEW_BYTES}; complete bodies are never emitted.
+     * {@link DiagnosticText#RESPONSE_BODY_PREVIEW_BYTES}; complete bodies are never emitted.
      * Callers must still classify known credential-bearing headers with
      * {@link #shouldRedactHeader(String)} before passing them.</p>
      *
@@ -93,15 +95,15 @@ public final class SearchLogFormat {
             String reasonPhrase,
             List<String> headerLines) {
         String proto = protocol != null && !protocol.isBlank()
-                ? SearchDiagnosticText.singleLine(protocol, 64)
+                ? DiagnosticText.singleLine(protocol, 64)
                 : PROTOCOL_UNKNOWN;
-        String reason = SearchDiagnosticText.singleLine(reasonPhrase, 256);
-        String preview = SearchDiagnosticText.responseBodyPreview(body);
+        String reason = DiagnosticText.singleLine(reasonPhrase, 256);
+        String preview = DiagnosticText.responseBodyPreview(body);
         StringBuilder sb = new StringBuilder();
         sb.append(proto).append(" ").append(statusCode).append(" ").append(reason);
         if (headerLines != null && !headerLines.isEmpty()) {
             for (String line : headerLines) {
-                sb.append("\n").append(SearchDiagnosticText.headerLine(line));
+                sb.append("\n").append(DiagnosticText.headerLine(line));
             }
         } else {
             sb.append("\nContent-Type: application/json");
@@ -109,8 +111,8 @@ public final class SearchLogFormat {
         if (!preview.isEmpty()) {
             sb.append("\n\nBody preview:\n").append(preview);
         }
-        return SearchDiagnosticText.multiLine(
-                sb.toString(), SearchDiagnosticText.RESPONSE_DIAGNOSTIC_BYTES);
+        return DiagnosticText.multiLine(
+                sb.toString(), DiagnosticText.RESPONSE_DIAGNOSTIC_BYTES);
     }
 
     /**
@@ -207,7 +209,7 @@ public final class SearchLogFormat {
      * @return status, or status plus labeled and indented preview
      */
     public static String formatStatusAndBodyPreview(int status, String responseBody) {
-        String preview = SearchDiagnosticText.responseBodyPreview(responseBody);
+        String preview = DiagnosticText.responseBodyPreview(responseBody);
         if (preview.isEmpty()) {
             return Integer.toString(status);
         }
@@ -224,6 +226,6 @@ public final class SearchLogFormat {
      * @return bounded single-line description
      */
     static String describeExceptionChain(Throwable failure) {
-        return SearchDiagnosticText.exceptionChain(failure);
+        return DiagnosticText.exceptionChain(failure);
     }
 }

@@ -26,6 +26,31 @@ import static org.mockito.Mockito.verifyNoInteractions;
 class LoggerTest {
 
     @Test
+    void boundedProducerDetails_keepDistinctIdentityAndEveryOccurrenceThroughReplay() throws Exception {
+        try {
+            Logger.resetState();
+            List<String> direct = new CopyOnWriteArrayList<>();
+            List<String> replayed = new CopyOnWriteArrayList<>();
+            Logger.registerListener((level, message) -> direct.add(message));
+            String common = "long detail ".repeat(1_000);
+            String first = DiagnosticText.value(common + "A");
+            String second = DiagnosticText.value(common + "B");
+            Logger.emitToListeners("WARN", first);
+            Logger.emitToListeners("WARN", first);
+            Logger.emitToListeners("WARN", second);
+            Logger.ReplayableLogListener replay = (level, message) -> replayed.add(message);
+            Logger.registerListener(replay);
+            SwingUtilities.invokeAndWait(() -> {});
+
+            assertThat(first).isNotEqualTo(second);
+            assertThat(direct).containsExactly(first, first, second);
+            assertThat(replayed).containsExactlyElementsOf(direct);
+        } finally {
+            Logger.resetState();
+        }
+    }
+
+    @Test
     void registerListener_receivesInfoAndErrorLogs() throws Exception {
         try {
             List<String> seen = new ArrayList<>();

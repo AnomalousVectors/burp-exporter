@@ -1,5 +1,6 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 
 import java.io.IOException;
@@ -330,7 +331,7 @@ public final class SearchConnector {
                 failures.incrementAndGet();
                 Logger.logDebug("[Search] SearchConnector failed to close transport for "
                         + redactKey(entry.getKey()) + ": "
-                        + SearchDiagnosticText.singleLine(
+                        + DiagnosticText.singleLine(
                                 e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                                 512));
             }
@@ -343,7 +344,7 @@ public final class SearchConnector {
                 failures.incrementAndGet();
                 Logger.logDebug("[Search] SearchConnector failed to close classic client for "
                         + redactKey(entry.getKey()) + ": "
-                        + SearchDiagnosticText.singleLine(
+                        + DiagnosticText.singleLine(
                                 e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                                 512));
             }
@@ -356,7 +357,7 @@ public final class SearchConnector {
                 failures.incrementAndGet();
                 Logger.logDebug("[Search] SearchConnector failed to close async client for "
                         + redactKey(entry.getKey()) + ": "
-                        + SearchDiagnosticText.singleLine(
+                        + DiagnosticText.singleLine(
                                 e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                                 512));
             }
@@ -382,12 +383,12 @@ public final class SearchConnector {
         }
         int firstPipe = key.indexOf('|');
         if (firstPipe < 0) {
-            return key;
+            return DiagnosticText.value(key);
         }
         int insecureMarker = key.indexOf("|insecure=");
         if (insecureMarker < 0 || insecureMarker <= firstPipe) {
-            return key.substring(0, firstPipe);
+            return DiagnosticText.value(key.substring(0, firstPipe));
         }
-        return key.substring(0, firstPipe) + key.substring(insecureMarker);
+        return DiagnosticText.value(key.substring(0, firstPipe) + key.substring(insecureMarker));
     }
 }

@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
+
 class SearchLogFormatTest {
 
     @Test
@@ -105,7 +107,7 @@ class SearchLogFormatTest {
                         .toList());
 
         assertThat(raw.getBytes(StandardCharsets.UTF_8).length)
-                .isLessThanOrEqualTo(SearchDiagnosticText.RESPONSE_DIAGNOSTIC_BYTES);
+                .isLessThanOrEqualTo(DiagnosticText.RESPONSE_DIAGNOSTIC_BYTES);
         assertThat(raw).endsWith("... [truncated]");
     }
 

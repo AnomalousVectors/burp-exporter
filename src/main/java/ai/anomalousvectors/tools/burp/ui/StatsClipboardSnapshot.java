@@ -7,6 +7,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.sinks.TrafficExportQueue;
 import ai.anomalousvectors.tools.burp.sinks.TrafficHttpHandler;
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
@@ -83,7 +84,7 @@ public final class StatsClipboardSnapshot {
         try {
             Logger.logInfoPanelOnly("[Stats] Session stop " + COMPACT_JSON.writeValueAsString(root));
         } catch (JacksonException ex) {
-            Logger.logWarnPanelOnly("[Stats] Session stop " + kind + " JSON encode failed: " + ex.getMessage());
+            Logger.logWarnPanelOnly("[Stats] Session stop " + kind + " JSON encode failed: " + DiagnosticText.exceptionMessage(ex));
         }
     }
 

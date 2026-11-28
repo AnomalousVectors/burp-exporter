@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.nio.charset.StandardCharsets;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.StringKeyedMaps;
@@ -208,7 +209,7 @@ public final class RequestResponseDocBuilder {
             return buildRequestDocStrict(request);
         } catch (RuntimeException e) {
             Logger.logDebug("[RequestResponseDocBuilder] request fallback due to malformed request: "
-                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                    + DiagnosticText.exceptionMessage(e));
             return buildFallbackRequestDoc(request, false);
         }
     }
@@ -242,7 +243,7 @@ public final class RequestResponseDocBuilder {
             throw e;
         } catch (RuntimeException e) {
             Logger.logDebug("[RequestResponseDocBuilder] traffic request fallback due to malformed request: "
-                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                    + DiagnosticText.exceptionMessage(e));
             return prepareFallbackRequestDoc(request, true, reserveBodyBytes);
         }
     }
@@ -260,7 +261,7 @@ public final class RequestResponseDocBuilder {
             return buildSitemapRequestDocStrict(request);
         } catch (RuntimeException e) {
             Logger.logDebug("[RequestResponseDocBuilder] sitemap request fallback due to malformed request: "
-                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                    + DiagnosticText.exceptionMessage(e));
             return buildFallbackSitemapRequestDoc(request);
         }
     }
@@ -1084,7 +1085,7 @@ public final class RequestResponseDocBuilder {
                 }
             }
         } catch (Exception e) {
-            Logger.logDebug("[RequestResponseDocBuilder] response.attributes() failed: " + e.getMessage());
+            Logger.logDebug("[RequestResponseDocBuilder] response.attributes() failed: " + DiagnosticText.exceptionMessage(e));
         }
     }
 
@@ -1269,10 +1270,10 @@ public final class RequestResponseDocBuilder {
             String prefix = HttpMessageDocSupport.normalizeBlank(logPrefix);
             if (prefix == null) {
                 Logger.logDebug("[RequestResponseDocBuilder] Failed to resolve request URL: "
-                        + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                        + DiagnosticText.exceptionMessage(e));
             } else {
                 Logger.logDebug("[RequestResponseDocBuilder] " + prefix + ": failed to resolve request URL: "
-                        + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                        + DiagnosticText.exceptionMessage(e));
             }
             return null;
         }

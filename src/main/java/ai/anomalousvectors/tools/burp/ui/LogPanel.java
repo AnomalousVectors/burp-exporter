@@ -45,6 +45,7 @@ import javax.swing.text.DefaultCaret;
 import javax.swing.text.DefaultHighlighter;
 import javax.swing.text.Highlighter.HighlightPainter;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.ui.log.LogRenderer;
 import ai.anomalousvectors.tools.burp.ui.log.LogStore;
 import ai.anomalousvectors.tools.burp.ui.primitives.AutoSizingTextField;
@@ -566,9 +567,9 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
         RuntimeConfig.unregisterStateListener(runtimeStateListener);
         searchRecomputeTimer.stop();
         try { if (filterIndicatorBinding != null) filterIndicatorBinding.close(); }
-        catch (Exception ex) { Logger.internalDebug("regex filter binder close skipped: " + ex); }
+        catch (Exception ex) { Logger.internalDebug("regex filter binder close skipped: " + DiagnosticText.exceptionMessage(ex)); }
         try { if (searchIndicatorBinding != null) searchIndicatorBinding.close(); }
-        catch (Exception ex) { Logger.internalDebug("regex search binder close skipped: " + ex); }
+        catch (Exception ex) { Logger.internalDebug("regex search binder close skipped: " + DiagnosticText.exceptionMessage(ex)); }
     }
 
     /**
@@ -722,30 +723,34 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
         }
 
         switch (d.kind()) {
-            case APPEND -> {
+            case APPEND, REPLACE -> {
                 LogStore.Entry e = d.entry();
-                String line = renderer.formatLine(e.ts, e.level, e.message, e.repeats());
+                LogStore.Aggregate previous = renderedAggregates.isEmpty()
+                        ? null : renderedAggregates.getLast();
+                int count = e.repeats();
+                int previousLines = 0;
+                if (previous != null && previous.level() == e.level
+                        && Objects.equals(previous.message(), e.message)) {
+                    count = previous.count() + 1;
+                    previousLines = LogRenderer.messageLineCount(previous.message());
+                }
+                final int renderCount = count;
+                final int replacedLines = previousLines;
+                boolean replace = replacedLines > 0;
+                String line = renderer.formatLine(e.ts, e.level, e.message, renderCount);
                 runPreservingViewportWhenPaused(() -> {
-                    renderer.append(line, e.level);
-                    renderedAggregates.add(new LogStore.Aggregate(e.ts, e.level, e.message, e.repeats()));
-                    renderer.autoscrollIfNeeded(autoscrollPaused);
-                });
-                if (Logger.isInternalTraceEnabled()) Logger.internalTrace("LogPanel render=APPEND");
-                recomputeMatchesAfterDocChange();
-            }
-            case REPLACE -> {
-                LogStore.Entry e = d.entry();
-                String line = renderer.formatLine(e.ts, e.level, e.message, e.repeats());
-                runPreservingViewportWhenPaused(() -> {
-                    renderer.replaceLast(line, e.level);
-                    if (!renderedAggregates.isEmpty()) {
-                        LogStore.Aggregate prev = renderedAggregates.getLast();
-                        renderedAggregates.set(renderedAggregates.size() - 1,
-                                new LogStore.Aggregate(e.ts, e.level, e.message, prev.count() + 1));
+                    LogStore.Aggregate current = new LogStore.Aggregate(e.ts, e.level, e.message, renderCount);
+                    if (replace) {
+                        renderer.replaceLast(line, e.level, replacedLines);
+                        renderedAggregates.set(renderedAggregates.size() - 1, current);
+                    } else {
+                        renderer.append(line, e.level);
+                        renderedAggregates.add(current);
                     }
                     renderer.autoscrollIfNeeded(autoscrollPaused);
                 });
-                if (Logger.isInternalTraceEnabled()) Logger.internalTrace("LogPanel render=REPLACE");
+                if (Logger.isInternalTraceEnabled()) Logger.internalTrace(
+                        replace ? "LogPanel render=REPLACE" : "LogPanel render=APPEND");
                 recomputeMatchesAfterDocChange();
             }
             default -> {
@@ -815,9 +820,14 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
 
         final int oldEndFinal = oldEnd;
         final int newEndFinal = newEnd;
+        int removedLines = 0;
+        for (int i = 0; i < oldEnd; i++) {
+            removedLines += LogRenderer.messageLineCount(oldVisible.get(i).message());
+        }
+        final int removedLinesFinal = removedLines;
         runPreservingViewportWhenPaused(() -> {
             if (oldEndFinal > 0) {
-                renderer.removeLeadingLines(oldEndFinal);
+                renderer.removeLeadingLines(removedLinesFinal);
             }
             if (newEndFinal > 0) {
                 StringBuilder sb = new StringBuilder(newEndFinal * 80);
@@ -881,7 +891,7 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
             String needle = caseSensitive ? text : text.toLowerCase(Locale.ROOT);
             textFilterState = new TextFilterState(text.isEmpty(), caseSensitive, negative, needle, pattern, true);
         } catch (RuntimeException ex) {
-            Logger.internalWarn("LogPanel invalid regex: " + ex.getMessage());
+            Logger.internalWarn("LogPanel invalid regex: " + DiagnosticText.exceptionMessage(ex));
             textFilterState = new TextFilterState(false, caseSensitive, negative, text, null, false);
         }
     }
@@ -1026,7 +1036,7 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
             );
         } catch (BadLocationException | RuntimeException ex) {
             matches = new ArrayList<>();
-            Logger.internalDebug("LogPanel highlight recompute failed: " + ex);
+            Logger.internalDebug("LogPanel highlight recompute failed: " + DiagnosticText.exceptionMessage(ex));
         }
         updateMatchCount();
     }
@@ -1070,7 +1080,7 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
             var r2d = logTextPane.modelToView2D(offset);
             if (r2d != null) logTextPane.scrollRectToVisible(r2d.getBounds());
         } catch (BadLocationException | RuntimeException ex) {
-            Logger.internalDebug("LogPanel ensureVisible failed: " + ex);
+            Logger.internalDebug("LogPanel ensureVisible failed: " + DiagnosticText.exceptionMessage(ex));
         }
     }
 
@@ -1125,7 +1135,7 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
                     .getSystemClipboard()
                     .setContents(new StringSelection(line), null);
         } catch (BadLocationException | IllegalStateException | SecurityException | HeadlessException ex) {
-            Logger.internalDebug("LogPanel copy current line failed: " + ex);
+            Logger.internalDebug("LogPanel copy current line failed: " + DiagnosticText.exceptionMessage(ex));
         }
     }
 
@@ -1139,7 +1149,7 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
                     .getSystemClipboard()
                     .setContents(new StringSelection(all), null);
         } catch (BadLocationException | IllegalStateException | SecurityException | HeadlessException ex) {
-            Logger.internalDebug("LogPanel copy all failed: " + ex);
+            Logger.internalDebug("LogPanel copy all failed: " + DiagnosticText.exceptionMessage(ex));
         }
     }
 

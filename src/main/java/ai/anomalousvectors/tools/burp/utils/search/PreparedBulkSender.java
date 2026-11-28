@@ -7,6 +7,7 @@ import java.util.List;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.ParseException;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -272,7 +273,7 @@ public final class PreparedBulkSender {
                             + " refits=" + postWaitRefits);
         } catch (IOException | RuntimeException e) {
             logPushFailure(indexName, e);
-            String reason = SearchDiagnosticText.singleLine(
+            String reason = DiagnosticText.singleLine(
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                     1_024);
             return failedBulkResult(fitted.size(), "transport_exception", reason);
@@ -435,7 +436,7 @@ public final class PreparedBulkSender {
                     + SearchPushCancellation.cancelledPushLogSuffix(e) + ")");
             return;
         }
-        String msg = SearchDiagnosticText.singleLine(
+        String msg = DiagnosticText.singleLine(
                 e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                 1_024);
         Logger.logWarnPanelOnly(RuntimeConfig.searchDestinationLogPrefix()

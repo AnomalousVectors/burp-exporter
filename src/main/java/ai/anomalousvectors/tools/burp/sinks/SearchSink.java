@@ -30,6 +30,7 @@ import org.opensearch.client.opensearch.indices.CreateIndexRequest;
 import org.opensearch.client.opensearch.indices.CreateIndexResponse;
 import org.opensearch.client.opensearch.indices.IndexSettings;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.IndexNaming;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
@@ -38,7 +39,6 @@ import ai.anomalousvectors.tools.burp.utils.config.SearchMappingResources;
 import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnector;
 import ai.anomalousvectors.tools.burp.utils.search.SearchDeployment;
-import ai.anomalousvectors.tools.burp.utils.search.SearchDiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.search.SearchIndexMappingAdapter;
 import ai.anomalousvectors.tools.burp.utils.search.SearchResponseBodies;
 
@@ -251,7 +251,7 @@ public class SearchSink {
 
         } catch (IOException | RuntimeException e) {
             Logger.logErrorPanelOnly("[" + databaseName + "] Exception while creating index "
-                    + fullIndexName + ": " + SearchDiagnosticText.exceptionChain(e));
+                    + fullIndexName + ": " + DiagnosticText.exceptionChain(e));
             String reason = conciseRootCause(e);
             return new IndexResult(shortName, fullIndexName, IndexResult.Status.FAILED, reason);
         }
@@ -307,7 +307,7 @@ public class SearchSink {
         } catch (IOException | RuntimeException e) {
             Logger.logErrorPanelOnly("[" + RuntimeConfig.searchDestinationDisplayName()
                     + "] Exception while creating index " + fullIndexName + ": "
-                    + SearchDiagnosticText.exceptionChain(e));
+                    + DiagnosticText.exceptionChain(e));
             return new IndexResult(shortName, fullIndexName, IndexResult.Status.FAILED, conciseRootCause(e));
         }
     }
@@ -619,7 +619,7 @@ public class SearchSink {
     }
 
     private static String conciseDetail(String detail) {
-        return SearchDiagnosticText.singleLine(
+        return DiagnosticText.singleLine(
                 detail == null || detail.isBlank() ? "unknown error" : detail,
                 300);
     }

@@ -4,6 +4,7 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 
@@ -67,7 +68,7 @@ final class AmazonOpenSearchPressureLog {
                 || lower.contains("broken pipe"))) {
             return;
         }
-        String symptom = SearchDiagnosticText.singleLine(
+        String symptom = DiagnosticText.singleLine(
                 detail == null || detail.isBlank() ? "transport failure" : detail,
                 160);
         maybeLog(symptom, indexName, pathLabel);

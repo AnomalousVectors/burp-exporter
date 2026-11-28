@@ -14,16 +14,17 @@ import javax.swing.text.Document;
 import javax.swing.text.Element;
 import javax.swing.text.JTextComponent;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 
 /**
- * Renderer: writes/replaces lines in the document, formats output, and autoscrolls.
+ * Renders complete log events, edits physical line ranges, and controls autoscroll.
  * Uses plain text (no per-level styling) so the log can use JTextArea with line wrap.
  *
  * <p><strong>Threading:</strong> expected on the EDT.</p>
  *
  * <p><strong>State:</strong> bookkeeping for "the last rendered line" is read directly from the
- * document's line element model rather than cached. This keeps {@link #replaceLast} correct
+ * document's line element model rather than cached. This keeps event replacement correct
  * even when other callers (for example {@link #removeLeadingLines}) have shifted the document
  * underneath us during an incremental trim.</p>
  *
@@ -63,7 +64,7 @@ public final class LogRenderer {
                 ad.remove(0, doc.getLength());
             }
         } catch (BadLocationException ex) {
-            Logger.internalDebug("LogRenderer.clear: " + ex);
+            Logger.internalDebug("LogRenderer.clear: " + DiagnosticText.exceptionMessage(ex));
         }
     }
 
@@ -79,21 +80,38 @@ public final class LogRenderer {
                 ad.insertString(doc.getLength(), line, null);
             }
         } catch (BadLocationException ex) {
-            Logger.internalDebug("LogRenderer.append: " + ex);
+            Logger.internalDebug("LogRenderer.append: " + DiagnosticText.exceptionMessage(ex));
         }
     }
 
     /**
      * Replaces the document's final content line (the last newline-terminated line) with
-     * {@code line}. No-op when the document is empty.
+     * {@code line}. An empty document receives the replacement as an append.
      *
      * @param line  replacement text (should include trailing newline)
      * @param level log level (unused; kept for API compatibility)
      */
     public void replaceLast(String line, LogStore.Level level) {
+        replaceLast(line, level, 1);
+    }
+
+    /**
+     * Replaces the final rendered event, including all of its physical content lines.
+     *
+     * <p>Caller must invoke on the EDT and supply the line count of the previous event, not
+     * its replacement. Bounds are derived from the current document so head trimming cannot
+     * invalidate a cached offset. An empty document receives the replacement as an append.</p>
+     *
+     * @param line complete replacement event, including its trailing newline
+     * @param level severity; retained for compatibility with the other rendering methods
+     * @param previousLineCount positive number of physical lines occupied by the prior event
+     * @throws IllegalArgumentException when {@code previousLineCount} is not positive
+     */
+    public void replaceLast(String line, LogStore.Level level, int previousLineCount) {
+        if (previousLineCount <= 0) throw new IllegalArgumentException("previousLineCount must be positive");
         try {
             if (!(doc instanceof AbstractDocument ad)) return;
-            int[] bounds = lastContentLineBounds();
+            int[] bounds = lastContentLineBounds(previousLineCount);
             if (bounds == null) {
                 ad.insertString(doc.getLength(), line, null);
                 return;
@@ -103,7 +121,7 @@ public final class LogRenderer {
             if (len > 0) ad.remove(start, len);
             ad.insertString(start, line, null);
         } catch (BadLocationException ex) {
-            Logger.internalDebug("LogRenderer.replaceLast: " + ex);
+            Logger.internalDebug("LogRenderer.replaceLast: " + DiagnosticText.exceptionMessage(ex));
         }
     }
 
@@ -126,7 +144,7 @@ public final class LogRenderer {
             int endOffset = Math.min(root.getElement(toRemove - 1).getEndOffset(), doc.getLength());
             if (endOffset > 0) ad.remove(0, endOffset);
         } catch (BadLocationException ex) {
-            Logger.internalDebug("LogRenderer.removeLeadingLines: " + ex);
+            Logger.internalDebug("LogRenderer.removeLeadingLines: " + DiagnosticText.exceptionMessage(ex));
         }
     }
 
@@ -143,7 +161,7 @@ public final class LogRenderer {
         try {
             ad.insertString(0, text, null);
         } catch (BadLocationException ex) {
-            Logger.internalDebug("LogRenderer.prependLines: " + ex);
+            Logger.internalDebug("LogRenderer.prependLines: " + DiagnosticText.exceptionMessage(ex));
         }
     }
 
@@ -161,18 +179,34 @@ public final class LogRenderer {
     }
 
     /**
-     * Formats a log entry into a single rendered line.
+     * Formats one complete event, preserving any embedded message line breaks.
      *
      * @param ts      timestamp (fallbacks to now when null)
      * @param lvl     log level
      * @param msg     log message (nullable)
      * @param repeats duplicate count; {@code >1} renders as {@code (xN)}
-     * @return formatted line including trailing newline
+     * @return formatted event including its trailing newline
      */
     public String formatLine(LocalDateTime ts, LogStore.Level lvl, String msg, int repeats) {
         String timestamp = "[" + TS.format(ts == null ? LocalDateTime.now() : ts) + "]";
         String base = String.format("%s [%s] %s", timestamp, lvl.name(), msg == null ? "" : msg);
         return repeats > 1 ? base + "  (x" + repeats + ")\n" : base + "\n";
+    }
+
+    /**
+     * Counts the physical lines produced when a message is formatted as one event.
+     *
+     * @param message unformatted event text; {@code null} occupies one line
+     * @return one terminating line plus each embedded newline; soft wrapping is not counted
+     */
+    public static int messageLineCount(String message) {
+        int count = 1;
+        if (message != null) {
+            for (int i = 0; i < message.length(); i++) {
+                if (message.charAt(i) == '\n') count++;
+            }
+        }
+        return count;
     }
 
     /**
@@ -194,7 +228,7 @@ public final class LogRenderer {
     }
 
     /**
-     * Returns {@code [startOffset, endOffsetClamped]} of the document's last content line, or
+     * Returns {@code [startOffset, endOffsetClamped]} for the requested final content lines, or
      * {@code null} when the document has no content lines. Skips {@code PlainDocument}'s
      * synthetic empty trailing element (which represents the implicit position immediately
      * after the final {@code "\n"}).
@@ -204,7 +238,7 @@ public final class LogRenderer {
      * cover the implicit "next position", but {@link AbstractDocument#remove} validates
      * against {@code getLength()} and would otherwise reject the call.</p>
      */
-    private int[] lastContentLineBounds() {
+    private int[] lastContentLineBounds(int lineCount) {
         Element root = doc.getDefaultRootElement();
         int n = root.getElementCount();
         if (n == 0) return null;
@@ -215,7 +249,8 @@ public final class LogRenderer {
             last = root.getElement(n - 2);
             if (last.getStartOffset() >= docLen) return null;
         }
-        int start = last.getStartOffset();
+        int lastIndex = root.getElementIndex(last.getStartOffset());
+        int start = root.getElement(Math.max(0, lastIndex - lineCount + 1)).getStartOffset();
         int end = Math.min(last.getEndOffset(), docLen);
         if (end <= start) return null;
         return new int[] { start, end };

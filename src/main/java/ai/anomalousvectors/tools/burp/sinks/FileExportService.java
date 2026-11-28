@@ -22,6 +22,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ControlStatusBridge;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 import ai.anomalousvectors.tools.burp.utils.FileUtil;
@@ -323,7 +324,7 @@ public final class FileExportService {
             String reason = state.isGloballyDisabled()
                     ? state.reason()
                     : "File export cannot start: another exporter is using "
-                            + rootPath.toAbsolutePath().normalize() + ".";
+                            + DiagnosticText.value(rootPath.toAbsolutePath().normalize().toString()) + ".";
             return List.of(new FileInitResult(
                     "files",
                     "(directory lock)",
@@ -428,10 +429,7 @@ public final class FileExportService {
     ) { }
 
     private static String summarize(Exception exception) {
-        String message = exception.getMessage();
-        return message == null || message.isBlank()
-                ? exception.getClass().getSimpleName()
-                : message;
+        return DiagnosticText.exceptionMessage(exception);
     }
 
     /**
@@ -646,7 +644,7 @@ public final class FileExportService {
             }
             if (RuntimeConfig.isFileTotalCapEnabled() && totalBytes + plannedBytes > RuntimeConfig.fileTotalCapBytes()) {
                 disableAll("File export stopped: total cap " + humanBytes(RuntimeConfig.fileTotalCapBytes())
-                        + " reached under " + rootPath + ".", true);
+                        + " reached under " + DiagnosticText.value(rootPath.toString()) + ".", true);
                 return false;
             }
             return true;
@@ -698,7 +696,7 @@ public final class FileExportService {
                 }
             } catch (IOException e) {
                 Logger.logWarnPanelOnly("[Files] Directory lock release failed for "
-                        + rootPath + ": " + summarize(e));
+                        + DiagnosticText.value(rootPath.toString()) + ": " + summarize(e));
             } finally {
                 directoryLock = null;
             }
@@ -708,7 +706,7 @@ public final class FileExportService {
                 }
             } catch (IOException e) {
                 Logger.logWarnPanelOnly("[Files] Directory lock channel close failed for "
-                        + rootPath + ": " + summarize(e));
+                        + DiagnosticText.value(rootPath.toString()) + ": " + summarize(e));
             } finally {
                 lockChannel = null;
             }
@@ -736,7 +734,7 @@ public final class FileExportService {
                     close();
                     globallyDisabled = true;
                     globalDisableReason =
-                            "File export cannot start: another exporter is using " + rootPath + ".";
+                            "File export cannot start: another exporter is using " + DiagnosticText.value(rootPath.toString()) + ".";
                     return;
                 }
                 byte[] owner = ("pid=" + ProcessHandle.current().pid()
@@ -749,7 +747,7 @@ public final class FileExportService {
             } catch (IOException | RuntimeException e) {
                 close();
                 globallyDisabled = true;
-                globalDisableReason = "File export cannot lock " + rootPath + ": " + summarize(e);
+                globalDisableReason = "File export cannot lock " + DiagnosticText.value(rootPath.toString()) + ": " + summarize(e);
             }
         }
 
@@ -824,7 +822,7 @@ public final class FileExportService {
                     }
                 }
             } catch (IOException e) {
-                Logger.logError("[Files] Size scan failed for " + rootPath + ": " + e.getMessage());
+                Logger.logError("[Files] Size scan failed for " + DiagnosticText.value(rootPath.toString()) + ": " + DiagnosticText.exceptionMessage(e));
             }
         }
 
@@ -843,7 +841,7 @@ public final class FileExportService {
                 long used = Math.max(0L, total - usable);
                 return (int) Math.min(100L, Math.round((used * 100.0d) / total));
             } catch (IOException | RuntimeException e) {
-                Logger.logError("[Files] Disk-usage check failed for " + rootPath + ": " + e.getMessage());
+                Logger.logError("[Files] Disk-usage check failed for " + DiagnosticText.value(rootPath.toString()) + ": " + DiagnosticText.exceptionMessage(e));
                 return null;
             }
         }

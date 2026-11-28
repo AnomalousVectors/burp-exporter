@@ -15,6 +15,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.BurpRuntimeMetadata;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
@@ -156,7 +157,7 @@ public final class SettingsIndexReporter {
             }
         } catch (Exception e) {
             if (ExportRunContext.isStale()) return;
-            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            String msg = DiagnosticText.exceptionMessage(e);
             SingleDocOutcomeRecorder.record("settings", false, RuntimeConfig.isSearchActive(), msg);
             Logger.logWarnPanelOnly(prefix + " Settings: push failed for "
                     + RuntimeConfig.activeSinkSummary() + ": " + msg);
@@ -256,7 +257,7 @@ public final class SettingsIndexReporter {
         if (!logged.compareAndSet(false, true)) {
             return;
         }
-        String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        String msg = DiagnosticText.exceptionMessage(e);
         Logger.logDebug("[Settings] " + capability + " unavailable; continuing with fallback values: " + msg);
     }
 

@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
@@ -64,7 +65,7 @@ public final class ExporterIndexConfigReporter {
         } catch (Exception e) {
             if (ExportRunContext.isStale()) return;
             Logger.logWarnPanelOnly("[SnapshotExport] Exporter config: push failed: "
-                    + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+                    + DiagnosticText.exceptionMessage(e));
         }
     }
 

@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.search.BatchSizeController;
@@ -101,7 +102,7 @@ public final class SitemapIndexReporter {
                     "Sitemap",
                     () -> runStartupBacklogSlice(api, token));
         } catch (RuntimeException e) {
-            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            String msg = DiagnosticText.exceptionMessage(e);
             Logger.logWarnPanelOnly("[SnapshotExport] Sitemap: push failed: " + msg);
         }
     }
@@ -172,7 +173,7 @@ public final class SitemapIndexReporter {
             pushItems(api, false);
         } catch (RuntimeException e) {
             if (ExportRunContext.isStale()) return;
-            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            String msg = DiagnosticText.exceptionMessage(e);
             Logger.logWarnPanelOnly("[PeriodicExport] Sitemap: push failed: " + msg);
         }
     }

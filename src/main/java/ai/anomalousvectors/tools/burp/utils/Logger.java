@@ -47,7 +47,7 @@ import org.slf4j.LoggerFactory;
  *   <li>{@link #internalDebug} and {@link #internalTrace}: SLF4J only, for Log panel internals
  *       that must not feed back into the listener bus.</li>
  * </ul>
- * <p>Do not use {@link #logError} for recoverable per-document OpenSearch failures; record stats and
+ * <p>Do not use {@link #logError} for recoverable per-document database failures; record stats and
  * emit {@link #logWarnPanelOnly} at the reporter plus {@link #logDebug} in
  * {@link ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper}. User-initiated
  * Stop treats in-flight push failures as cancellation ({@link #logTrace}, not WARN/ERROR) via
@@ -244,7 +244,7 @@ public final class Logger {
         final String panel = safe(panelMessage);
         final String burp = safe(burpMessage);
         final String detail = failure != null
-                ? " :: " + failure.getClass().getSimpleName() + ": " + safe(failure.getMessage())
+                ? " :: " + DiagnosticText.exceptionMessage(failure)
                 : "";
         LOG.error(panel, failure);
         toBurpErr(burp + detail);
@@ -328,7 +328,7 @@ public final class Logger {
      */
     public static void logError(String msg, Throwable t) {
         final String base = safe(msg);
-        final String detail = (t != null ? " :: " + t.getClass().getSimpleName() + ": " + safe(t.getMessage()) : "");
+        final String detail = (t != null ? " :: " + DiagnosticText.exceptionMessage(t) : "");
         final String uiMessage = base + detail;
         LOG.error(base, t);                    // stack trace handled by backend
         notifyListeners("ERROR", uiMessage);
@@ -571,7 +571,7 @@ public final class Logger {
                 String exClass = tp.getClassName();
                 String exMsg = tp.getMessage();
                 message = message + " :: " + (exClass != null ? exClass : "Exception")
-                        + (exMsg != null ? (": " + exMsg) : "");
+                        + (exMsg != null ? (": " + DiagnosticText.preview(exMsg, DiagnosticText.EXCEPTION_BYTES)) : "");
             }
 
             Logger.emitToListeners(level, message);

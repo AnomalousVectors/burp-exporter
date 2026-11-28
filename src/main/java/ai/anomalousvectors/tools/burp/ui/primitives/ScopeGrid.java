@@ -16,6 +16,7 @@ import javax.swing.JTextField;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.ui.text.RegexIndicatorBinder;
 import ai.anomalousvectors.tools.burp.ui.text.Tooltips;
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -364,7 +365,7 @@ public final class ScopeGrid extends JPanel {
                 try {
                     if (binding != null) binding.close();
                 } catch (Exception ex) {
-                    Logger.internalDebug("ScopeGrid.Row: error closing binding: " + ex);
+                    Logger.internalDebug("ScopeGrid.Row: error closing binding: " + DiagnosticText.exceptionMessage(ex));
                 }
                 onDelete.run();
             });

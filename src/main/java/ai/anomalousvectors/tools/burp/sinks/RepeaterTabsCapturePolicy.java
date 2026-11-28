@@ -1,5 +1,7 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
+
 /**
  * Shared capture-policy helpers for startup Repeater-tab observations.
  *
@@ -72,10 +74,10 @@ final class RepeaterTabsCapturePolicy {
         if (metadata == null) {
             return "tab=<null> group=<null> slot=<null> root=<null>";
         }
-        return "tab=" + safeLogValue(metadata.tabName())
-                + " group=" + safeLogValue(metadata.groupName())
-                + " slot=" + safeLogValue(metadata.slotIdentityKey())
-                + " root=" + safeLogValue(metadata.rootComponentClass());
+        return "tab=" + DiagnosticText.value(safeLogValue(metadata.tabName()))
+                + " group=" + DiagnosticText.value(safeLogValue(metadata.groupName()))
+                + " slot=" + DiagnosticText.value(safeLogValue(metadata.slotIdentityKey()))
+                + " root=" + DiagnosticText.value(safeLogValue(metadata.rootComponentClass()));
     }
 
     static String safeLogValue(String value) {

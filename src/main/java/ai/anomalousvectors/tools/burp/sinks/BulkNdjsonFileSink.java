@@ -5,6 +5,7 @@ import java.util.List;
 
 import tools.jackson.core.JacksonException;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.export.ExportLineCodec;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedBulkBodies;
@@ -66,7 +67,7 @@ final class BulkNdjsonFileSink extends RotatingLineFileSink {
         try {
             return ExportLineCodec.bulkNdjsonLines(document);
         } catch (JacksonException e) {
-            Logger.logError("[Files] Bulk NDJSON serialize failed for " + document.indexName() + ": " + e.getMessage());
+            Logger.logError("[Files] Bulk NDJSON serialize failed for " + document.indexName() + ": " + DiagnosticText.exceptionMessage(e));
             return List.of();
         }
     }

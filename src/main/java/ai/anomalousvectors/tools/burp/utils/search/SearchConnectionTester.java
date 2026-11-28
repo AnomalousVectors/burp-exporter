@@ -22,6 +22,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -58,7 +59,7 @@ public final class SearchConnectionTester {
             endpoint = SearchEndpoint.parse(baseUrl);
         } catch (IllegalArgumentException e) {
             String product = destination.displayName();
-            String message = SearchDiagnosticText.singleLine(e.getMessage(), 1_024);
+            String message = DiagnosticText.singleLine(e.getMessage(), 1_024);
             Logger.logWarnPanelOnly("[" + product + "] Test connection skipped: " + message);
             return new SearchConnectionStatus(
                     product,
@@ -92,7 +93,7 @@ public final class SearchConnectionTester {
             return testElasticsearchConnection(baseUrl, auth);
         } catch (GeneralSecurityException | IOException | RuntimeException e) {
             String msg = rootMessage(e);
-            Logger.logWarnPanelOnly("[Elasticsearch] Test connection failed for " + baseUrl + ": " + msg);
+            Logger.logWarnPanelOnly("[Elasticsearch] Test connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg);
             return new SearchConnectionStatus("Elasticsearch", false, "", "", msg,
                     "Failed", "Not tested", SearchTlsSupport.failureTrustSummary(
                             baseUrl, msg, ConfigState.SearchDestination.ELASTICSEARCH));
@@ -354,7 +355,7 @@ public final class SearchConnectionTester {
             return testAmazonProbeGet(baseUrl, auth, options);
         } catch (IOException | RuntimeException e) {
             String msg = rootMessage(e);
-            Logger.logWarnPanelOnly("[Amazon OpenSearch] Test connection failed for " + baseUrl + ": " + msg);
+            Logger.logWarnPanelOnly("[Amazon OpenSearch] Test connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg);
             // Transport/probe IO failures are connectivity/capacity, not authentication rejection.
             SearchAuth auth = SearchAuth.fromRuntime(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON);
             String authStatus = auth.mode() == SearchAuth.Mode.NONE
@@ -605,7 +606,7 @@ public final class SearchConnectionTester {
         if (rawMessage == null) {
             return typeName;
         }
-        String cleanedMessage = SearchDiagnosticText.singleLine(rawMessage, 1_024);
+        String cleanedMessage = DiagnosticText.singleLine(rawMessage, 1_024);
         if (cleanedMessage.isEmpty() || cleanedMessage.indexOf('@') > 0) {
             return typeName;
         }

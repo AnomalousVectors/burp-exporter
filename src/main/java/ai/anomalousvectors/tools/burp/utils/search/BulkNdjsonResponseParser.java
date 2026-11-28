@@ -9,6 +9,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.export.BulkOutcomeBreakdown;
@@ -48,7 +49,7 @@ public final class BulkNdjsonResponseParser {
         if (requestId > 0L) warnIfOutcomeFlagMismatch(parsed, indexName, requestId);
         int observed = parsed.breakdown().successTotal() + parsed.breakdown().failed();
         if (observed == 0 && attemptedCount > 0) {
-            String label = SearchDiagnosticText.singleLine(indexName, 256);
+            String label = DiagnosticText.singleLine(indexName, 256);
             Logger.logWarnPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
                     + " Bulk response parsing failed for " + (label.isBlank() ? "unknown" : label) + ".");
             return failedAttempts(attemptedCount, "bulk_response_parse_exception",
@@ -165,7 +166,7 @@ public final class BulkNdjsonResponseParser {
         } catch (RuntimeException e) {
             Logger.logDebug(RuntimeConfig.searchDestinationLogPrefix()
                     + " BulkNdjsonResponseParser parse failed: "
-                    + SearchDiagnosticText.singleLine(e.getMessage(), 512));
+                    + DiagnosticText.singleLine(e.getMessage(), 512));
             return new ParsedBulk(BulkOutcomeBreakdown.empty(), List.of(), null, 0);
         }
     }
@@ -180,7 +181,7 @@ public final class BulkNdjsonResponseParser {
         if (parsed == null || !parsed.hasOutcomeFlagMismatch()) {
             return;
         }
-        String effectiveIndex = SearchDiagnosticText.singleLine(indexName, 256);
+        String effectiveIndex = DiagnosticText.singleLine(indexName, 256);
         if (effectiveIndex.isBlank()) {
             effectiveIndex = "unknown";
         }
@@ -203,7 +204,7 @@ public final class BulkNdjsonResponseParser {
         int logged = 0;
         List<Integer> noopIndexes = new ArrayList<>();
         boolean responseHasItemErrors = false;
-        String effectiveIndex = SearchDiagnosticText.singleLine(indexName, 256);
+        String effectiveIndex = DiagnosticText.singleLine(indexName, 256);
         if (effectiveIndex.isBlank()) {
             effectiveIndex = "unknown";
         }

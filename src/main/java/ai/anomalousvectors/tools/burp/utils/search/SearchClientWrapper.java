@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotFlushExecutor;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
@@ -74,7 +75,7 @@ public class SearchClientWrapper {
     public static SearchConnectionStatus testConnection(String baseUrl, SearchAuth auth) {
         SearchAuth resolvedAuth = auth == null ? SearchAuth.none() : auth;
         boolean credentialsProvided = resolvedAuth.mode() != SearchAuth.Mode.NONE && resolvedAuth.isComplete();
-        Logger.logDebug("[OpenSearch] Testing connection: url=" + baseUrl
+        Logger.logDebug("[OpenSearch] Testing connection: url=" + DiagnosticText.value(baseUrl)
                 + ", tlsMode=" + SearchTlsSupport.currentTlsMode()
                 + ", pinnedCertificateLoaded=" + SearchTlsSupport.hasPinnedCertificate()
                 + ", credentialsProvided=" + credentialsProvided);
@@ -127,9 +128,9 @@ public class SearchClientWrapper {
         String rawMessage = result.statusCode() == 0
                 ? (result.reasonPhrase() != null ? result.reasonPhrase() : "Connection failed")
                 : "HTTP " + result.statusCode() + (result.reasonPhrase() != null && !result.reasonPhrase().isBlank() ? " " + result.reasonPhrase() : "");
-        String msg = SearchDiagnosticText.singleLine(rawMessage, 1_024);
+        String msg = DiagnosticText.singleLine(rawMessage, 1_024);
         String trustStatus = SearchTlsSupport.failureTrustSummary(baseUrl, msg);
-        Logger.logErrorPanelOnly("[OpenSearch] Connection failed for " + baseUrl + ": " + msg
+        Logger.logErrorPanelOnly("[OpenSearch] Connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg
                 + " | tlsMode=" + SearchTlsSupport.currentTlsMode()
                 + " | trust=" + trustStatus);
         String authStatus = switch (result.statusCode()) {
@@ -187,11 +188,11 @@ public class SearchClientWrapper {
         try {
             return testConnection(baseUrl, auth);
         } catch (RuntimeException e) {
-            String msg = SearchDiagnosticText.singleLine(
+            String msg = DiagnosticText.singleLine(
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                     1_024);
             String trustStatus = SearchTlsSupport.failureTrustSummary(baseUrl, msg);
-            Logger.logErrorPanelOnly("[OpenSearch] safeTestConnection threw for " + baseUrl
+            Logger.logErrorPanelOnly("[OpenSearch] safeTestConnection threw for " + DiagnosticText.value(baseUrl)
                     + ": " + SearchLogFormat.describeExceptionChain(e)
                     + " | tlsMode=" + SearchTlsSupport.currentTlsMode()
                     + " | trust=" + trustStatus);
@@ -290,7 +291,7 @@ public class SearchClientWrapper {
             if (failureDetail == null || failureDetail.isBlank()) {
                 return "Database push returned false";
             }
-            return SearchDiagnosticText.singleLine(failureDetail, 1_024);
+            return DiagnosticText.singleLine(failureDetail, 1_024);
         }
     }
 
@@ -435,7 +436,7 @@ public class SearchClientWrapper {
         String reason = failure == null || failure.getMessage() == null || failure.getMessage().isBlank()
                 ? (failure == null ? "unknown failure" : failure.getClass().getSimpleName())
                 : failure.getMessage();
-        reason = SearchDiagnosticText.singleLine(reason, 1_024);
+        reason = DiagnosticText.singleLine(reason, 1_024);
         Logger.logWarnPanelOnly(prefix + " " + operation + " failed for " + indexName + ": " + reason);
     }
 
@@ -551,9 +552,9 @@ public class SearchClientWrapper {
      * echoed-value patterns pass through the shared destination-diagnostic boundary.</p>
      */
     static String formatBulkItemFailure(String indexName, int opIndex, String type, String reason) {
-        String safeIndex = SearchDiagnosticText.singleLine(indexName, 256);
-        String safeType = SearchDiagnosticText.singleLine(type, 128);
-        String safeReason = SearchDiagnosticText.singleLine(reason, 500);
+        String safeIndex = DiagnosticText.singleLine(indexName, 256);
+        String safeType = DiagnosticText.singleLine(type, 128);
+        String safeReason = DiagnosticText.singleLine(reason, 500);
         return RuntimeConfig.searchDestinationLogPrefix() + " Bulk item failure: index="
                 + (safeIndex.isBlank() ? "unknown" : safeIndex)
                 + " op=" + opIndex

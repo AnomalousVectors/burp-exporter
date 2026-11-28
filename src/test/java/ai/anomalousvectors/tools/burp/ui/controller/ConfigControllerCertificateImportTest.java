@@ -131,7 +131,8 @@ class ConfigControllerCertificateImportTest {
             clearPins();
             SecureCredentialStore.savePinnedTlsCertificate("openSearch", "previous", "previous", new byte[]{1});
             controller.importPinnedCertificateAsync(ConfigState.SearchDestination.OPEN_SEARCH, Path.of("missing"));
-            verify(ui, timeout(2000)).onDatabaseStatus("Pinned TLS certificate import failed\nDetails: unreadable");
+            verify(ui, timeout(2000)).onDatabaseStatus(
+                    "Pinned TLS certificate import failed\nDetails: IOException: unreadable");
             assertThat(SecureCredentialStore.loadPinnedTlsCertificate().fingerprintSha256()).isEqualTo("previous");
         } finally {
             finish(controller, executor);

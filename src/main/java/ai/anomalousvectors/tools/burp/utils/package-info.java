@@ -2,7 +2,8 @@
  * Supplies cross-cutting logging, accounting, storage, and integration helpers.
  *
  * <p>Includes logging ({@link ai.anomalousvectors.tools.burp.utils.Logger}), export pressure log
- * throttling ({@link ai.anomalousvectors.tools.burp.utils.ExportPressureLogThrottler}), admission
+ * throttling ({@link ai.anomalousvectors.tools.burp.utils.ExportPressureLogThrottler}), bounded
+ * diagnostic previews ({@link ai.anomalousvectors.tools.burp.utils.DiagnosticText}), admission
  * budgets ({@link ai.anomalousvectors.tools.burp.utils.ExportAdmissionController}), runtime stats,
  * managed filesystem storage, UI-control bridges, scope checks, index naming, and Burp runtime
  * metadata. Specialized configuration, concurrency, export preparation, search transport, and

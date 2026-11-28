@@ -179,11 +179,12 @@ public final class LogStore {
         if (!entries.isEmpty()) {
             Entry last = entries.getLast();
             if (last.level == level && Objects.equals(last.message, message)) {
-                last.repeats++;
+                // Retain the latest occurrence time so rebuild and incremental output agree.
+                Entry updated = new Entry(now, level, message);
+                updated.repeats = last.repeats + 1;
+                entries.set(entries.size() - 1, updated);
                 if (filter.test(level, message)) {
-                    Entry snapshot = new Entry(now, level, message);
-                    snapshot.repeats = last.repeats;
-                    return Decision.replace(snapshot);
+                    return Decision.replace(updated);
                 }
                 return Decision.none();
             }

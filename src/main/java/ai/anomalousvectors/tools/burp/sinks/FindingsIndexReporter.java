@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.ScopeFilter;
@@ -129,7 +130,7 @@ public final class FindingsIndexReporter {
                     "Findings",
                     () -> runStartupBacklogSlice(api, token));
         } catch (RuntimeException e) {
-            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            String msg = DiagnosticText.exceptionMessage(e);
             Logger.logWarnPanelOnly("[SnapshotExport] Findings: push failed: " + msg);
         }
     }
@@ -200,7 +201,7 @@ public final class FindingsIndexReporter {
             pushIssues(api, false);
         } catch (RuntimeException e) {
             if (ExportRunContext.isStale()) return;
-            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            String msg = DiagnosticText.exceptionMessage(e);
             Logger.logWarnPanelOnly("[PeriodicExport] Findings: push failed: " + msg);
         }
     }
@@ -301,7 +302,7 @@ public final class FindingsIndexReporter {
             result = exportStartupSlice(state, slice);
         } catch (RuntimeException e) {
             if (ExportRunContext.isStale()) return;
-            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            String msg = DiagnosticText.exceptionMessage(e);
             Logger.logWarnPanelOnly("[SnapshotExport] Findings: push failed: " + msg);
             finishStartupBacklog(true);
             return;
@@ -720,7 +721,7 @@ public final class FindingsIndexReporter {
         if (!issuesAccessFailureLogged.compareAndSet(false, true)) {
             return;
         }
-        String msg = t != null && t.getMessage() != null ? t.getMessage() : t != null ? t.getClass().getSimpleName() : "unknown error";
+        String msg = DiagnosticText.exceptionMessage(t);
         Logger.logDebug("[SnapshotExport] Findings: siteMap().issues() unavailable; skipping export until access succeeds: "
                 + msg);
     }

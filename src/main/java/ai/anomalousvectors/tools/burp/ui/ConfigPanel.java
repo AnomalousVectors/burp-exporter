@@ -50,6 +50,7 @@ import javax.swing.border.Border;
 import javax.swing.event.DocumentListener;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.sinks.BodyEnumerationSkippedLog;
 import ai.anomalousvectors.tools.burp.sinks.BodyParameterTruncationLog;
 import ai.anomalousvectors.tools.burp.sinks.CompressedWireBodyParamsLog;
@@ -1198,7 +1199,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         if (RuntimeConfig.isAnyFileExportEnabled()) {
             try {
                 String fileRoot = RuntimeConfig.fileExportRoot();
-                Logger.logDebug("[Files] Preflight check for " + fileRoot);
+                Logger.logDebug("[Files] Preflight check for " + DiagnosticText.value(fileRoot));
                 Path fileRootPath = FileUtil.requireAbsoluteDirectoryPath(fileRoot);
                 FileUtil.ensureDirectoryWritable(fileRootPath, "file export root");
                 Logger.logInfoPanelOnly("[Files] Initializing files for selected sources.");
@@ -1263,7 +1264,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
             String databaseName = databaseDestination.displayName();
             SearchAuth openSearchAuth = SearchAuth.fromRuntime(databaseDestination);
             postStartProgress(runToken, uiCallbacks, "Starting: testing " + databaseName + " connection …");
-            Logger.logDebug("[" + databaseName + "] Preflight connection test for " + url);
+            Logger.logDebug("[" + databaseName + "] Preflight connection test for " + DiagnosticText.value(url));
             var preflight = ai.anomalousvectors.tools.burp.utils.search.SearchConnectionTester.safeTestConnection(
                     databaseDestination, url);
             if (!RuntimeConfig.isExportRunActive(runToken)) {
@@ -1508,7 +1509,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
             }
             String detail = result.error() == null || result.error().isBlank() ? "unknown error" : result.error();
             Logger.logErrorPanelOnly("[" + databaseName + "] Index initialization failed for "
-                    + result.fullName() + ": " + detail);
+                    + DiagnosticText.value(result.fullName()) + ": "
+                    + DiagnosticText.preview(detail, DiagnosticText.EXCEPTION_BYTES));
         }
     }
 
@@ -1523,7 +1525,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
             }
             String detail = result.error() == null || result.error().isBlank() ? "unknown error" : result.error();
             String path = result.path() == null ? result.shortName() + result.format() : result.path().toString();
-            Logger.logErrorPanelOnly("[Files] Export file initialization failed for " + path + ": " + detail);
+            Logger.logErrorPanelOnly("[Files] Export file initialization failed for "
+                    + DiagnosticText.value(path) + ": " + DiagnosticText.preview(detail, DiagnosticText.EXCEPTION_BYTES));
         }
     }
 

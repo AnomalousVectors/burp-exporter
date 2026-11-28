@@ -11,6 +11,7 @@ import java.util.concurrent.locks.LockSupport;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpResponse;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -475,7 +476,7 @@ public final class BulkRateLimitBackoff {
     }
 
     private static String truncateDetail(String detail) {
-        String safe = SearchDiagnosticText.singleLine(detail, 160);
+        String safe = DiagnosticText.singleLine(detail, 160);
         return safe.isBlank() ? "none" : safe;
     }
 

@@ -10,6 +10,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.DiskSpaceGuard;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -106,7 +107,7 @@ abstract class RotatingLineFileSink implements FileSink {
                     rootDirectory, indexName, indexKey, extension, written);
             return written;
         } catch (IOException e) {
-            Logger.logError("[Files] Write failed for " + indexName + extension + ": " + e.getMessage());
+            Logger.logError("[Files] Write failed for " + indexName + extension + ": " + DiagnosticText.exceptionMessage(e));
             FileExportStats.recordLastError(indexKey, summarize(e));
             return 0L;
         }
@@ -192,8 +193,7 @@ abstract class RotatingLineFileSink implements FileSink {
         if (exception == null) {
             return "unknown I/O failure";
         }
-        String message = exception.getMessage();
-        return message == null || message.isBlank() ? exception.getClass().getSimpleName() : message;
+        return DiagnosticText.exceptionMessage(exception);
     }
 
     private void initializeIfNeeded() throws IOException {

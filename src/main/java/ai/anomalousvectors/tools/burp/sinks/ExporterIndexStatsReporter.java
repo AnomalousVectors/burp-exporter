@@ -7,6 +7,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.concurrent.atomic.AtomicReference;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
@@ -20,7 +21,6 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper;
-import ai.anomalousvectors.tools.burp.utils.search.SearchDiagnosticText;
 
 /**
  * Periodically pushes exporter stats snapshots to the Exporter index.
@@ -256,7 +256,7 @@ public final class ExporterIndexStatsReporter {
             return ExporterStatsPushOutcome.success();
         } catch (RuntimeException e) {
             if (ExportRunContext.isStale()) return ExporterStatsPushOutcome.skippedDisabled();
-            String msg = SearchDiagnosticText.singleLine(
+            String msg = DiagnosticText.singleLine(
                     e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(),
                     1_024);
             if (finalSnapshot || shouldLogPeriodicFailure(RuntimeConfig.isSearchActive(), msg)) {

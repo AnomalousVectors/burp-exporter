@@ -1,5 +1,6 @@
 package ai.anomalousvectors.tools.burp.ui;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 
@@ -180,7 +181,7 @@ final class CardCopySupport {
         } catch (RuntimeException ex) {
             if (RuntimeConfig.isExportRunning()) {
                 Logger.logWarnPanelOnly("[StatsPanel] Copy failed for " + title + ": "
-                        + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage()));
+                        + DiagnosticText.exceptionMessage(ex));
             }
         }
     }

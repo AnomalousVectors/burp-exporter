@@ -1,5 +1,7 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
+
 /**
  * Shared label vocabulary for Repeater trace logging.
  *
@@ -28,8 +30,8 @@ final class RepeaterMetadataTraceLabels {
     static String describeLiveMetadata(RepeaterMetadataFields.Metadata metadata) {
         RepeaterMetadataFields.Metadata value =
                 metadata == null ? RepeaterMetadataFields.Metadata.empty() : metadata;
-        return "tab=" + safeValue(value.tabName())
-                + " group=" + safeValue(value.groupName());
+        return "tab=" + DiagnosticText.value(safeValue(value.tabName()))
+                + " group=" + DiagnosticText.value(safeValue(value.groupName()));
     }
 
     static String historyMetadataSource(String captureKey) {

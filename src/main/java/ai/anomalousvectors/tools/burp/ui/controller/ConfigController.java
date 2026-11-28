@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.swing.SwingUtilities;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.DiskSpaceGuard;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.WholeFileSave;
@@ -193,15 +194,15 @@ public final class ConfigController implements AutoCloseable {
                         certificate.sourcePath(), certificate.fingerprintSha256(), certificate.encodedBytes());
                 Logger.logInfoPanelOnly("[ConfigPanel] Imported " + destination.displayName()
                         + " pinned TLS certificate: fingerprint=" + certificate.fingerprintSha256()
-                        + ", source=" + certificate.sourcePath());
+                        + ", source=" + DiagnosticText.value(certificate.sourcePath()));
                 ui.onDatabaseStatus("Pinned TLS certificate imported\nTrust: " + certificate.fingerprintSha256()
-                        + "\nSource: " + certificate.sourcePath());
+                        + "\nSource: " + DiagnosticText.value(certificate.sourcePath()));
             });
         } catch (Exception e) {
             String detail = userFacingMessage(e);
             postCertificateResult(destination, generation, () -> {
                 Logger.logErrorPanelOnly("[ConfigPanel] " + destination.displayName()
-                        + " pinned TLS certificate import failed for " + path + ": " + detail);
+                        + " pinned TLS certificate import failed for " + DiagnosticText.value(path.toString()) + ": " + detail);
                 ui.onDatabaseStatus("Pinned TLS certificate import failed\nDetails: " + detail);
             });
         }
@@ -272,8 +273,8 @@ public final class ConfigController implements AutoCloseable {
             postIfCurrentControl(generation, () -> ui.onControlStatus("Exporting configuration ..."));
             executor.execute(() -> runExport(generation, out, json, replacement));
         }
-        Logger.logDebug("[Config] Export requested: " + out);
-        Logger.logInfoPanelOnly("[Config] Exporting configuration to " + out + ".");
+        Logger.logDebug("[Config] Export requested: " + DiagnosticText.value(out.toString()));
+        Logger.logInfoPanelOnly("[Config] Exporting configuration to " + DiagnosticText.value(out.toString()) + ".");
     }
 
     private void runExport(
@@ -285,7 +286,7 @@ public final class ConfigController implements AutoCloseable {
         boolean success;
         try {
             exporter.exportConfig(out, json, replacement);
-            status = "Exported configuration to: " + out;
+            status = "Exported configuration to: " + DiagnosticText.value(out.toString());
             success = true;
         } catch (Exception e) {
             status = "Export failed: " + userFacingMessage(e);
@@ -324,12 +325,12 @@ public final class ConfigController implements AutoCloseable {
             postIfCurrentControl(generation, () -> ui.onControlStatus("Importing configuration ..."));
             activeImport = executor.submit(() -> runImport(generation, in));
         }
-        Logger.logDebug("[Config] Import requested: " + in);
+        Logger.logDebug("[Config] Import requested: " + DiagnosticText.value(in.toString()));
     }
 
     private void runImport(long generation, Path in) {
         try {
-            Logger.logInfoPanelOnly("[Config] Importing configuration from " + in + ".");
+            Logger.logInfoPanelOnly("[Config] Importing configuration from " + DiagnosticText.value(in.toString()) + ".");
             ConfigParseResult result = importer.importConfig(in);
             postIfCurrentControl(generation, () -> publishImportResult(in, result));
         } catch (Exception e) {
@@ -349,7 +350,7 @@ public final class ConfigController implements AutoCloseable {
             Logger.logInfoPanelOnly(line);
         }
         if (result.report().isEmpty()) {
-            Logger.logInfoPanelOnly("[Config] Imported configuration from " + in + ".");
+            Logger.logInfoPanelOnly("[Config] Imported configuration from " + DiagnosticText.value(in.toString()) + ".");
         }
         ui.onImportResult(state);
     }
@@ -502,10 +503,7 @@ public final class ConfigController implements AutoCloseable {
         while (current.getCause() != null && current.getCause() != current) {
             current = current.getCause();
         }
-        String message = current.getMessage();
-        return message == null || message.isBlank()
-                ? current.getClass().getSimpleName()
-                : message;
+        return DiagnosticText.exceptionMessage(current);
     }
 
     private static String userFacingMessage(Throwable throwable) {
@@ -516,10 +514,7 @@ public final class ConfigController implements AutoCloseable {
         if (current instanceof DiskSpaceGuard.LowDiskSpaceException lowDisk) {
             return lowDisk.userMessage();
         }
-        String message = current.getMessage();
-        return message == null || message.isBlank()
-                ? current.getClass().getSimpleName()
-                : message;
+        return DiagnosticText.exceptionMessage(current);
     }
 
     private static String formatImportFailureStatus(Throwable throwable) {

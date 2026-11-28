@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntUnaryOperator;
 import java.util.function.ToLongFunction;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -746,7 +747,7 @@ public final class SnapshotExportEngine {
                     preparationFailures.increment();
                     Logger.logDebug("[SnapshotExport] Item preparation failed for "
                             + (items.get(index) == null ? "null" : items.get(index).getClass().getSimpleName())
-                            + ": " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                            + ": " + DiagnosticText.exceptionMessage(e));
                 } finally {
                     if (reservation != null && !queued) reservation.close();
                 }
@@ -1109,9 +1110,7 @@ public final class SnapshotExportEngine {
             }
             int attemptedChunk = snapshot.size();
             long chunkBytes = sumResolvedBulkBytes(snapshot);
-            String message = error == null
-                    ? "unknown"
-                    : (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
+            String message = DiagnosticText.exceptionMessage(error);
             Logger.logWarnPanelOnly("[SnapshotExport] Chunk flush failed for "
                     + indexName + ": " + message
                     + " action=bulk_sender_owns_retry.");

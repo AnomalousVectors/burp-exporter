@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
+
 /**
  * Collects non-fatal issues encountered while importing configuration JSON.
  *
@@ -115,7 +117,7 @@ public final class ConfigImportReport {
      * @return single-line success text when there are no warnings; otherwise a short summary
      */
     public String formatControlStatusSummary(Path importPath) {
-        String pathLabel = importPath == null ? "configuration file" : importPath.toString();
+        String pathLabel = importPath == null ? "configuration file" : DiagnosticText.value(importPath.toString());
         if (warnings.isEmpty()) {
             return "Imported configuration from: " + pathLabel;
         }
@@ -140,21 +142,23 @@ public final class ConfigImportReport {
     }
 
     private static String formatWarningLine(Warning warning) {
+        String path = DiagnosticText.value(warning.jsonPath());
+        String value = DiagnosticText.value(warning.rejectedValue());
         return switch (warning.kind()) {
-            case UNKNOWN_KEY -> warning.jsonPath() + " (unknown key)";
-            case UNKNOWN_VALUE -> warning.jsonPath() + " = \"" + warning.rejectedValue() + "\"";
-            case UNSUPPORTED_FORMAT -> warning.jsonPath() + " = \"" + warning.rejectedValue() + "\"";
-            case UNRECOGNIZED_SCOPE -> warning.jsonPath() + " = \"" + warning.rejectedValue() + "\"";
-            case EDITION_STRIPPED -> warning.jsonPath() + " = \"" + warning.rejectedValue()
+            case UNKNOWN_KEY -> path + " (unknown key)";
+            case UNKNOWN_VALUE, UNSUPPORTED_FORMAT, UNRECOGNIZED_SCOPE -> path + " = \"" + value + "\"";
+            case EDITION_STRIPPED -> path + " = \"" + value
                     + "\" (not available in this edition)";
         };
     }
 
     private static String formatWarningBrief(Warning warning) {
+        String path = DiagnosticText.value(warning.jsonPath());
+        String value = DiagnosticText.value(warning.rejectedValue());
         return switch (warning.kind()) {
-            case UNKNOWN_KEY -> warning.jsonPath();
-            case EDITION_STRIPPED -> warning.jsonPath() + " \"" + warning.rejectedValue() + "\" (edition)";
-            default -> warning.jsonPath() + " \"" + warning.rejectedValue() + "\"";
+            case UNKNOWN_KEY -> path;
+            case EDITION_STRIPPED -> path + " \"" + value + "\" (edition)";
+            default -> path + " \"" + value + "\"";
         };
     }
 }
