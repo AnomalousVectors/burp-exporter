@@ -3,7 +3,7 @@
  *
  * <p>The main responsibilities are:</p>
  * <ul>
- *   <li>Live HTTP and WebSocket capture, explicit Proxy History export, retained streaming
+ *   <li>Live HTTP capture, explicit HTTP/WebSocket Proxy History export, retained streaming
  *       response observation, and startup Repeater-tab capture for the {@code traffic} index.</li>
  *   <li>Settings, Sitemap, Findings, and Exporter reporters for their respective indexes.</li>
  *   <li>Shared HTTP document construction, body decoding and omission policies, parameter

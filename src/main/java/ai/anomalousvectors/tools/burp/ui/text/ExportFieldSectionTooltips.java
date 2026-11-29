@@ -42,7 +42,7 @@ public final class ExportFieldSectionTooltips {
             case "burp" ->
                     "Burp tool attribution, scope, message correlation, user annotations, and nested proxy, repeater, and timing groups.";
             case "burp.proxy" ->
-                    "Proxy listener and History metadata. Live Proxy HTTP supplies its native listener port; exact History identifiers and edit flags are available only from History-backed sources. Live WebSocket metadata may remain unknown.";
+                    "Proxy listener and History metadata. Live Proxy HTTP supplies its native listener port; exact History identifiers and edit flags are available only from History-backed sources.";
             case "burp.repeater" ->
                     "Best-effort Repeater tab name and tab-group labels for Repeater-origin traffic.";
             case "burp.timing" ->
@@ -82,7 +82,7 @@ public final class ExportFieldSectionTooltips {
             case "response.mime_type" ->
                     "Burp MIME classifications: determined by Burp Suite, inferred from the body, and stated in headers.";
             case "websocket" ->
-                    "WebSocket direction, type, timing, payload, and source-specific edit evidence. Exact conversation/message ids belong to History-backed frames; live callbacks leave them unknown.";
+                    "Retained Proxy WebSocket History messages: conversation/message ids, direction, timing, payload, and edit evidence. Live WebSocket messages are not captured.";
             case "websocket.payload" ->
                     "Effective WebSocket frame payload after any user edit (text and/or Base64, plus length).";
             default -> genericDescription(path);

@@ -27,14 +27,13 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import burp.api.montoya.MontoyaApi;
-import burp.api.montoya.core.ToolType;
 import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.websocket.Direction;
 
 @Tag("integration")
 @ResourceLock("traffic-opensearch-index")
-class ToolWebSocketLiveDocumentOpenSearchIT {
+class LegacyToolWebSocketDocumentOpenSearchIT {
 
     private final ConfigState.State previous = RuntimeConfig.getState();
 
@@ -47,7 +46,7 @@ class ToolWebSocketLiveDocumentOpenSearchIT {
     }
 
     @Test
-    void liveToolWebSocket_partialFieldSelection_indexesNestedShape() {
+    void legacyToolWebSocket_partialFieldSelection_indexesNestedShape() {
         Assumptions.assumeTrue(OpenSearchReachable.isReachable(), "OpenSearch dev cluster not reachable");
         MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
         when(api.scope().isInScope(anyString())).thenReturn(true);
@@ -72,11 +71,12 @@ class ToolWebSocketLiveDocumentOpenSearchIT {
                                 "request.url.raw")));
 
         HttpRequest upgrade = mockUpgradeRequest();
-        Map<String, Object> built = ToolWebSocketLiveHandler.buildLiveDocument(
-                ToolType.REPEATER,
-                upgrade,
-                "live-ws-it".getBytes(StandardCharsets.UTF_8),
-                Direction.CLIENT_TO_SERVER);
+        // The removed live producer's document shape remains valid for existing file exports.
+        Map<String, Object> built = WebSocketTrafficDocumentBuilder.build(
+                new WebSocketTrafficDocumentBuilder.Input(
+                        api, upgrade, "LegacyWebSocket", "Repeater", null, null, null, null,
+                        Direction.CLIENT_TO_SERVER.name(), "live-ws-it".getBytes(StandardCharsets.UTF_8),
+                        "TEXT", null, null, "2026-01-01T00:00:00Z", null, null));
         assertThat(built).isNotNull();
 
         Map<String, Object> stored = pushAndAwaitIndexedDocument(

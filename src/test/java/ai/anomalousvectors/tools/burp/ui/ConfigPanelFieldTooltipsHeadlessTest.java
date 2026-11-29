@@ -273,25 +273,36 @@ class ConfigPanelFieldTooltipsHeadlessTest {
                 findByName(panel, "fields.traffic.websocket.payload.length", JCheckBox.class);
         JCheckBox requestSent =
                 findByName(panel, "fields.traffic.burp.timing.req_sent", JCheckBox.class);
+        JCheckBox proxySource = findByName(panel, "src.traffic.proxy", JCheckBox.class);
+        JCheckBox repeaterSource = findByName(panel, "src.traffic.repeater", JCheckBox.class);
+        JCheckBox proxyHistorySource = findByName(panel, "src.traffic.proxy_history", JCheckBox.class);
 
         runEdt(() -> {
             assertThat(webSocketFlag).isNotNull();
             assertThat(payloadBase64).isNotNull();
             assertThat(payloadLength).isNotNull();
             assertThat(requestSent).isNotNull();
+            assertThat(proxySource.getToolTipText())
+                    .contains("Live HTTP traffic", "Live WebSocket messages are not captured");
+            assertThat(repeaterSource.getToolTipText())
+                    .contains("HTTP traffic", "WebSocket messages are not captured");
+            assertThat(proxyHistorySource.getToolTipText())
+                    .contains("HTTP pairs and WebSocket frames", "one-time snapshot");
             assertThat(webSocketFlag.getToolTipText())
-                    .contains("ProxyWebSocketLiveHandler")
-                    .contains("ToolWebSocketLiveHandler");
+                    .contains("ProxyWebSocketIndexReporter")
+                    .contains("retained History messages")
+                    .doesNotContain("LiveHandler");
             assertThat(payloadBase64.getToolTipText())
                     .contains("selected final payload bytes")
                     .contains("History prefers editedPayload()")
-                    .contains("live handlers pass their final callback payload");
+                    .contains("falling back to payload()");
             assertThat(payloadLength.getToolTipText())
                     .contains("selected final payload byte length");
             assertThat(requestSent.getToolTipText())
                     .contains("TimingData.timeRequestSent() when valid")
                     .contains("Live HTTP observations use their source's request-to-be-sent callback timestamp")
-                    .contains("live WebSocket frames use the final callback time")
+                    .contains("Historic WebSocket frames use ProxyWebSocketMessage.time()")
+                    .doesNotContain("live WebSocket frames")
                     .doesNotContain("item.time() fallback");
         });
     }

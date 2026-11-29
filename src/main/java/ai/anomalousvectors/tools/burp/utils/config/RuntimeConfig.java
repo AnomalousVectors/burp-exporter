@@ -70,7 +70,7 @@ public final class RuntimeConfig {
     /**
      * Cached hot-path view of the current traffic export gate.
      *
-     * <p>Live HTTP and WebSocket callbacks can fire at high volume. This record lets those paths
+     * <p>Live HTTP callbacks can fire at high volume. This record lets those paths
      * perform one volatile read and one set lookup instead of repeatedly walking the full runtime
      * config, normalizing strings, and checking edition state.</p>
      *

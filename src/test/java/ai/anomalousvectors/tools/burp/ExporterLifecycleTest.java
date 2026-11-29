@@ -13,6 +13,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.awt.Component;
@@ -89,7 +90,8 @@ class ExporterLifecycleTest {
                     handler -> handler instanceof TrafficHttpHandler));
             verify(fixture.proxy).registerRequestHandler(any());
             verify(fixture.proxy).registerResponseHandler(any());
-            verify(fixture.webSockets).registerWebSocketCreatedHandler(any());
+            verify(fixture.proxy, never()).registerWebSocketCreationHandler(any());
+            verifyNoInteractions(fixture.webSockets);
             verify(fixture.logging).logToOutput(argThat(msg ->
                     msg.contains("initialized successfully") && !msg.startsWith("[")));
         } finally {
@@ -161,7 +163,8 @@ class ExporterLifecycleTest {
             verify(fixture.httpRegistration).deregister();
             verify(fixture.proxyRequestRegistration).deregister();
             verify(fixture.proxyResponseRegistration).deregister();
-            verify(fixture.proxyWebSocketRegistration).deregister();
+            verify(fixture.proxy, never()).registerWebSocketCreationHandler(any());
+            verifyNoInteractions(fixture.webSockets);
             verify(fixture.suiteTabRegistration).deregister();
             verify(fixture.unloadRegistration, atLeastOnce()).deregister();
             verify(fixture.logging).logToOutput(argThat(msg ->
@@ -266,8 +269,6 @@ class ExporterLifecycleTest {
         final Registration httpRegistration = mock(Registration.class);
         final Registration proxyRequestRegistration = mock(Registration.class);
         final Registration proxyResponseRegistration = mock(Registration.class);
-        final Registration proxyWebSocketRegistration = mock(Registration.class);
-        final Registration webSocketRegistration = mock(Registration.class);
         final WebSockets webSockets = mock(WebSockets.class);
         final AtomicReference<ExtensionUnloadingHandler> unloadHandler = new AtomicReference<>();
 
@@ -292,8 +293,6 @@ class ExporterLifecycleTest {
             when(http.registerHttpHandler(any())).thenReturn(httpRegistration);
             when(proxy.registerRequestHandler(any())).thenReturn(proxyRequestRegistration);
             when(proxy.registerResponseHandler(any())).thenReturn(proxyResponseRegistration);
-            when(proxy.registerWebSocketCreationHandler(any())).thenReturn(proxyWebSocketRegistration);
-            when(webSockets.registerWebSocketCreatedHandler(any())).thenReturn(webSocketRegistration);
         }
     }
 }

@@ -56,7 +56,6 @@ public final class ExportReporterLifecycle {
         FindingsIndexReporter.stop();
         SitemapIndexReporter.stop();
         ProxyWebSocketIndexReporter.stop();
-        ProxyWebSocketLiveHandler.clearRunState();
         ProxyHistoryIndexReporter.stop();
         StreamingProxyRecovery.stop();
         TrafficHttpHandlerSupport.stop();

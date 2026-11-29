@@ -17,11 +17,10 @@ import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.requests.HttpRequest;
 
 /**
- * Shared traffic-index document builder for WebSocket frame exports.
+ * Builds traffic-index documents for retained Proxy WebSocket History messages.
  *
- * <p>Proxy WebSocket history and live non-proxy WebSocket handlers differ in how they obtain ids
- * and timestamps, but the emitted {@code burp}, {@code request}, {@code websocket}, and
- * {@code meta} document shape is intentionally the same.</p>
+ * <p>Payload bytes are preserved as Base64; the text view is present only for valid UTF-8.
+ * The document shape remains compatible with previously exported WebSocket records.</p>
  */
 final class WebSocketTrafficDocumentBuilder {
 
@@ -67,16 +66,15 @@ final class WebSocketTrafficDocumentBuilder {
             return null;
         }
         HttpRequest upgrade = input.upgradeRequest();
+        if (isFilteredByExportScope(input.api(), upgrade, input.logPrefix())) return null;
         HttpService service = upgrade == null ? null : upgrade.httpService();
-        Map<String, Object> upgradeRequestDoc = upgrade == null
-                ? null
-                : RequestResponseDocBuilder.buildTrafficRequestDoc(upgrade);
+        Map<String, Object> upgradeRequestDoc = RequestResponseDocBuilder.buildTrafficRequestDoc(upgrade);
         String url = upgrade == null
                 ? null
                 : RequestResponseDocBuilder.buildBestEffortUrl(
                         upgrade, service, upgradeRequestDoc, input.logPrefix());
         boolean burpInScope = safeBurpInScope(input.api(), url);
-        if (isFilteredByExportScope(input.api(), upgrade, input.logPrefix())) {
+        if (!ScopeFilter.shouldExport(RuntimeConfig.getState(), url, burpInScope)) {
             return null;
         }
         if (upgradeRequestDoc != null) {
@@ -106,11 +104,13 @@ final class WebSocketTrafficDocumentBuilder {
         websocket.put("message_id", input.webSocketMessageId());
         websocket.put("direction", input.direction());
         websocket.put("message_type", input.messageType());
-        websocket.put("inferred_message_type", inferPayloadType(input.payloadBytes()));
+        Map<String, Object> payload = buildPayloadDoc(input.payloadBytes());
+        websocket.put("inferred_message_type", input.payloadBytes() == null || input.payloadBytes().length == 0
+                ? "EMPTY" : payload.get("text") == null ? "BINARY" : "TEXT");
         websocket.put("history_has_edited_payload", input.historyHasEditedPayload());
         websocket.put("change_stages", input.changeStages());
         websocket.put("time", wsTime);
-        websocket.put("payload", buildPayloadDoc(input.payloadBytes()));
+        websocket.put("payload", payload);
         doc.put("websocket", websocket);
 
         doc.put("meta", ExportMetaFields.meta(SCHEMA_VERSION));
@@ -132,12 +132,19 @@ final class WebSocketTrafficDocumentBuilder {
         if (upgrade == null) {
             return true;
         }
-        Map<String, Object> upgradeRequestDoc = RequestResponseDocBuilder.buildTrafficRequestDoc(upgrade);
-        HttpService service = upgrade.httpService();
-        String url = RequestResponseDocBuilder.buildBestEffortUrl(
-                upgrade, service, upgradeRequestDoc, logPrefix);
+        var state = RuntimeConfig.getState();
+        if (ScopeFilter.shouldExport(state, null, false)) return false;
+        // Scope needs only the URL/path, never upgrade bodies or parameter enumeration.
+        String url = RequestResponseDocBuilder.safeRequestUrl(upgrade, logPrefix);
+        if (url == null) {
+            String path = upgrade.path();
+            Map<String, Object> requestPath = path == null ? Map.of()
+                    : Map.of("path", Map.of("with_query", path));
+            url = RequestResponseDocBuilder.buildBestEffortUrl(
+                    upgrade, upgrade.httpService(), requestPath, logPrefix);
+        }
         boolean burpInScope = safeBurpInScope(api, url);
-        return !ScopeFilter.shouldExport(RuntimeConfig.getState(), url, burpInScope);
+        return !ScopeFilter.shouldExport(state, url, burpInScope);
     }
 
     static boolean safeBurpInScope(MontoyaApi api, String url) {
@@ -161,13 +168,6 @@ final class WebSocketTrafficDocumentBuilder {
         payloadDoc.put("text", decodeUtf8OrNull(bytes));
         payloadDoc.put("length", bytes == null ? 0 : bytes.length);
         return payloadDoc;
-    }
-
-    static String inferPayloadType(byte[] bytes) {
-        if (bytes == null || bytes.length == 0) {
-            return "EMPTY";
-        }
-        return decodeUtf8OrNull(bytes) != null ? "TEXT" : "BINARY";
     }
 
     static String decodeUtf8OrNull(byte[] body) {

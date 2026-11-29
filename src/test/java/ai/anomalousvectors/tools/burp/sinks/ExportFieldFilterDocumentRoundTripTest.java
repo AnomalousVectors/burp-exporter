@@ -26,7 +26,6 @@ import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.ByteArray;
-import burp.api.montoya.core.ToolType;
 import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.handler.HttpResponseReceived;
 import burp.api.montoya.http.message.ContentType;
@@ -190,9 +189,9 @@ class ExportFieldFilterDocumentRoundTripTest {
     }
 
     @Test
-    void toolWebSocket_defaultSelection_preservesNullIdsAndPayload() {
+    void legacyToolWebSocket_defaultSelection_preservesNullIdsAndPayload() {
         enableAllTrafficFields();
-        Map<String, Object> built = buildSampleToolWebSocketDocument();
+        Map<String, Object> built = buildLegacyToolWebSocketDocument();
         Map<String, Object> filtered = ExportFieldFilter.filterDocument(built, "traffic");
 
         Map<?, ?> websocket = nestedMap(filtered, "websocket");
@@ -204,7 +203,7 @@ class ExportFieldFilterDocumentRoundTripTest {
     }
 
     @Test
-    void toolWebSocket_partialSelection_keepsEnabledWebSocketLeavesOnly() {
+    void legacyToolWebSocket_partialSelection_keepsEnabledWebSocketLeavesOnly() {
         RuntimeConfig.updateState(new State(
                 List.of(ConfigKeys.SRC_TRAFFIC),
                 ConfigKeys.SCOPE_ALL,
@@ -217,7 +216,7 @@ class ExportFieldFilterDocumentRoundTripTest {
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 Map.of("traffic", Set.of("websocket.payload.text", "burp.reporting_tool"))));
 
-        Map<String, Object> built = buildSampleToolWebSocketDocument();
+        Map<String, Object> built = buildLegacyToolWebSocketDocument();
         Map<String, Object> filtered = ExportFieldFilter.filterDocument(built, "traffic");
 
         assertThat(filtered).containsKeys("meta", "burp", "websocket");
@@ -352,7 +351,8 @@ class ExportFieldFilterDocumentRoundTripTest {
         return ProxyWebSocketIndexReporter.buildDocument(api, ws);
     }
 
-    private static Map<String, Object> buildSampleToolWebSocketDocument() {
+    // Previously exported live documents remain valid inputs for file reimport and filtering.
+    private static Map<String, Object> buildLegacyToolWebSocketDocument() {
         MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
         when(api.scope().isInScope(anyString())).thenReturn(true);
         MontoyaApiProvider.set(api);
@@ -376,11 +376,10 @@ class ExportFieldFilterDocumentRoundTripTest {
         when(upgrade.markers()).thenReturn(List.of());
         when(upgrade.contentType()).thenReturn(null);
 
-        return ToolWebSocketLiveHandler.buildLiveDocument(
-                ToolType.REPEATER,
-                upgrade,
-                "ping".getBytes(StandardCharsets.UTF_8),
-                Direction.SERVER_TO_CLIENT);
+        return WebSocketTrafficDocumentBuilder.build(new WebSocketTrafficDocumentBuilder.Input(
+                api, upgrade, "LegacyWebSocket", "Repeater", null, null, null, null,
+                Direction.SERVER_TO_CLIENT.name(), "ping".getBytes(StandardCharsets.UTF_8),
+                "TEXT", null, null, "2026-01-01T00:00:00Z", null, null));
     }
 
     private static Map<?, ?> nestedMap(Map<?, ?> parent, String key) {

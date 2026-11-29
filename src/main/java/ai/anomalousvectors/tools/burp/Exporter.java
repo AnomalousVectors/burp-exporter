@@ -9,9 +9,7 @@ import ai.anomalousvectors.tools.burp.sinks.ExportReporterLifecycle;
 import ai.anomalousvectors.tools.burp.sinks.ExporterIndexLogForwarder;
 import ai.anomalousvectors.tools.burp.sinks.ExporterIndexStatsReporter;
 import ai.anomalousvectors.tools.burp.sinks.ParameterIntegritySessionLog;
-import ai.anomalousvectors.tools.burp.sinks.ProxyWebSocketLiveHandler;
 import ai.anomalousvectors.tools.burp.sinks.RepeaterTabsIndexReporter;
-import ai.anomalousvectors.tools.burp.sinks.ToolWebSocketLiveHandler;
 import ai.anomalousvectors.tools.burp.sinks.TrafficHttpHandler;
 import ai.anomalousvectors.tools.burp.sinks.TrafficProxyHttpHandler;
 import ai.anomalousvectors.tools.burp.ui.BurpExporterPanel;
@@ -44,11 +42,9 @@ public class Exporter implements BurpExtension {
     private volatile Registration httpHandlerRegistration;
     private volatile Registration proxyRequestRegistration;
     private volatile Registration proxyResponseRegistration;
-    private volatile Registration proxyWebSocketRegistration;
     private volatile Registration requestEditorRegistration;
     private volatile Registration responseEditorRegistration;
     private volatile Registration contextMenuRegistration;
-    private volatile Registration webSocketCreatedRegistration;
     private volatile ExporterIndexLogForwarder logForwarder;
     private volatile BurpExporterPanel exporterPanel;
     private volatile boolean initialized;
@@ -108,14 +104,14 @@ public class Exporter implements BurpExtension {
             TrafficProxyHttpHandler proxyHttpHandler = new TrafficProxyHttpHandler();
             proxyRequestRegistration = api.proxy().registerRequestHandler(proxyHttpHandler);
             proxyResponseRegistration = api.proxy().registerResponseHandler(proxyHttpHandler);
-            proxyWebSocketRegistration = api.proxy()
-                    .registerWebSocketCreationHandler(ProxyWebSocketLiveHandler.instance());
-            webSocketCreatedRegistration =
-                    api.websockets().registerWebSocketCreatedHandler(ToolWebSocketLiveHandler.instance());
+            // Montoya's text continuations can re-encode unchanged WebSocket payloads. Register
+            // no live message handlers: observation must never change traffic, even while stopped.
 
             String initLine = ProductInfo.EXTENSION_NAME + " v" + version + " initialized successfully.";
             initialized = true;
             Logger.logInfoPanelAndBurp("[Exporter] " + initLine, initLine);
+            Logger.logInfoPanelOnly("[WebSocket] Live message capture is unavailable to preserve "
+                    + "traffic bytes. Select Proxy History to export retained WebSocket messages.");
         } catch (RuntimeException e) {
             String failureLine = ProductInfo.EXTENSION_NAME + " v" + version
                     + " initialization failed.";
@@ -144,10 +140,6 @@ public class Exporter implements BurpExtension {
             logForwarder = null;
         }
 
-        safeDeregister(webSocketCreatedRegistration);
-        webSocketCreatedRegistration = null;
-        safeDeregister(proxyWebSocketRegistration);
-        proxyWebSocketRegistration = null;
         safeDeregister(httpHandlerRegistration);
         httpHandlerRegistration = null;
         safeDeregister(proxyResponseRegistration);
