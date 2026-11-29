@@ -50,8 +50,221 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
+import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotMemoryBudget;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 
 class RepeaterTabsIndexReporterTest {
+
+    @Test
+    void disabledRepeaterSourcesNeverReadEditorPayload() throws Exception {
+        ConfigState.State previousState = RuntimeConfig.getState();
+        boolean previousRunning = RuntimeConfig.isExportRunning();
+        try {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("scanner", "extensions"));
+            EditorCreationContext context = repeaterEditorContext();
+            HttpRequestResponse exchange = mock(HttpRequestResponse.class);
+            SwingUtilities.invokeAndWait(() -> RepeaterTabsIndexReporter.captureFromEditorContext(
+                    context, exchange, "request_editor", null));
+            org.mockito.Mockito.verifyNoInteractions(exchange);
+        } finally {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previousState);
+            RuntimeConfig.setExportRunning(previousRunning);
+        }
+    }
+
+    @Test
+    void historicOnlyCaptureDoesNotHashForLiveMetadata() throws Exception {
+        ConfigState.State previousState = RuntimeConfig.getState();
+        boolean previousRunning = RuntimeConfig.isExportRunning();
+        try {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater_tabs"));
+            HttpRequestResponse exchange = capturedStartupFixture();
+            HttpRequest request = exchange.request();
+            org.mockito.Mockito.verify(request, org.mockito.Mockito.times(1)).toByteArray();
+            assertThat(RepeaterLiveMetadataTracker.resolveRequestResolution(request).metadata().isPresent()).isFalse();
+        } finally {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previousState);
+            RuntimeConfig.setExportRunning(previousRunning);
+            RepeaterLiveMetadataTracker.clear();
+        }
+    }
+
+    @Test
+    void liveMetadataAccessorFailureDoesNotEscapeEditorCallback() throws Exception {
+        ConfigState.State previousState = RuntimeConfig.getState();
+        boolean previousRunning = RuntimeConfig.isExportRunning();
+        try {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater"));
+            RepeaterTabsIndexReporter.openCaptureWindowForCurrentRun();
+            Field selection = RepeaterTabsIndexReporter.class.getDeclaredField("currentStartupSelectionMetadata");
+            selection.setAccessible(true);
+            selection.set(null, repeaterTabMetadata("Tab", "Group", "slot-failure"));
+            HttpRequestResponse exchange = mock(HttpRequestResponse.class);
+            when(exchange.request()).thenThrow(new IllegalStateException("Unavailable"));
+            EditorCreationContext context = repeaterEditorContext();
+            SwingUtilities.invokeAndWait(() -> RepeaterTabsIndexReporter.captureFromEditorContext(
+                    context, exchange, "request_editor", null));
+            assertThat(RepeaterTabsIndexReporter.capturedItemCount()).isZero();
+        } finally {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previousState);
+            RuntimeConfig.setExportRunning(previousRunning);
+            RepeaterLiveMetadataTracker.clear();
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void uiPreparationWaitsOffEdtAndReleasesOwnershipOnDeliveryOrCancellation(boolean cancel) throws Exception {
+        ConfigState.State previousState = RuntimeConfig.getState();
+        boolean previousRunning = RuntimeConfig.isExportRunning();
+        RuntimeConfig.ExportRunToken token = null;
+        var held = SnapshotMemoryBudget.shared().tryAcquire(Long.MAX_VALUE, () -> true);
+        try {
+            assertThat(held).isNotNull();
+            TrafficExportQueue.setDrainDisabledForTests(true);
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater_tabs"));
+            token = RuntimeConfig.currentExportRunToken();
+            HttpRequestResponse exchange = capturedStartupFixture();
+            HttpRequest request = exchange.request();
+            ByteArray bytes = request.toByteArray();
+            when(request.toByteArray()).thenAnswer(invocation -> {
+                assertThat(SwingUtilities.isEventDispatchThread()).isFalse();
+                return bytes;
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                RepeaterTabsIndexReporter.closeCaptureWindowForCurrentRun();
+                for (int index = 0; index < 10; index++) RepeaterTabsIndexReporter.pushSnapshotNow();
+            });
+            assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+            SwingUtilities.invokeAndWait(() -> { });
+            if (cancel) {
+                RuntimeConfig.setExportRunning(false);
+                StartupSnapshotCoordinator.cancelRun(token);
+                RepeaterTabsIndexReporter.clearRunState();
+            }
+            held.close();
+            assertThat(StartupSnapshotCoordinator.awaitIdle(token, 5_000L)).isTrue();
+            assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(cancel ? 0 : 1);
+            assertThat(ai.anomalousvectors.tools.burp.utils.ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+            if (cancel) {
+                RuntimeConfig.setExportRunning(true);
+                capturedStartupFixture();
+                SwingUtilities.invokeAndWait(RepeaterTabsIndexReporter::pushSnapshotNow);
+                assertThat(StartupSnapshotCoordinator.awaitIdle(RuntimeConfig.currentExportRunToken(), 5_000L)).isTrue();
+                assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
+            }
+        } finally {
+            if (held != null) held.close();
+            RuntimeConfig.setExportRunning(false);
+            StartupSnapshotCoordinator.resetForTests();
+            TrafficExportQueue.setDrainDisabledForTests(false);
+            TrafficExportQueue.stopWorker();
+            TrafficExportQueue.clearPendingWork();
+            RuntimeConfig.updateState(previousState);
+            RuntimeConfig.setExportRunning(previousRunning);
+        }
+    }
+
+    private static HttpRequestResponse capturedStartupFixture() throws Exception {
+        Field selection = RepeaterTabsIndexReporter.class.getDeclaredField("currentStartupSelectionMetadata");
+        selection.setAccessible(true);
+        Object metadata = repeaterTabMetadata("Tab", "Group", "slot-preparation");
+        HttpRequestResponse exchange = repeaterRequestResponseWithResponse(
+                "GET /tab HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx");
+        EditorCreationContext context = repeaterEditorContext();
+        SwingUtilities.invokeAndWait(() -> {
+            // A pending cancelled-walk cleanup must finish before the next fixture binds its slot.
+            RepeaterTabsIndexReporter.openCaptureWindowForCurrentRun();
+            try {
+                selection.set(null, metadata);
+            } catch (IllegalAccessException failure) {
+                throw new IllegalStateException(failure);
+            }
+            RepeaterTabsIndexReporter.captureFromEditorContext(context, exchange, "request_editor", null);
+        });
+        assertThat(RepeaterTabsIndexReporter.capturedItemCount()).isEqualTo(1);
+        return exchange;
+    }
+
+    private static EditorCreationContext repeaterEditorContext() {
+        EditorCreationContext context = mock(EditorCreationContext.class);
+        ToolSource source = mock(ToolSource.class);
+        when(source.toolType()).thenReturn(ToolType.REPEATER);
+        when(context.toolSource()).thenReturn(source);
+        return context;
+    }
+
+    @Test
+    void manualCapturePersistsOnCallbackAndPreparesOffEdt() throws Exception {
+        ConfigState.State previousState = RuntimeConfig.getState();
+        boolean previousRunning = RuntimeConfig.isExportRunning();
+        var held = SnapshotMemoryBudget.shared().tryAcquire(Long.MAX_VALUE, () -> true);
+        try {
+            assertThat(held).isNotNull();
+            TrafficExportQueue.setDrainDisabledForTests(true);
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater_tabs"));
+            HttpRequestResponse exchange = repeaterRequestResponseWithResponse(
+                    "GET /manual HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            when(exchange.copyToTempFile()).thenAnswer(invocation -> {
+                assertThat(SwingUtilities.isEventDispatchThread()).isTrue();
+                return exchange;
+            });
+            var event = mock(burp.api.montoya.ui.contextmenu.ContextMenuEvent.class);
+            when(event.toolType()).thenReturn(ToolType.REPEATER);
+            when(event.invocationType()).thenReturn(
+                    burp.api.montoya.ui.contextmenu.InvocationType.MESSAGE_EDITOR_REQUEST);
+            when(event.messageEditorRequestResponse()).thenReturn(java.util.Optional.empty());
+            when(event.selectedRequestResponses()).thenReturn(List.of(exchange));
+            SwingUtilities.invokeAndWait(() ->
+                    assertThat(RepeaterTabsIndexReporter.captureCurrentRepeaterTab(event)).isTrue());
+            assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+            held.close();
+            assertThat(StartupSnapshotCoordinator.awaitIdle(RuntimeConfig.currentExportRunToken(), 5_000L)).isTrue();
+            assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
+            assertThat(ai.anomalousvectors.tools.burp.utils.ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+        } finally {
+            if (held != null) held.close();
+            RuntimeConfig.setExportRunning(false);
+            StartupSnapshotCoordinator.resetForTests();
+            TrafficExportQueue.setDrainDisabledForTests(false);
+            TrafficExportQueue.stopWorker();
+            TrafficExportQueue.clearPendingWork();
+            RuntimeConfig.updateState(previousState);
+            RuntimeConfig.setExportRunning(previousRunning);
+        }
+    }
+
+    @Test
+    void metadataFailureDoesNotPreventIndependentHistoricCapture() throws Exception {
+        ConfigState.State previousState = RuntimeConfig.getState();
+        boolean previousRunning = RuntimeConfig.isExportRunning();
+        try {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater", "repeater_tabs"));
+            RepeaterTabsIndexReporter.openCaptureWindowForCurrentRun();
+            Field selection = RepeaterTabsIndexReporter.class.getDeclaredField("currentStartupSelectionMetadata");
+            selection.setAccessible(true);
+            selection.set(null, repeaterTabMetadata("Tab", "Group", "slot-metadata-failure"));
+            HttpRequestResponse exchange = repeaterRequestResponseWithResponse(
+                    "GET /tab HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            HttpResponse response = exchange.response();
+            when(exchange.response()).thenThrow(new IllegalStateException("Unavailable")).thenReturn(response);
+            EditorCreationContext context = repeaterEditorContext();
+            SwingUtilities.invokeAndWait(() -> RepeaterTabsIndexReporter.captureFromEditorContext(
+                    context, exchange, "request_editor", null));
+            assertThat(RepeaterTabsIndexReporter.capturedItemCount()).isEqualTo(1);
+        } finally {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previousState);
+            RuntimeConfig.setExportRunning(previousRunning);
+            RepeaterLiveMetadataTracker.clear();
+        }
+    }
 
     @BeforeEach
     void prepareReporterState() throws Exception {
@@ -93,8 +306,16 @@ class RepeaterTabsIndexReporterTest {
                     String.class, String.class, HttpRequestResponse.class, long.class, String.class, String.class);
             constructor.setAccessible(true);
             Object item = constructor.newInstance("slot-1", "fingerprint", exchange, 1L, "Tab", null);
-            completion = CompletableFuture.runAsync(() ->
-                    callStatic(RepeaterTabsIndexReporter.class, "queueForCurrentRun", item));
+            Field capturedField = RepeaterTabsIndexReporter.class.getDeclaredField("CAPTURED");
+            capturedField.setAccessible(true);
+            Object captured = capturedField.get(null);
+            // Reflection keeps the private capture type out of the test's generic API.
+            Method put = Map.class.getMethod("put", Object.class, Object.class);
+            put.invoke(captured, "slot-1", item);
+            Object second = constructor.newInstance("slot-2", "fingerprint-2",
+                    scopedRepeaterRequestResponse("https://example.test/second"), 2L, "Second", null);
+            put.invoke(captured, "slot-2", second);
+            completion = CompletableFuture.runAsync(RepeaterTabsIndexReporter::pushSnapshotNow);
             assertThat(building.await(5, TimeUnit.SECONDS)).isTrue();
             RuntimeConfig.setExportRunning(false);
             RepeaterTabsIndexReporter.clearRunState();

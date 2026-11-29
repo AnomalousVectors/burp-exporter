@@ -310,6 +310,14 @@ public final class TrafficExportQueue {
         return ExportRunContext.call(token, () -> offerForRun(document, null, token));
     }
 
+    /** Transfers an already serialized snapshot to the existing run-fenced queue/spill owner. */
+    static boolean offerPreparedForRun(PreparedExportDocument document, RuntimeConfig.ExportRunToken token) {
+        if (document == null) return false;
+        TrafficRouteBucket.Route route = TrafficRouteBucket.fromPrepared(document);
+        return ExportRunContext.call(token, () -> offerEntry(TrafficQueueEntry.fromPrepared(document),
+                () -> RuntimeConfig.isExportRunActive(token) && isRouteCurrentlyEnabled(route)));
+    }
+
     private static boolean offerEntry(TrafficQueueEntry entry,
             java.util.function.BooleanSupplier ownerActive) {
         if (entry == null) {

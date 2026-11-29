@@ -12,6 +12,21 @@ import org.junit.jupiter.api.Test;
 class ExportPressureLogThrottlerTest {
 
     @Test
+    void customHeadingPreservesAggregationWithoutCallingAccessorFailuresOverflow() {
+        AtomicLong now = new AtomicLong(1_000L);
+        List<String> logs = new ArrayList<>();
+        ExportPressureLogThrottler throttler = new ExportPressureLogThrottler(
+                "RepeaterTabs", 30_000L, now::get, logs::add, "Capture availability summary");
+        throttler.record("live_metadata", 1, null);
+        throttler.record("live_metadata", 4, null);
+        now.addAndGet(30_000L);
+        throttler.record("historic_capture", 1, null);
+        assertThat(logs).hasSize(2);
+        assertThat(logs.get(1)).contains("Capture availability summary", "live_metadata=5", "historic_capture=1")
+                .doesNotContain("Overflow");
+    }
+
+    @Test
     void record_emitsFirstEventImmediatelyAndThenThrottlesCumulativeSummaries() {
         AtomicLong now = new AtomicLong(1_000L);
         List<String> logs = new ArrayList<>();

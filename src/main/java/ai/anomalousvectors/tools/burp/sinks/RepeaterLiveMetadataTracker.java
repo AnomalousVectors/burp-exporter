@@ -89,11 +89,14 @@ final class RepeaterLiveMetadataTracker {
         if (request != null) {
             addByRequestIdentity(request, metadata, nowMs);
         }
-        String requestHash = requestHash(requestResponse.request());
+        byte[] requestBytes = request == null ? null : request.toByteArray().getBytes();
+        String requestHash = requestBytes == null ? null : sha256(List.of(requestBytes));
         if (requestHash != null) {
             add(BY_REQUEST_HASH, requestHash, metadata, nowMs);
         }
-        String exchangeHash = exchangeHash(requestResponse.request(), requestResponse.response());
+        HttpResponse response = requestResponse.response();
+        String exchangeHash = requestBytes == null || response == null ? null
+                : sha256(List.of(requestBytes, response.toByteArray().getBytes()));
         if (exchangeHash != null) {
             add(BY_EXCHANGE_HASH, exchangeHash, metadata, nowMs);
         }
@@ -354,9 +357,7 @@ final class RepeaterLiveMetadataTracker {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             if (parts != null) {
                 for (byte[] part : parts) {
-                    if (part != null && part.length > 0) {
-                        digest.update(part);
-                    }
+                    SnapshotExportFingerprints.updateDigestWithBytes(digest, part);
                 }
             }
             return HexFormat.of().formatHex(digest.digest());

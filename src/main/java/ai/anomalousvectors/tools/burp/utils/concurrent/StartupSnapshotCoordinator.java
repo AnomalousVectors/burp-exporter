@@ -20,8 +20,8 @@ import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
  *
  * <p>One daemon owns all lane queues and dispatches at most one slice at a time. Each lane receives
  * one turn per rotation in Config Start order: Findings, Sitemap, Proxy History, then historic
- * WebSocket. Per-lane byte and wall-time observations predict the next item allowance around a
- * 15-second target. A continuation returns to its lane tail, so no source can hold
+ * WebSocket, then captured Repeater tabs. Per-lane byte and wall-time observations predict the next
+ * item allowance around a 15-second target. A continuation returns to its lane tail, so no source can hold
  * {@link SnapshotExportEngine}'s heavy-work gate for an entire backlog.</p>
  *
  * <p>All public methods are safe to call from any thread. Submitted work runs serially on the
@@ -38,7 +38,9 @@ public final class StartupSnapshotCoordinator {
         /** Proxy HTTP history backlog. */
         PROXY_HISTORY,
         /** Proxy WebSocket history backlog. */
-        PROXY_WEBSOCKET
+        PROXY_WEBSOCKET,
+        /** Captured Repeater tabs, including manual capture after startup. */
+        REPEATER_TABS
     }
 
     private record QueuedStep(ExportRunToken token, String name, Runnable work) {

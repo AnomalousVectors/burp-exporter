@@ -15,14 +15,16 @@
  *       held through delivery; the prepared queue also has a count bound. Used by Proxy
  *       History, Sitemap initial, Findings backlog, and Proxy WebSocket historic snapshots.</li>
  *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotMemoryBudget} also admits
- *       periodic Sitemap/Findings batches, search recovery replay and streaming preparation.
+ *       periodic Sitemap/Findings batches, Repeater document preparation, search recovery replay
+ *       and streaming preparation.
  *       Direct batches hold reservations through delivery; streaming transfers retention to
  *       bounded traffic queue/spill ownership. Observer turns never wait for capacity.</li>
  *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotFlushExecutor} owns the
  *       separate shared pools for whole-chunk flushes and nested dual-sink work, preserving the
  *       no-pool-nesting invariant required to avoid deadlock.</li>
  *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator} queues
- *       startup snapshot lanes. Reporters re-queue continuations after each engine run and share
+ *       startup snapshot lanes and coalesced captured-Repeater preparation. Reporters re-queue
+ *       continuations after bounded slices and share
  *       adaptive per-lane wall-time targeting, so sources interleave without raising engine concurrency.
  *       Stop removes queued work and cooperatively cancels token-scoped engine activity.</li>
  *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext} carries the

@@ -20,6 +20,44 @@ import burp.api.montoya.http.message.responses.HttpResponse;
 class RepeaterLiveMetadataTrackerTest {
 
     @Test
+    void observationReadsEachMessageOnceAndKeepsIdentityWhenResponseAccessorFails() {
+        RepeaterLiveMetadataTracker.clear();
+        try {
+            HttpRequestResponse exchange = requestResponse("request", "response");
+            HttpRequest request = exchange.request();
+            HttpResponse response = exchange.response();
+            RepeaterMetadataFields.Metadata metadata = new RepeaterMetadataFields.Metadata("tab", "group");
+            RepeaterLiveMetadataTracker.observe(exchange, metadata, 1_000L);
+            org.mockito.Mockito.verify(request, org.mockito.Mockito.times(1)).toByteArray();
+            org.mockito.Mockito.verify(response, org.mockito.Mockito.times(1)).toByteArray();
+
+            when(exchange.response()).thenThrow(new IllegalStateException("Unavailable"));
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    RepeaterLiveMetadataTracker.observe(exchange, metadata, 1_001L))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(RepeaterLiveMetadataTracker.resolveRequestResolution(request, 1_002L).metadata())
+                    .isEqualTo(metadata);
+        } finally {
+            RepeaterLiveMetadataTracker.clear();
+        }
+    }
+
+    @Test
+    void exchangeHashPreservesMessageBoundaries() {
+        RepeaterLiveMetadataTracker.clear();
+        try {
+            HttpRequestResponse first = requestResponse("ab", "c");
+            HttpRequestResponse second = requestResponse("a", "bc");
+            RepeaterMetadataFields.Metadata metadata = new RepeaterMetadataFields.Metadata("tab", "group");
+            RepeaterLiveMetadataTracker.observe(first, metadata, 1_000L);
+            assertThat(RepeaterLiveMetadataTracker.resolveExchangeResolution(
+                    second.request(), second.response(), 1_001L).metadata().isPresent()).isFalse();
+        } finally {
+            RepeaterLiveMetadataTracker.clear();
+        }
+    }
+
+    @Test
     void resolveForExchange_returnsMetadata_whenRecentAndUnique() {
         RepeaterLiveMetadataTracker.clear();
         try {

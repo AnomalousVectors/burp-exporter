@@ -39,7 +39,7 @@ class StartupSnapshotCoordinatorTest {
         StartupSnapshotCoordinator.beginRun(token);
         List<StartupSnapshotCoordinator.Lane> observed =
                 Collections.synchronizedList(new ArrayList<>());
-        CountDownLatch completed = new CountDownLatch(8);
+        CountDownLatch completed = new CountDownLatch(2 * StartupSnapshotCoordinator.Lane.values().length);
 
         for (StartupSnapshotCoordinator.Lane lane : StartupSnapshotCoordinator.Lane.values()) {
             submitTwoTurns(lane, token, observed, completed, new AtomicInteger());
@@ -52,10 +52,12 @@ class StartupSnapshotCoordinatorTest {
                 StartupSnapshotCoordinator.Lane.SITEMAP,
                 StartupSnapshotCoordinator.Lane.PROXY_HISTORY,
                 StartupSnapshotCoordinator.Lane.PROXY_WEBSOCKET,
+                StartupSnapshotCoordinator.Lane.REPEATER_TABS,
                 StartupSnapshotCoordinator.Lane.FINDINGS,
                 StartupSnapshotCoordinator.Lane.SITEMAP,
                 StartupSnapshotCoordinator.Lane.PROXY_HISTORY,
-                StartupSnapshotCoordinator.Lane.PROXY_WEBSOCKET);
+                StartupSnapshotCoordinator.Lane.PROXY_WEBSOCKET,
+                StartupSnapshotCoordinator.Lane.REPEATER_TABS);
         assertThat(StartupSnapshotCoordinator.awaitIdle(token, 2_000L)).isTrue();
     }
 

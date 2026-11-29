@@ -7,6 +7,7 @@ import java.awt.Component;
 import java.awt.Frame;
 import java.lang.reflect.InvocationTargetException;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,12 +23,15 @@ import javax.swing.JTabbedPane;
 import javax.swing.SwingUtilities;
 
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.ExportPressureLogThrottler;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import ai.anomalousvectors.tools.burp.utils.ScopeFilter;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
+import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotMemoryBudget;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.export.BulkPushOutcome;
 import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
@@ -74,6 +78,9 @@ public final class RepeaterTabsIndexReporter {
     private static final int STARTUP_DUPLICATE_SLOT_TRACE_LIMIT = 3;
     private static final Map<String, CapturedRepeaterItem> CAPTURED = new ConcurrentHashMap<>();
     private static volatile Set<String> QUEUED_FOR_EXPORT = ConcurrentHashMap.newKeySet();
+    private static final Object PREPARATION_LOCK = new Object();
+    private static PreparationPass preparationPass;
+    private static volatile ExportPressureLogThrottler editorFailures = newEditorFailureLog();
     private static final Set<String> SCOPE_FILTERED_FOR_EXPORT = ConcurrentHashMap.newKeySet();
     private static final Set<String> STARTUP_TRACE_LOGGED = ConcurrentHashMap.newKeySet();
     private static final Set<String> STARTUP_OBSERVED_SLOTS = ConcurrentHashMap.newKeySet();
@@ -119,7 +126,12 @@ public final class RepeaterTabsIndexReporter {
         return new RepeaterTabsContextMenuItemsProvider();
     }
 
-    /** Queues all captured Repeater-tab items for the current export run when enabled. */
+    /**
+     * Queues captured tabs when enabled, deferring preparation when invoked on the EDT.
+     *
+     * <p>Background callers prepare synchronously. UI callers share one coalesced coordinator
+     * pass; no payload construction or memory-capacity wait runs on the EDT.</p>
+     */
     public static void pushSnapshotNow() {
         if (!RuntimeConfig.isExportRunning()
                 || !RuntimeConfig.isAnyTrafficExportEnabled()
@@ -130,9 +142,14 @@ public final class RepeaterTabsIndexReporter {
                     + ", trafficToolTypes=" + describeRuntimeTrafficToolTypes());
             return;
         }
-        CAPTURED.values().stream()
+        if (SwingUtilities.isEventDispatchThread()) {
+            requestPreparation();
+            return;
+        }
+        ExportRunToken token = ExportRunContext.captureToken();
+        ExportRunContext.run(token, () -> CAPTURED.values().stream()
                 .sorted(Comparator.comparingLong(item -> item.firstSeenAtMs))
-                .forEach(RepeaterTabsIndexReporter::queueForCurrentRun);
+                .forEach(RepeaterTabsIndexReporter::queueForCurrentRun));
     }
 
     /**
@@ -232,6 +249,10 @@ public final class RepeaterTabsIndexReporter {
      */
     public static void clearRunState() {
         RUN_GENERATION.incrementAndGet();
+        synchronized (PREPARATION_LOCK) {
+            preparationPass = null;
+        }
+        editorFailures = newEditorFailureLog();
         STARTUP_TAB_WALKER.cancelAndRestore();
         CAPTURE_WINDOW_GENERATION.set(-1);
         CAPTURED.clear();
@@ -256,7 +277,9 @@ public final class RepeaterTabsIndexReporter {
      * Captures a Repeater tab binding observed through an extension-provided editor.
      *
      * <p>Only Repeater-origin editor contexts are accepted. Other Burp tool editors are ignored so
-     * this helper does not mislabel unrelated traffic as historic Repeater content.</p>
+     * this helper does not mislabel unrelated traffic as historic Repeater content. Disabled
+     * sources do not read payloads. Accessor failures are summarized without escaping into Burp's
+     * editor callback or preventing an independent historic capture.</p>
      */
     static void captureFromEditorContext(
             EditorCreationContext creationContext,
@@ -270,19 +293,52 @@ public final class RepeaterTabsIndexReporter {
         if (!exportRunning) {
             return;
         }
-        RepeaterTabMetadata metadata = currentRepeaterTabMetadata(uiAnchor);
-        // An unsent/request-only tab is still an observed editor, not a failed capture.
-        // Keep only slot receipts; callback payloads remain owned by the existing capture path.
-        if (requestResponse != null && isStartupCaptureWindowOpen()
-                && metadata.slotIdentityKey() != null) {
-            STARTUP_OBSERVED_SLOTS.add(metadata.slotIdentityKey());
+        boolean liveEnabled = RuntimeConfig.isTrafficToolTypeEnabled("repeater");
+        boolean historicEnabled = RuntimeConfig.isTrafficToolTypeEnabled(TOOL_TYPE_KEY);
+        if (!liveEnabled && !historicEnabled) return;
+        ExportRunToken token = ExportRunContext.captureToken();
+        ExportRunContext.run(token, () -> captureEditorBinding(
+                requestResponse, capturePath, uiAnchor, liveEnabled, historicEnabled));
+    }
+
+    // Keep editor acquisition and persistent capture on the source callback. Only exporter-owned
+    // document materialization is deferred; a later selection must not change the captured tab.
+    private static void captureEditorBinding(HttpRequestResponse requestResponse, String capturePath,
+            Component uiAnchor, boolean liveEnabled, boolean historicEnabled) {
+        try {
+            RepeaterTabMetadata metadata = currentRepeaterTabMetadata(uiAnchor);
+            // An unsent/request-only tab is still an observed editor, not a failed capture.
+            // Keep only slot receipts; callback payloads remain owned by the existing capture path.
+            if (requestResponse != null && isStartupCaptureWindowOpen()
+                    && metadata.slotIdentityKey() != null) {
+                STARTUP_OBSERVED_SLOTS.add(metadata.slotIdentityKey());
+            }
+            if (liveEnabled) {
+                try {
+                    RepeaterLiveMetadataTracker.observe(requestResponse, metadata.asSharedMetadata());
+                } catch (RuntimeException failure) {
+                    recordEditorFailure("live_metadata", failure);
+                }
+            }
+            // Historic Repeater Tabs capture only while that source is enabled for the run.
+            if (!historicEnabled) return;
+            capture(requestResponse, capturePath, metadata);
+        } catch (RuntimeException failure) {
+            recordEditorFailure("historic_capture", failure);
         }
-        RepeaterLiveMetadataTracker.observe(requestResponse, metadata.asSharedMetadata());
-        // Historic Repeater Tabs capture only while that source is enabled for the run.
-        if (!RuntimeConfig.isTrafficToolTypeEnabled(TOOL_TYPE_KEY)) {
-            return;
-        }
-        capture(requestResponse, capturePath, metadata);
+    }
+
+    private static void recordEditorFailure(String stage, RuntimeException failure) {
+        if (ExportRunContext.isStale()) return;
+        editorFailures.record(stage, 1, () -> "stage=" + stage
+                + "; error=" + failure.getClass().getName()
+                + "; Repeater editor remains available; some tab metadata or capture was unavailable.");
+    }
+
+    private static ExportPressureLogThrottler newEditorFailureLog() {
+        return new ExportPressureLogThrottler("RepeaterTabs",
+                ExportPressureLogThrottler.DEFAULT_INTERVAL_MS, System::currentTimeMillis,
+                Logger::logWarnPanelOnly, "Capture availability summary");
     }
 
     /**
@@ -297,15 +353,21 @@ public final class RepeaterTabsIndexReporter {
         if (!isRepeaterContextMenuEvent(event)) {
             return false;
         }
-        Optional<MessageEditorHttpRequestResponse> current = event.messageEditorRequestResponse();
-        if (current.isPresent()) {
-            return capture(current.get().requestResponse(), "context_menu", currentRepeaterTabMetadata(null));
-        }
-        List<HttpRequestResponse> selected = event.selectedRequestResponses();
-        if (selected == null || selected.isEmpty()) {
-            return false;
-        }
-        return capture(selected.getFirst(), "context_menu", currentRepeaterTabMetadata(null));
+        ExportRunToken token = ExportRunContext.captureToken();
+        return ExportRunContext.call(token, () -> {
+            try {
+                Optional<MessageEditorHttpRequestResponse> current = event.messageEditorRequestResponse();
+                if (current.isPresent()) {
+                    return capture(current.get().requestResponse(), "context_menu", currentRepeaterTabMetadata(null));
+                }
+                List<HttpRequestResponse> selected = event.selectedRequestResponses();
+                if (selected == null || selected.isEmpty()) return false;
+                return capture(selected.getFirst(), "context_menu", currentRepeaterTabMetadata(null));
+            } catch (RuntimeException failure) {
+                recordEditorFailure("manual_capture", failure);
+                return false;
+            }
+        });
     }
 
     static int capturedItemCount() {
@@ -792,9 +854,12 @@ public final class RepeaterTabsIndexReporter {
         pushSnapshotNow();
         int generation = RUN_GENERATION.get();
         String startupSession = currentStartupSessionId();
+        ExportRunToken token = ExportRunContext.captureToken();
         Thread summaryThread = new Thread(() -> {
+            // Preparation is now coordinator-owned, so queue idleness alone is not completion.
+            StartupSnapshotCoordinator.awaitIdle(token, STARTUP_EXPORT_SUMMARY_WAIT_MS);
             boolean idle = TrafficExportQueue.awaitIdle(STARTUP_EXPORT_SUMMARY_WAIT_MS);
-            if (generation != RUN_GENERATION.get()) {
+            if (generation != RUN_GENERATION.get() || !RuntimeConfig.isExportRunActive(token)) {
                 return;
             }
             boolean deliveryComplete = startupExportCountersComplete();
@@ -900,6 +965,10 @@ public final class RepeaterTabsIndexReporter {
      *
      */
     private static void queueForCurrentRun(CapturedRepeaterItem item) {
+        if (SwingUtilities.isEventDispatchThread()) {
+            requestPreparation();
+            return;
+        }
         ExportRunToken token = ExportRunContext.captureToken();
         ExportRunContext.run(token, () -> queueForRun(item, token, QUEUED_FOR_EXPORT));
     }
@@ -917,6 +986,23 @@ public final class RepeaterTabsIndexReporter {
                 || queued.contains(item.captureKey)) {
             return;
         }
+        try (var reservation = SnapshotMemoryBudget.shared().acquire(
+                SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.exchange(item.requestResponse)),
+                () -> RuntimeConfig.isExportRunActive(token) && queued == QUEUED_FOR_EXPORT)) {
+            if (reservation == null) return;
+            queuePreparedForRun(item, token, queued, reservation);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException failure) {
+            if (!ExportRunContext.isStale()) {
+                Logger.logErrorPanelOnly("[RepeaterTabs] Failed to prepare captured tab: "
+                        + summarizeThrowable(failure));
+            }
+        }
+    }
+
+    private static void queuePreparedForRun(CapturedRepeaterItem item, ExportRunToken token,
+            Set<String> queued, SnapshotMemoryBudget.Reservation reservation) {
         Map<String, Object> document;
         try {
             document = buildDocument(
@@ -934,10 +1020,6 @@ public final class RepeaterTabsIndexReporter {
             recordScopeSkipIfFiltered(item);
             return;
         }
-        // Retired builds can only touch their original set, never suppress a new run's tab.
-        if (!queued.add(item.captureKey)) {
-            return;
-        }
         Logger.logTrace("[RepeaterTabs] Queued captured tab for export captureKey="
                 + safeLogValue(item.captureKey)
                 + " metadataSource=" + historyMetadataSource(item.captureKey)
@@ -945,7 +1027,78 @@ public final class RepeaterTabsIndexReporter {
                 + " tab=" + safeLogValue(item.repeaterTabName)
                 + " group=" + safeLogValue(item.repeaterGroupName)
                 + " path=" + safeLogValue(document.get("path") == null ? null : String.valueOf(document.get("path"))));
-        TrafficExportQueue.offerForRun(document, token);
+        PreparedExportDocument prepared = ExportDocumentIdentity.prepareWithTrafficRoute(
+                TrafficRouteBucket.trafficIndexName(), TrafficRouteBucket.INDEX_KEY, document,
+                TrafficRouteBucket.fromDocument(document).key());
+        long bytes = prepared.resolvedBulkBytes();
+        reservation.accountPreparedBytes(bytes > Long.MAX_VALUE / 2L ? Long.MAX_VALUE : bytes * 2L);
+        // Retired builds can only touch their original set, never suppress a new run's tab.
+        if (!RuntimeConfig.isExportRunActive(token) || queued != QUEUED_FOR_EXPORT
+                || !queued.add(item.captureKey)) return;
+        TrafficExportQueue.offerPreparedForRun(prepared, token);
+    }
+
+    /** Coalesces UI triggers without a task or payload queue per editor observation. */
+    private static void requestPreparation() {
+        synchronized (PREPARATION_LOCK) {
+            ExportRunToken token = ExportRunContext.captureToken();
+            if (!RuntimeConfig.isExportRunActive(token)) return;
+            if (preparationPass != null && preparationPass.token.equals(token)) {
+                preparationPass.repeat = true;
+                return;
+            }
+            PreparationPass pass = new PreparationPass(token, QUEUED_FOR_EXPORT);
+            preparationPass = pass;
+            submitPreparationSlice(pass);
+        }
+    }
+
+    private static void submitPreparationSlice(PreparationPass pass) {
+        StartupSnapshotCoordinator.submit(StartupSnapshotCoordinator.Lane.REPEATER_TABS,
+                pass.token, "RepeaterTabs", () -> ExportRunContext.run(pass.token,
+                        () -> prepareSlice(pass)));
+    }
+
+    private static void prepareSlice(PreparationPass pass) {
+        boolean initialize;
+        synchronized (PREPARATION_LOCK) {
+            if (preparationPass != pass || !RuntimeConfig.isExportRunActive(pass.token)) return;
+            initialize = pass.items == null;
+            if (initialize) pass.repeat = false;
+        }
+        if (initialize) {
+            // Sorting retained references must not hold the monitor used by UI submissions/Stop.
+            pass.items = CAPTURED.values().stream()
+                    .sorted(Comparator.comparingLong(item -> item.firstSeenAtMs)).toList().iterator();
+        }
+        int target = StartupSnapshotCoordinator.nextSliceItemCount(
+                StartupSnapshotCoordinator.Lane.REPEATER_TABS);
+        for (int count = 0; count < target && pass.items.hasNext(); count++) {
+            if (!RuntimeConfig.isExportRunActive(pass.token) || pass.queued != QUEUED_FOR_EXPORT) return;
+            queueForRun(pass.items.next(), pass.token, pass.queued);
+        }
+        synchronized (PREPARATION_LOCK) {
+            if (preparationPass != pass || !RuntimeConfig.isExportRunActive(pass.token)) return;
+            if (pass.items.hasNext() || pass.repeat) {
+                if (!pass.items.hasNext()) pass.items = null;
+                submitPreparationSlice(pass);
+            } else {
+                preparationPass = null;
+            }
+        }
+    }
+
+    /** One run-scoped pass over persistent captures; only its coordinator thread advances items. */
+    private static final class PreparationPass {
+        private final ExportRunToken token;
+        private final Set<String> queued;
+        private Iterator<CapturedRepeaterItem> items;
+        private boolean repeat;
+
+        private PreparationPass(ExportRunToken token, Set<String> queued) {
+            this.token = token;
+            this.queued = queued;
+        }
     }
 
     private static boolean shouldCaptureForCurrentRun(String capturePath) {
@@ -1013,7 +1166,7 @@ public final class RepeaterTabsIndexReporter {
      *
      * <p>The digest includes request bytes, response bytes when present, and Burp annotations so
      * edited or annotated tabs do not collapse onto unrelated request/response pairs. Startup
-     * startup capture may layer a slot-specific key on top of this fingerprint when distinct
+     * capture may layer a slot-specific key on top of this fingerprint when distinct
      * Repeater tabs share identical traffic.</p>
      */
     private static String fingerprintFor(HttpRequestResponse requestResponse) {

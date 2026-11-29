@@ -39,6 +39,11 @@
  * suppress or overwrite a later run's state. Public source acquisition stays outside startup
  * backlog locks, allowing Stop to retire ownership even when Burp does not honor cancellation.</p>
  *
+ * <p>Repeater editor callbacks retain stable captures during the opt-in tab walk. Post-walk and
+ * manual-capture document preparation runs in coalesced coordinator slices under shared snapshot
+ * admission, then transfers to the bounded traffic queue. Live tab metadata is observed only when
+ * live Repeater export is selected; editor callbacks never wait for snapshot capacity.</p>
+ *
  * <p>Destination writes, History reads, and snapshot work belong off the EDT. Queue admission
  * for live HTTP captures Montoya metadata and parameter provenance synchronously, then retains
  * owned compact body inputs. A bounded run-owned worker completes body representations and spill

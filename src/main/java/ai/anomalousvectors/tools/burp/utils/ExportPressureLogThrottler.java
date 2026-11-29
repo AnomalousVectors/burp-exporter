@@ -24,6 +24,7 @@ public final class ExportPressureLogThrottler {
     public static final long DEFAULT_INTERVAL_MS = 30_000L;
 
     private final String component;
+    private final String summaryLabel;
     private final long intervalMs;
     private final LongSupplier clockMs;
     private final Consumer<String> logSink;
@@ -56,7 +57,26 @@ public final class ExportPressureLogThrottler {
             long intervalMs,
             LongSupplier clockMs,
             Consumer<String> logSink) {
+        this(component, intervalMs, clockMs, logSink, "Overflow summary");
+    }
+
+    /**
+     * Creates a throttler with a heading appropriate to the aggregated event type.
+     *
+     * <p>Uses the same first-event and cumulative-count behavior as the overflow constructors.
+     * The sink must be non-blocking. Safe to record from concurrent callers.</p>
+     *
+     * @param component stable component label used in the log prefix
+     * @param intervalMs minimum interval between repeated summaries
+     * @param clockMs clock returning epoch milliseconds; {@code null} uses the system clock
+     * @param logSink summary destination; {@code null} uses the warning panel log
+     * @param summaryLabel fixed diagnostic heading; blank uses {@code Overflow summary}
+     */
+    public ExportPressureLogThrottler(String component, long intervalMs, LongSupplier clockMs,
+            Consumer<String> logSink, String summaryLabel) {
         this.component = component == null || component.isBlank() ? "Export" : component.trim();
+        this.summaryLabel = summaryLabel == null || summaryLabel.isBlank()
+                ? "Overflow summary" : summaryLabel.trim();
         this.intervalMs = Math.max(1L, intervalMs);
         this.clockMs = clockMs == null ? System::currentTimeMillis : clockMs;
         this.logSink = logSink == null ? Logger::logWarnPanelOnly : logSink;
@@ -96,7 +116,7 @@ public final class ExportPressureLogThrottler {
 
     private void emit(Supplier<String> contextSupplier) {
         StringBuilder message = new StringBuilder(160);
-        message.append('[').append(component).append("] Overflow summary: ");
+        message.append('[').append(component).append("] ").append(summaryLabel).append(": ");
         boolean first = true;
         for (Map.Entry<String, Long> entry : snapshotTotals().entrySet()) {
             if (!first) {

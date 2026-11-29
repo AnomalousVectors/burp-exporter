@@ -139,7 +139,7 @@ final class SnapshotExportFingerprints {
     }
 
     // Presence and fixed-width byte lengths prevent field boundaries from moving into content.
-    private static void updateDigestWithBytes(MessageDigest digest, byte[] bytes) {
+    static void updateDigestWithBytes(MessageDigest digest, byte[] bytes) {
         digest.update((byte) (bytes == null ? 0 : 1));
         if (bytes == null) return;
         int length = bytes.length;
