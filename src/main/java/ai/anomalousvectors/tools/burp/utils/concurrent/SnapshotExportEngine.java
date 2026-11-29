@@ -59,7 +59,7 @@ public final class SnapshotExportEngine {
     private static final Semaphore ENGINE_GATE = new Semaphore(1, true);
     private static final ConcurrentHashMap<Long, RunCancellation> ACTIVE_RUNS = new ConcurrentHashMap<>();
 
-    private static final SnapshotMemoryBudget MEMORY_BUDGET = new SnapshotMemoryBudget();
+    private static final SnapshotMemoryBudget MEMORY_BUDGET = SnapshotMemoryBudget.shared();
 
     private record QueuedPreparedDocument(
             PreparedExportDocument document, SnapshotMemoryBudget.Reservation reservation) {}

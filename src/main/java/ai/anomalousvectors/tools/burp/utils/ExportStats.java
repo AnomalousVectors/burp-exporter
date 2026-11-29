@@ -778,7 +778,7 @@ public final class ExportStats {
     }
 
     /**
-     * Returns current snapshot memory-admission units held from construction through delivery.
+     * Returns shared snapshot/background preparation units held until delivery or queue handoff.
      *
      * @return non-negative live permit count
      */

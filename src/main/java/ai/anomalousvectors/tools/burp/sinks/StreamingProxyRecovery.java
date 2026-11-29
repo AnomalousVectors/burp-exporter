@@ -19,6 +19,7 @@ import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import ai.anomalousvectors.tools.burp.utils.ScopeFilter;
 import ai.anomalousvectors.tools.burp.utils.concurrent.LazyScheduler;
+import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotMemoryBudget;
 import ai.anomalousvectors.tools.burp.utils.export.SearchDocumentRevision;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
@@ -68,6 +69,7 @@ public final class StreamingProxyRecovery {
     private long failures;
     private long removed;
     private long snapshotWireBytes;
+    private long memoryDeferred;
     private volatile int finalUnread;
     private boolean finalPass;
     private boolean capacityPressure;
@@ -240,7 +242,7 @@ public final class StreamingProxyRecovery {
         return "tracking=" + tracked.size() + "/" + StreamingPollPolicy.MAX_TRACKED
                 + ", snapshots=" + snapshots + ", cutoff=" + expired
                 + ", capacity_checks=" + rejected + ", removed=" + removed + ", failures=" + failures
-                + ", snapshot_wire_bytes=" + snapshotWireBytes + ", final_unread="
+                + ", snapshot_wire_bytes=" + snapshotWireBytes + ", memory_deferred=" + memoryDeferred + ", final_unread="
                 + (finalUnread < 0 ? "not_attempted" : finalUnread);
     }
 
@@ -349,6 +351,18 @@ public final class StreamingProxyRecovery {
     private boolean read(Capture capture, ProxyHttpRequestResponse row, long now) {
         long age = StreamingPollPolicy.WINDOW_MS - (capture.deadline - now);
         capture.nextRead = Math.min(capture.deadline, now + StreamingPollPolicy.intervalMs(age));
+        try (var reservation = SnapshotMemoryBudget.shared().tryAcquire(capture.memoryEstimate, this::active)) {
+            if (reservation == null) {
+                memoryDeferred++;
+                diagnostics.memoryDeferred();
+                return false;
+            }
+            return readAdmitted(capture, row, now, age, reservation);
+        }
+    }
+
+    private boolean readAdmitted(Capture capture, ProxyHttpRequestResponse row, long now, long age,
+            SnapshotMemoryBudget.Reservation reservation) {
         HttpRequest request = row.finalRequest();
         if (request == null) return false;
         boolean inScope = request.isInScope();
@@ -376,12 +390,17 @@ public final class StreamingProxyRecovery {
         }
         capture.stream = true;
         if (!active()) return false;
-        var preparedResponse = RequestResponseDocBuilder.prepareTrafficResponse(response);
+        // Reuse the live builder's pre-copy accounting rather than reading public bodies twice.
+        var preparedResponse = RequestResponseDocBuilder.prepareTrafficResponse(
+                response, reservation::accountAdditionalBytes);
         long wireBytes = preparedResponse.wireBodyLength();
         capture.nextRead = Math.min(capture.deadline,
                 now + StreamingPollPolicy.intervalMs(age, wireBytes));
         if (!active()) return false;
-        var preparedRequest = RequestResponseDocBuilder.prepareTrafficRequest(request);
+        var preparedRequest = RequestResponseDocBuilder.prepareTrafficRequest(
+                request, reservation::accountAdditionalBytes);
+        capture.memoryEstimate = SnapshotMemoryEstimate.ownedBodies(
+                preparedRequest.retainedBodyBytes(), preparedResponse.retainedBodyBytes());
         Map<String, Object> document = document(
                 row, request, preparedRequest.document(), preparedResponse.document(), inScope);
         String preparationSignature = SnapshotFingerprint.of(Map.of(
@@ -391,8 +410,8 @@ public final class StreamingProxyRecovery {
             diagnostics.unchanged();
             return true;
         }
-        preparedRequest.complete();
-        preparedResponse.complete();
+        preparedRequest.complete(reservation::accountAdditionalBytes);
+        preparedResponse.complete(reservation::accountAdditionalBytes);
         String signature = SnapshotFingerprint.of(document);
         if (signature.equals(capture.signature) && !finishing) {
             capture.preparationSignature = preparationSignature;
@@ -415,6 +434,8 @@ public final class StreamingProxyRecovery {
         Map<String, Object> meta = ExportMetaFields.meta("1");
         meta.put("capture", observation);
         document.put("meta", meta);
+        // Admission transfers retained bytes to the separately bounded traffic queue/spill owner.
+        // Keep this preparation reservation until serialization and that handoff have returned.
         boolean accepted = active() && clock.getAsLong() < capture.deadline && (output == null
                 ? TrafficExportQueue.offerStreamingObservationForRun(document, token, this::active,
                         new SearchDocumentRevision(
@@ -493,6 +514,7 @@ public final class StreamingProxyRecovery {
         private long nextRead;
         private long lastRead;
         private long revision;
+        private long memoryEstimate = 64L * 1024L;
         private String signature = "";
         private String preparationSignature = "";
         private boolean stream;

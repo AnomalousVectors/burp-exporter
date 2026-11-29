@@ -21,6 +21,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
+import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotMemoryBudget;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
@@ -72,6 +74,59 @@ class StreamingProxyRecoveryTest {
     @AfterEach
     void stop() {
         ExportReporterLifecycle.resetForTests();
+    }
+
+    @Test
+    void busySharedBudgetDefersWithoutReadingBodiesOrAdvancingRevision() throws Exception {
+        observer.tick();
+        ProxyHttpRequestResponse source = row(1_100, WALL + 100L);
+        rows.add(source);
+        org.mockito.Mockito.clearInvocations(source);
+        try (var held = SnapshotMemoryBudget.shared().acquire(Long.MAX_VALUE, () -> true)) {
+            clock.addAndGet(5_000L);
+            observer.tick();
+            assertThat(outputs).isEmpty();
+            verify(source, never()).originalResponse();
+            assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isEqualTo(1_024);
+            assertThat(held).isNotNull();
+        }
+        clock.addAndGet(5_000L);
+        observer.tick();
+        assertThat(outputs).hasSize(1);
+        assertThat(capture(outputs.getFirst()).get("revision")).isEqualTo(1L);
+        assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+    }
+
+    @Test
+    void finalObservationUnderMemoryPressureRemainsUnreadWithoutWaiting() throws Exception {
+        observer.tick();
+        rows.add(row(1_103, WALL + 100L));
+        clock.addAndGet(5_000L);
+        observer.tick();
+        assertThat(outputs).hasSize(1);
+        outputs.clear();
+        try (var held = SnapshotMemoryBudget.shared().acquire(Long.MAX_VALUE, () -> true)) {
+            RuntimeConfig.beginExportStop();
+            RuntimeConfig.setExportStopping(true);
+            observer.observeFinalSnapshots();
+            assertThat(outputs).isEmpty();
+            assertThat(StreamingProxyRecovery.status()).contains("memory_deferred=1", "final_unread=1");
+            assertThat(held).isNotNull();
+        }
+        assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+    }
+
+    @Test
+    void observationFailureReleasesSharedCapacityForTheNextStream() {
+        observer.tick();
+        ProxyHttpRequestResponse broken = row(1_101, WALL + 100L);
+        when(broken.originalResponse()).thenThrow(new IllegalStateException("fixture"));
+        rows.add(broken);
+        rows.add(row(1_102, WALL + 100L));
+        clock.addAndGet(5_000L);
+        observer.tick();
+        assertThat(outputs).hasSize(1);
+        assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
     }
 
     @Test
@@ -170,11 +225,11 @@ class StreamingProxyRecoveryTest {
             bodies.verify(() -> HttpMessageDocSupport.buildBodyContent(
                     org.mockito.ArgumentMatchers.any(byte[].class), any(), any(),
                     org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyInt(),
-                    org.mockito.ArgumentMatchers.eq(false)), org.mockito.Mockito.times(1));
+                    org.mockito.ArgumentMatchers.eq(false), any(java.util.function.LongConsumer.class)), org.mockito.Mockito.times(1));
             bodies.verify(() -> HttpMessageDocSupport.buildBodyContent(
                     org.mockito.ArgumentMatchers.any(byte[].class), any(), any(),
                     org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyInt(),
-                    org.mockito.ArgumentMatchers.eq(true)), org.mockito.Mockito.times(1));
+                    org.mockito.ArgumentMatchers.eq(true), any(java.util.function.LongConsumer.class)), org.mockito.Mockito.times(1));
             verify(response, org.mockito.Mockito.times(3)).body();
             when(source.annotations().notes()).thenReturn("updated user notes");
             clock.addAndGet(5_000L);

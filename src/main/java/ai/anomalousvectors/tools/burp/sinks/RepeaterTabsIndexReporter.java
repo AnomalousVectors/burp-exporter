@@ -6,7 +6,6 @@ import ai.anomalousvectors.tools.burp.sinks.RepeaterTabMetadataHeuristics.Select
 import java.awt.Component;
 import java.awt.Frame;
 import java.lang.reflect.InvocationTargetException;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,7 +31,6 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.export.BulkPushOutcome;
 import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
-import ai.anomalousvectors.tools.burp.utils.search.BulkByteBudget;
 import ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.ToolSource;
@@ -169,35 +167,28 @@ public final class RepeaterTabsIndexReporter {
         String indexName = TrafficRouteBucket.trafficIndexName();
         String baseUrl = RuntimeConfig.searchBaseUrl();
         int maxBatch = SnapshotBatchTuning.initialTarget();
-        long maxBytes = Math.max(1L, BulkByteBudget.currentMaxBytes());
-        List<PreparedExportDocument> batch = new ArrayList<>(maxBatch);
-        long batchBytes = 0L;
         List<CapturedRepeaterItem> captured = CAPTURED.values().stream()
                 .sorted(Comparator.comparingLong(item -> item.firstSeenAtMs))
                 .toList();
-        for (CapturedRepeaterItem item : captured) {
-            if (!RuntimeConfig.isExportRunActive(token)) {
-                return false;
+        try (var batch = new PreparedSnapshotBatch(maxBatch,
+                () -> RuntimeConfig.isExportRunActive(token),
+                documents -> sendRecoveryBatch(sender, baseUrl, indexName, documents))) {
+            for (CapturedRepeaterItem item : captured) {
+                if (!RuntimeConfig.isExportRunActive(token)) {
+                    return false;
+                }
+                batch.prepare(SnapshotMemoryEstimate.conservative(
+                        () -> SnapshotMemoryEstimate.exchange(item.requestResponse)), () -> {
+                            Map<String, Object> document = buildDocument(
+                                    item.requestResponse, item.repeaterTabName, item.repeaterGroupName);
+                            return document == null ? null : ExportDocumentIdentity.prepare(
+                                    indexName, TrafficRouteBucket.INDEX_KEY, document);
+                        });
             }
-            Map<String, Object> document =
-                    buildDocument(item.requestResponse, item.repeaterTabName, item.repeaterGroupName);
-            if (document == null) {
-                continue;
-            }
-            PreparedExportDocument prepared =
-                    ExportDocumentIdentity.prepare(indexName, TrafficRouteBucket.INDEX_KEY, document);
-            long documentBytes = prepared.resolvedBulkBytes();
-            if (!batch.isEmpty()
-                    && (batch.size() >= maxBatch || batchBytes + documentBytes > maxBytes)) {
-                sendRecoveryBatch(sender, baseUrl, indexName, batch);
-                batch = new ArrayList<>(maxBatch);
-                batchBytes = 0L;
-            }
-            batch.add(prepared);
-            batchBytes += documentBytes;
-        }
-        if (!batch.isEmpty() && RuntimeConfig.isExportRunActive(token)) {
-            sendRecoveryBatch(sender, baseUrl, indexName, batch);
+            batch.flush();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
         }
         return RuntimeConfig.isExportRunActive(token);
     }

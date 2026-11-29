@@ -12,34 +12,67 @@ import ai.anomalousvectors.tools.burp.utils.ExportStats;
  * the admission envelope; new builds then wait until capacity returns. An oversized estimate
  * reserves the entire envelope, while its full document remains eligible for Files output.</p>
  */
-final class SnapshotMemoryBudget {
+public final class SnapshotMemoryBudget {
+    private static final SnapshotMemoryBudget SHARED = new SnapshotMemoryBudget();
     private int held;
 
-    synchronized Reservation acquire(long estimatedBytes, BooleanSupplier active) throws InterruptedException {
-        int permits = SnapshotExportEngine.buildAheadReservationPermits(estimatedBytes);
+    SnapshotMemoryBudget() {}
+
+    /** Returns the single admission owner shared by startup and background preparation. */
+    public static SnapshotMemoryBudget shared() {
+        return SHARED;
+    }
+
+    /**
+     * Waits cooperatively for estimated construction capacity; never call on a callback or EDT.
+     *
+     * @param estimatedBytes estimated retained bytes; oversized items reserve the whole envelope
+     * @param active current originating-owner predicate, checked before admission and during waits
+     * @return caller-owned reservation, or {@code null} when the owner retires
+     * @throws InterruptedException if the waiting thread is interrupted
+     */
+    public synchronized Reservation acquire(long estimatedBytes, BooleanSupplier active) throws InterruptedException {
         while (active.getAsBoolean()) {
-            if (held + permits <= SnapshotExportEngine.maxBuildAheadPermits()) {
-                held += permits;
-                ExportStats.reserveSnapshotBuildAhead(
-                        permits, SnapshotExportEngine.buildAheadReservationBytes(permits));
-                return new Reservation(permits);
-            }
+            Reservation reservation = tryAcquire(estimatedBytes, active);
+            if (reservation != null) return reservation;
             TimeUnit.MILLISECONDS.timedWait(this, 100L);
         }
         return null;
     }
 
-    final class Reservation implements AutoCloseable {
+    /**
+     * Attempts admission without waiting, allowing an observer to retry on a later turn.
+     *
+     * @param estimatedBytes estimated retained bytes
+     * @param active originating-owner predicate
+     * @return caller-owned reservation, or {@code null} when busy or retired
+     */
+    public synchronized Reservation tryAcquire(long estimatedBytes, BooleanSupplier active) {
+        int permits = SnapshotExportEngine.buildAheadReservationPermits(estimatedBytes);
+        if (!active.getAsBoolean() || held + permits > SnapshotExportEngine.maxBuildAheadPermits()) return null;
+        held += permits;
+        ExportStats.reserveSnapshotBuildAhead(permits, SnapshotExportEngine.buildAheadReservationBytes(permits));
+        return new Reservation(permits);
+    }
+
+    /** Thread-safe, idempotently released ownership of estimated preparation memory. */
+    public final class Reservation implements AutoCloseable {
         private int permits;
         private boolean closed;
+        private long additionalBytes;
 
         private Reservation(int permits) {
             this.permits = permits;
         }
 
-        // Do not wait while upgrading a completed build: several underestimated items could
-        // otherwise hold every permit while each waits for the others to release theirs.
-        void accountPreparedBytes(long bytes) {
+        /**
+         * Reconciles retained bytes without waiting or reducing the original estimate.
+         *
+         * <p>Underestimated concurrent builds must not wait for each other's held permits.</p>
+         *
+         * @param bytes estimated prepared tree plus serialized representation bytes
+         */
+        public void accountPreparedBytes(long bytes) {
             synchronized (SnapshotMemoryBudget.this) {
                 if (closed) return;
                 int required = SnapshotExportEngine.buildAheadReservationPermits(bytes);
@@ -48,6 +81,20 @@ final class SnapshotMemoryBudget {
                 permits += extra;
                 ExportStats.reserveSnapshotBuildAhead(
                         extra, SnapshotExportEngine.buildAheadReservationBytes(extra));
+            }
+        }
+
+        /**
+         * Accumulates representation estimates before each additional owned allocation.
+         *
+         * @param bytes nonnegative additional retained bytes; negative values are ignored
+         */
+        public void accountAdditionalBytes(long bytes) {
+            synchronized (SnapshotMemoryBudget.this) {
+                long positive = Math.max(0L, bytes);
+                additionalBytes = positive > Long.MAX_VALUE - additionalBytes
+                        ? Long.MAX_VALUE : additionalBytes + positive;
+                accountPreparedBytes(additionalBytes);
             }
         }
 

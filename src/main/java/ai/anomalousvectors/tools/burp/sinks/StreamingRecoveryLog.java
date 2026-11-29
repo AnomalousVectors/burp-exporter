@@ -18,6 +18,7 @@ final class StreamingRecoveryLog {
     private long attempts;
     private long admitted;
     private long unchanged;
+    private long memoryDeferred;
     private boolean capacity;
 
     StreamingRecoveryLog(LongSupplier clock) {
@@ -28,6 +29,7 @@ final class StreamingRecoveryLog {
     synchronized void candidate() { candidates++; }
     synchronized void snapshot(boolean accepted) { attempts++; if (accepted) admitted++; }
     synchronized void unchanged() { unchanged++; }
+    synchronized void memoryDeferred() { memoryDeferred++; }
 
     synchronized void warn(Reason reason, String message) {
         long now = clock.getAsLong();
@@ -55,15 +57,17 @@ final class StreamingRecoveryLog {
     synchronized void flush(boolean last) {
         long now = clock.getAsLong();
         if (!last && now < nextActivity) return;
-        if (candidates + attempts + unchanged > 0L) {
+        if (candidates + attempts + unchanged + memoryDeferred > 0L) {
             Logger.logDebug("[StreamingRecovery] Activity: candidates=" + candidates + ", attempts="
                     + attempts + ", admitted=" + admitted + ", unchanged=" + unchanged
-                    + ", per_item_events_suppressed=" + (candidates + attempts + unchanged) + ".");
+                    + ", memory_deferred=" + memoryDeferred
+                    + ", per_item_events_suppressed=" + (candidates + attempts + unchanged + memoryDeferred) + ".");
         }
         candidates = 0L;
         attempts = 0L;
         admitted = 0L;
         unchanged = 0L;
+        memoryDeferred = 0L;
         nextActivity = now + INTERVAL_MS;
         if (last) {
             warnings.forEach((reason, warning) -> {

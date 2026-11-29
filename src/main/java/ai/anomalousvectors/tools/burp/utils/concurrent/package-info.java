@@ -14,6 +14,10 @@
  *       whole engine runs. Shared estimated-memory admission precedes construction and remains
  *       held through delivery; the prepared queue also has a count bound. Used by Proxy
  *       History, Sitemap initial, Findings backlog, and Proxy WebSocket historic snapshots.</li>
+ *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotMemoryBudget} also admits
+ *       periodic Sitemap/Findings batches, search recovery replay and streaming preparation.
+ *       Direct batches hold reservations through delivery; streaming transfers retention to
+ *       bounded traffic queue/spill ownership. Observer turns never wait for capacity.</li>
  *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotFlushExecutor} owns the
  *       separate shared pools for whole-chunk flushes and nested dual-sink work, preserving the
  *       no-pool-nesting invariant required to avoid deadlock.</li>

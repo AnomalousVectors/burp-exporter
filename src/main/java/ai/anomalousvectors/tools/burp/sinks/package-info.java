@@ -30,7 +30,9 @@
  * {@link ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator} and use
  * {@link ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotExportEngine} with
  * prepared bulk delivery. Live traffic uses {@link TrafficExportQueue}; incremental reporters
- * prepare their own batches. {@link FileExportService} protects file appends through run-scoped
+ * prepare batches through {@link PreparedSnapshotBatch}, sharing startup memory admission before
+ * fingerprinting and construction. Streaming uses nonblocking admission and transfers prepared
+ * retention to the bounded traffic queue/spill owner. {@link FileExportService} protects file appends through run-scoped
  * directory ownership and artifact identity/size checks. Traffic workers, queued exporter logs
  * and periodic reporters carry their originating run context through delivery and accounting. Seen keys,
  * successful Settings hashes and reporter activity remain generation-owned so late work cannot

@@ -640,49 +640,40 @@ public final class FindingsIndexReporter {
             boolean filterBySeverity,
             Set<String> selectedSeverities) {
         int batchSize = BatchSizeController.getInstance().getCurrentBatchSize();
-        List<PreparedExportDocument> batchDocs = new ArrayList<>(batchSize);
-        long runningBatchBytes = 0;
         int checked = 0;
         int exported = 0;
 
-        for (AuditIssue issue : issues) {
-            if (!RuntimeConfig.isExportRunning() || ExportRunContext.isStale()) {
-                break;
+        try (var batch = new PreparedSnapshotBatch(batchSize,
+                () -> RuntimeConfig.isExportRunning() && !ExportRunContext.isStale(),
+                FindingsIndexReporter::flushPreparedBatch)) {
+            for (AuditIssue issue : issues) {
+                if (!RuntimeConfig.isExportRunning() || ExportRunContext.isStale()) {
+                    break;
+                }
+                AuditIssueSeverity sev = issue.severity();
+                if (!FindingsSeverityFilter.shouldExport(sev, filterBySeverity, selectedSeverities)) {
+                    continue;
+                }
+                String issueUrl = issue.baseUrl() != null ? issue.baseUrl() : "";
+                boolean burpInScope = safeBurpInScope(api, issueUrl);
+                if (!ScopeFilter.shouldExport(state, issueUrl, burpInScope)) {
+                    continue;
+                }
+                checked++;
+                boolean added = batch.prepare(
+                        SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.finding(issue)), () -> {
+                            String itemKey = SnapshotExportFingerprints.findingItemKey(issue);
+                            if (!PERIODIC_EXPORT_SEEN_KEYS.isNew(itemKey)) return null;
+                            Map<String, Object> doc = buildFindingDoc(issue, burpInScope);
+                            if (doc == null) return null;
+                            PreparedExportDocument prepared = ExportDocumentIdentity.prepare(findingsIndexName(), "findings", doc);
+                            return PERIODIC_EXPORT_SEEN_KEYS.claimNew(itemKey) ? prepared : null;
+                        });
+                if (added) exported++;
             }
-            AuditIssueSeverity sev = issue.severity();
-            if (!FindingsSeverityFilter.shouldExport(sev, filterBySeverity, selectedSeverities)) {
-                continue;
-            }
-            String issueUrl = issue.baseUrl() != null ? issue.baseUrl() : "";
-            boolean burpInScope = safeBurpInScope(api, issueUrl);
-            if (!ScopeFilter.shouldExport(state, issueUrl, burpInScope)) {
-                continue;
-            }
-            checked++;
-            String itemKey = SnapshotExportFingerprints.findingItemKey(issue);
-            if (!PERIODIC_EXPORT_SEEN_KEYS.isNew(itemKey)) {
-                continue;
-            }
-            Map<String, Object> doc = buildFindingDoc(issue, burpInScope);
-            if (doc == null) {
-                continue;
-            }
-            PreparedExportDocument prepared = ExportDocumentIdentity.prepare(findingsIndexName(), "findings", doc);
-            if (!PERIODIC_EXPORT_SEEN_KEYS.claimNew(itemKey)) {
-                continue;
-            }
-            batchDocs.add(prepared);
-            runningBatchBytes += prepared.estimatedBulkBytes();
-            exported++;
-
-            if (batchDocs.size() >= batchSize || runningBatchBytes >= BulkByteBudget.currentMaxBytes()) {
-                flushPreparedBatch(batchDocs);
-                batchDocs.clear();
-                runningBatchBytes = 0;
-            }
-        }
-        if (RuntimeConfig.isExportRunning() && !batchDocs.isEmpty()) {
-            flushPreparedBatch(batchDocs);
+            batch.flush();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
         logPeriodicExportSummary(checked, exported);
     }

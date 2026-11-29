@@ -510,48 +510,39 @@ public final class SitemapIndexReporter {
         var state = RuntimeConfig.getState();
         SnapshotScopeCache scopeCache = new SnapshotScopeCache(api);
         int batchTarget = BatchSizeController.getInstance().getCurrentBatchSize();
-        List<PreparedExportDocument> batchDocs = new ArrayList<>(batchTarget);
-        long runningBatchBytes = 0;
         String indexName = sitemapIndexName();
         int processed = 0;
         int checked = 0;
         int exported = 0;
 
-        for (HttpRequestResponse item : items) {
-            if (!RuntimeConfig.isExportRunning() || ExportRunContext.isStale()) {
-                break;
+        try (var batch = new PreparedSnapshotBatch(batchTarget,
+                () -> RuntimeConfig.isExportRunning() && !ExportRunContext.isStale(),
+                SitemapIndexReporter::flushBatch)) {
+            for (HttpRequestResponse item : items) {
+                if (!RuntimeConfig.isExportRunning() || ExportRunContext.isStale()) {
+                    break;
+                }
+                SnapshotPacing.paceItem(processed);
+                processed++;
+                SitemapWorkItem work = toWorkItem(item, state, scopeCache);
+                if (work == null) {
+                    continue;
+                }
+                checked++;
+                boolean added = batch.prepare(
+                        SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.exchange(work.item())), () -> {
+                            String itemKey = SnapshotExportFingerprints.sitemapEntryFingerprint(work.item());
+                            if (!PERIODIC_EXPORT_SEEN_KEYS.isNew(itemKey)) return null;
+                            Map<String, Object> doc = buildSitemapDoc(work.item(), work.burpInScope());
+                            if (doc == null) return null;
+                            PreparedExportDocument prepared = ExportDocumentIdentity.prepare(indexName, "sitemap", doc);
+                            return PERIODIC_EXPORT_SEEN_KEYS.claimNew(itemKey) ? prepared : null;
+                        });
+                if (added) exported++;
             }
-            SnapshotPacing.paceItem(processed);
-            processed++;
-            SitemapWorkItem work = toWorkItem(item, state, scopeCache);
-            if (work == null) {
-                continue;
-            }
-            checked++;
-            String itemKey = SnapshotExportFingerprints.sitemapEntryFingerprint(work.item());
-            if (!PERIODIC_EXPORT_SEEN_KEYS.isNew(itemKey)) {
-                continue;
-            }
-            Map<String, Object> doc = buildSitemapDoc(work.item(), work.burpInScope());
-            if (doc == null) {
-                continue;
-            }
-            PreparedExportDocument prepared = ExportDocumentIdentity.prepare(indexName, "sitemap", doc);
-            if (!PERIODIC_EXPORT_SEEN_KEYS.claimNew(itemKey)) {
-                continue;
-            }
-            batchDocs.add(prepared);
-            runningBatchBytes += prepared.estimatedBulkBytes();
-            exported++;
-
-            if (batchDocs.size() >= batchTarget || runningBatchBytes >= BulkByteBudget.currentMaxBytes()) {
-                flushBatch(batchDocs);
-                batchDocs.clear();
-                runningBatchBytes = 0;
-            }
-        }
-        if (RuntimeConfig.isExportRunning() && !batchDocs.isEmpty()) {
-            flushBatch(batchDocs);
+            batch.flush();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
         logPeriodicExportSummary(checked, exported);
     }

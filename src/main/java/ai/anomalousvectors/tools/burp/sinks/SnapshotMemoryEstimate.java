@@ -1,5 +1,7 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
+import java.util.function.LongSupplier;
+
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotExportEngine;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
@@ -14,6 +16,14 @@ final class SnapshotMemoryEstimate {
     private static final long REPRESENTATION_FACTOR = 8L;
 
     private SnapshotMemoryEstimate() {}
+
+    static long conservative(LongSupplier estimator) {
+        try {
+            return estimator.getAsLong();
+        } catch (RuntimeException unavailable) {
+            return SnapshotExportEngine.maxBuildAheadBytes();
+        }
+    }
 
     static long proxy(ProxyHttpRequestResponse item) {
         return item == null ? BASE_BYTES : http(item.finalRequest(), item.response());
@@ -49,7 +59,11 @@ final class SnapshotMemoryEstimate {
         var responseBody = response == null ? null : response.body();
         long requestBytes = requestBody == null ? 0L : Math.max(0, requestBody.length());
         long responseBytes = responseBody == null ? 0L : Math.max(0, responseBody.length());
-        return add(BASE_BYTES, scaled(requestBytes + responseBytes));
+        return ownedBodies(requestBytes, responseBytes);
+    }
+
+    static long ownedBodies(long requestBytes, long responseBytes) {
+        return add(BASE_BYTES, scaled(add(Math.max(0L, requestBytes), Math.max(0L, responseBytes))));
     }
 
     private static long length(String value) {

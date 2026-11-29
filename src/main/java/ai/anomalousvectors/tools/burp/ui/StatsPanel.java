@@ -2217,10 +2217,12 @@ public final class StatsPanel extends JPanel {
                 "to <b>2</b> after success or soft-outage clear, and may rise to <b>3</b> when a",
                 "healthy success streak shows unused headroom."));
         tooltips.put("Snapshot Build-Ahead", Tooltips.htmlRaw(
-                "Estimated snapshot memory reservations from construction through queued and",
-                "in-flight delivery, against a 64 MiB / 1,024-unit admission envelope.",
+                "Shared estimated memory for startup/periodic snapshots, recovery replay and",
+                "stream preparation, against a 64 MiB / 1,024-unit admission envelope.",
+                "Direct batches retain reservations through delivery; streaming transfers",
+                "ownership to the separately bounded Traffic Queue or Spill after preparation.",
                 "One oversized item reserves the envelope alone. Size reconciliation can exceed",
-                "the envelope temporarily; new builders wait for capacity. This is not a hard",
+                "the envelope temporarily; batch builders wait and streams retry later. This is not a hard",
                 "heap limit and does not measure Burp-owned objects or all JVM allocations."));
         tooltips.put("Cooldown Remaining", Tooltips.htmlRaw(
                 "Longest remaining wait before the next bulk send across hard cluster cooldown",
