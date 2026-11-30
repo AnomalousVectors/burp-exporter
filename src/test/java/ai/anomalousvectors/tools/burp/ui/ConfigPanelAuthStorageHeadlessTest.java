@@ -394,6 +394,10 @@ class ConfigPanelAuthStorageHeadlessTest {
                 assertThat(jwtToken.getToolTipText()).contains("Bearer Token");
                 assertThat(jwtToken.getToolTipText()).contains("If credentials expire mid-run");
                 assertThat(jwtToken.getToolTipText()).contains("spill");
+                assertThat(jwtToken.getToolTipText())
+                        .containsOnlyOnce("general backlog overflow path")
+                        .contains("automatic recovery probes retain queued work", "Files can continue independently")
+                        .doesNotContain("may disable the database destination");
                 assertThat(certPath.getToolTipText()).contains("Cert Path");
                 assertThat(certKeyPath.getToolTipText()).contains("Key Path");
                 assertThat(certPassphrase.getToolTipText()).contains("Passphrase");

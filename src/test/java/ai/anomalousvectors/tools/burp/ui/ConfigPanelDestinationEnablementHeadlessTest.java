@@ -329,6 +329,7 @@ class ConfigPanelDestinationEnablementHeadlessTest {
         assertThat(bulkNdjsonEnable.getToolTipText()).contains("Newline-Delimited JSON");
         assertThat(bulkNdjsonEnable.getToolTipText()).contains("_bulk");
         assertThat(bulkNdjsonEnable.getToolTipText()).contains("two lines");
+        assertThat(bulkNdjsonEnable.getToolTipText()).doesNotContain("OpenSearch", "Elasticsearch");
     }
 
     @Test

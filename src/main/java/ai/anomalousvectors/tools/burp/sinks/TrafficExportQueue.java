@@ -38,7 +38,7 @@ import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
  * preserving earlier backlog when capacity is exhausted. Batches are limited by count
  * ({@link BatchSizeController}), adaptive payload budget ({@link BulkByteBudget}, initially about
  * 1 MiB and capped at 5 MiB), and a 100-millisecond flush-age target. Shared
- * live HTTP and streaming-recovery producers use this delivery path.</p>
+ * live HTTP, WebSocket, and streaming-recovery producers use this delivery path.</p>
  *
  * <p>Admission captures its originating run before preparation. The delivery worker retains that
  * context through Files and database completion, so late work cannot consume a later run's queue

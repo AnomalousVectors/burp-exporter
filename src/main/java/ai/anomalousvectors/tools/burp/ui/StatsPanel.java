@@ -1964,7 +1964,7 @@ public final class StatsPanel extends JPanel {
                 "full wall-clock duration is under Efficiency / proxy_history_last_run."));
         tooltips.put("Traffic Queue Size", Tooltips.htmlRaw(
                 "Live traffic documents waiting in the in-memory drain queue.",
-                "Covers live HTTP and streaming recovery; snapshot backlogs do not use this queue."));
+                "Covers Proxy live HTTP and live WebSocket paths; snapshot backlogs do not use this queue."));
         tooltips.put("Traffic Queue Bytes (est.)", Tooltips.htmlRaw(
                 "Estimated serialized bulk bytes for documents currently in the in-memory traffic queue.",
                 "Computed on refresh; excludes spill-file backlog (see Spill / Queue)."));

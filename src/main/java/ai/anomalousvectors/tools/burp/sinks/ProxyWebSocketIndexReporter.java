@@ -27,8 +27,8 @@ import burp.api.montoya.proxy.ProxyWebSocketMessage;
 /**
  * Exports Burp Proxy WebSocket history frames ({@link ProxyWebSocketMessage}) to the traffic index.
  *
- * <p>This reporter owns the one-shot {@code proxy_history} snapshot. It reads retained payload
- * bytes without registering live message handlers or affecting WebSocket forwarding.</p>
+ * <p>This reporter owns only the one-shot {@code proxy_history} snapshot. Live Proxy frames use
+ * {@link ProxyWebSocketLiveHandler}; live non-Proxy frames use {@link ToolWebSocketLiveHandler}.</p>
  */
 public final class ProxyWebSocketIndexReporter {
 

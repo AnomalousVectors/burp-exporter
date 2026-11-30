@@ -34,6 +34,21 @@ class ConfigPanelFieldTooltipsHeadlessTest {
     private static final ObjectMapper MAPPER = JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void fileFormatTooltipDescribesEachFormatOnceWithoutDestinationLists() throws Exception {
+        ConfigPanel panel = newPanelOnEdt();
+
+        runEdt(() -> {
+            JLabel label = findByName(panel, "files.format.label", JLabel.class);
+            assertThat(label).isNotNull();
+            assertThat(label.getToolTipText())
+                    .containsOnlyOnce("<b>JSONL</b>")
+                    .containsOnlyOnce("<b>NDJSON</b>")
+                    .contains("writes bulk action + document pairs for later <code>_bulk</code> re-import.")
+                    .doesNotContain("OpenSearch", "Elasticsearch");
+        });
+    }
+
+    @Test
     void fieldSection_components_have_expected_tooltips() throws Exception {
         ConfigPanel panel = newPanelOnEdt();
 
@@ -273,36 +288,25 @@ class ConfigPanelFieldTooltipsHeadlessTest {
                 findByName(panel, "fields.traffic.websocket.payload.length", JCheckBox.class);
         JCheckBox requestSent =
                 findByName(panel, "fields.traffic.burp.timing.req_sent", JCheckBox.class);
-        JCheckBox proxySource = findByName(panel, "src.traffic.proxy", JCheckBox.class);
-        JCheckBox repeaterSource = findByName(panel, "src.traffic.repeater", JCheckBox.class);
-        JCheckBox proxyHistorySource = findByName(panel, "src.traffic.proxy_history", JCheckBox.class);
 
         runEdt(() -> {
             assertThat(webSocketFlag).isNotNull();
             assertThat(payloadBase64).isNotNull();
             assertThat(payloadLength).isNotNull();
             assertThat(requestSent).isNotNull();
-            assertThat(proxySource.getToolTipText())
-                    .contains("Live HTTP traffic", "Live WebSocket messages are not captured");
-            assertThat(repeaterSource.getToolTipText())
-                    .contains("HTTP traffic", "WebSocket messages are not captured");
-            assertThat(proxyHistorySource.getToolTipText())
-                    .contains("HTTP pairs and WebSocket frames", "one-time snapshot");
             assertThat(webSocketFlag.getToolTipText())
-                    .contains("ProxyWebSocketIndexReporter")
-                    .contains("retained History messages")
-                    .doesNotContain("LiveHandler");
+                    .contains("ProxyWebSocketLiveHandler")
+                    .contains("ToolWebSocketLiveHandler");
             assertThat(payloadBase64.getToolTipText())
                     .contains("selected final payload bytes")
                     .contains("History prefers editedPayload()")
-                    .contains("falling back to payload()");
+                    .contains("live handlers pass their final callback payload");
             assertThat(payloadLength.getToolTipText())
                     .contains("selected final payload byte length");
             assertThat(requestSent.getToolTipText())
                     .contains("TimingData.timeRequestSent() when valid")
                     .contains("Live HTTP observations use their source's request-to-be-sent callback timestamp")
-                    .contains("Historic WebSocket frames use ProxyWebSocketMessage.time()")
-                    .doesNotContain("live WebSocket frames")
+                    .contains("live WebSocket frames use the final callback time")
                     .doesNotContain("item.time() fallback");
         });
     }

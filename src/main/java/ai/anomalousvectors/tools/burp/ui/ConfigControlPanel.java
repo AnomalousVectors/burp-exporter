@@ -314,8 +314,7 @@ public final class ConfigControlPanel {
                 SwingUtilities.invokeLater(() -> stopAction.accept(callbacks));
             } else {
                 Logger.logDebug("[Control] Start clicked; running=false -> true");
-                RuntimeConfig.setExportRunning(true);
-                RuntimeConfig.setExportStarting(true);
+                RuntimeConfig.beginExportStart();
                 updateStartStopButton(startStopBtn, true);
                 indicator.setState(IndicatorDot.State.STARTING);
                 ExportStartupStatus.Snapshot snapshot = ExportStartupStatus.capture();

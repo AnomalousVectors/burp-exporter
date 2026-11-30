@@ -66,11 +66,12 @@ public final class RuntimeConfig {
     private static volatile Instant resolvedIndexNamesAt = Instant.EPOCH;
     private static volatile TrafficExportGate trafficExportGate = new TrafficExportGate(false, false, 0);
     private static final CopyOnWriteArrayList<StateListener> listeners = new CopyOnWriteArrayList<>();
+    private static final CopyOnWriteArrayList<Runnable> trafficGateListeners = new CopyOnWriteArrayList<>();
 
     /**
      * Cached hot-path view of the current traffic export gate.
      *
-     * <p>Live HTTP callbacks can fire at high volume. This record lets those paths
+     * <p>Live HTTP and WebSocket callbacks can fire at high volume. This record lets those paths
      * perform one volatile read and one set lookup instead of repeatedly walking the full runtime
      * config, normalizing strings, and checking edition state.</p>
      *
@@ -195,6 +196,7 @@ public final class RuntimeConfig {
         ExportRunToken invalidated = activeExportRun.getAndSet(ExportRunToken.invalid());
         if (invalidated.isValid()) {
             lastInvalidatedExportRun.set(invalidated);
+            notifyTrafficGateListeners();
         }
         return invalidated;
     }
@@ -251,6 +253,7 @@ public final class RuntimeConfig {
      */
     public static void setExportStopping(boolean stopping) {
         exportStopping = stopping;
+        notifyTrafficGateListeners();
     }
 
     /**
@@ -348,6 +351,41 @@ public final class RuntimeConfig {
     /** Returns a cached traffic export gate for high-volume listener paths. */
     public static TrafficExportGate trafficExportGate() {
         return trafficExportGate;
+    }
+
+    /**
+     * Registers a synchronous observer of traffic selection and export-run transitions.
+     *
+     * <p>Observers read the latest gate and run token rather than retaining a notification snapshot.
+     * They must not change runtime configuration or wait for destination work. Exceptions propagate
+     * to the transition caller. Repeated registration of the same observer is ignored.</p>
+     *
+     * @param listener non-null transition observer
+     */
+    public static void registerTrafficGateListener(Runnable listener) {
+        trafficGateListeners.addIfAbsent(java.util.Objects.requireNonNull(listener));
+    }
+
+    /**
+     * Removes an export-transition observer; an already-started notification may still finish.
+     *
+     * @param listener observer previously registered with {@link #registerTrafficGateListener}
+     */
+    public static void unregisterTrafficGateListener(Runnable listener) {
+        trafficGateListeners.remove(listener);
+    }
+
+    /**
+     * Opens a new run with capture gated until startup completes.
+     *
+     * <p>The starting flag is installed before notifying run observers, avoiding a temporary ready
+     * state between the Start click and destination preflight. Safe to call from any thread.</p>
+     */
+    public static void beginExportStart() {
+        synchronized (EXPORT_RUN_TRANSITION_LOCK) {
+            exportStarting = true;
+            setExportRunning(true);
+        }
     }
 
     /** Returns the lowercase {@link ToolType#name()} key used by traffic export gating. */
@@ -1146,6 +1184,13 @@ public final class RuntimeConfig {
 
     private static void refreshTrafficExportGate() {
         trafficExportGate = buildTrafficExportGate(state, isExportReady());
+        notifyTrafficGateListeners();
+    }
+
+    private static void notifyTrafficGateListeners() {
+        for (Runnable listener : trafficGateListeners) {
+            listener.run();
+        }
     }
 
     private static TrafficExportGate buildTrafficExportGate(ConfigState.State current, boolean ready) {

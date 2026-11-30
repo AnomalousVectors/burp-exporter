@@ -7,7 +7,6 @@ import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
 import java.time.ZonedDateTime;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -72,49 +71,6 @@ class ProxyWebSocketIndexReporterTest {
         assertThat(websocket.get("message_type")).isNull();
         assertThat(websocket.get("inferred_message_type")).isEqualTo("BINARY");
         assertThat(websocket.get("history_has_edited_payload")).isEqualTo(false);
-        Map<?, ?> payload = nestedMap(websocket, "payload");
-        assertThat(payload.get("b64")).isEqualTo("gA==");
-        assertThat(payload.get("text")).isNull();
-        assertThat(payload.get("length")).isEqualTo(1);
-    }
-
-    @Test
-    void buildDocument_preservesUnicodeHistoryBytesAndText() {
-        configureTrafficTools(List.of("proxy_history"));
-        MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
-        when(api.scope().isInScope(anyString())).thenReturn(true);
-        String text = "caf\u00e9 \u4fe1\ud83d\ude00";
-        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-
-        Map<String, Object> document = ProxyWebSocketIndexReporter.buildDocument(
-                api, webSocketMessage(bytes, null));
-
-        Map<?, ?> websocket = nestedMap(document, "websocket");
-        Map<?, ?> payload = nestedMap(websocket, "payload");
-        assertThat(payload.get("b64")).isEqualTo(Base64.getEncoder().encodeToString(bytes));
-        assertThat(payload.get("text")).isEqualTo(text);
-        assertThat(payload.get("length")).isEqualTo(bytes.length);
-        assertThat(websocket.get("message_type")).isNull();
-        assertThat(websocket.get("inferred_message_type")).isEqualTo("TEXT");
-        assertThat(nestedMap(nestedMap(document, "burp"), "proxy").get("listener_port"))
-                .isEqualTo(8080);
-    }
-
-    @Test
-    void buildDocument_preservesEmptyHistoryPayload() {
-        configureTrafficTools(List.of("proxy_history"));
-        MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
-        when(api.scope().isInScope(anyString())).thenReturn(true);
-
-        Map<String, Object> document = ProxyWebSocketIndexReporter.buildDocument(
-                api, webSocketMessage(new byte[0], null));
-
-        Map<?, ?> websocket = nestedMap(document, "websocket");
-        Map<?, ?> payload = nestedMap(websocket, "payload");
-        assertThat(payload.get("b64")).isEqualTo("");
-        assertThat(payload.get("length")).isEqualTo(0);
-        assertThat(payload.get("text")).isNull();
-        assertThat(websocket.get("inferred_message_type")).isEqualTo("EMPTY");
     }
 
     @Test

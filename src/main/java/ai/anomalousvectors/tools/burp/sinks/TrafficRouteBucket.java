@@ -18,7 +18,7 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
  *   <li>a {@link Kind#TOOL_TYPE} bucket (for example {@code REPEATER_TABS}, {@code PROXY}),
  *       which aligns with the Burp tool/source that emitted HTTP exchanges; or</li>
  *   <li>a {@link Kind#SOURCE} bucket (for example {@code proxy_history_snapshot},
- *       {@code proxy_websocket_history}), which aligns with the reporter or source that produced
+ *       {@code proxy_websocket_live}), which aligns with the reporter or source that produced
  *       the document rather than the requesting Burp tool.</li>
  * </ul>
  *
@@ -62,7 +62,7 @@ public final class TrafficRouteBucket {
 
     /** Source key for snapshot-pushed Proxy History items. */
     public static final String SOURCE_PROXY_HISTORY_SNAPSHOT = "proxy_history_snapshot";
-    /** Legacy live Proxy WebSocket source key retained for existing file exports and retries. */
+    /** Source key for live-polled Proxy WebSocket items. */
     public static final String SOURCE_PROXY_WEBSOCKET_LIVE = "proxy_websocket_live";
     /** Source key for snapshot-pushed Proxy WebSocket History items. */
     public static final String SOURCE_PROXY_WEBSOCKET_HISTORY = "proxy_websocket_history";
@@ -178,7 +178,7 @@ public final class TrafficRouteBucket {
         return new Route(Kind.SOURCE, SOURCE_PROXY_HISTORY_SNAPSHOT);
     }
 
-    /** Resolves legacy live Proxy WebSocket records; no live message producer is registered. */
+    /** Convenience route for live Proxy WebSocket messages. */
     public static Route proxyWebSocketLive() {
         return new Route(Kind.SOURCE, SOURCE_PROXY_WEBSOCKET_LIVE);
     }
@@ -193,7 +193,7 @@ public final class TrafficRouteBucket {
      *
      * <p>Source buckets map back to the user-facing traffic selections that produce them:
      * Proxy History and historic WebSocket snapshot documents require {@code proxy_history}; live
-     * Proxy WebSocket records from existing file exports require {@code proxy}.</p>
+     * Proxy WebSocket documents require {@code proxy}.</p>
      */
     public static boolean isRouteEnabled(Route route, RuntimeConfig.TrafficExportGate gate) {
         if (route == null || gate == null || !gate.anyTrafficExportEnabled()) {
@@ -462,7 +462,7 @@ public final class TrafficRouteBucket {
      * Resolves the displayed success count for a "Traffic by source" row in OpenSearch stats.
      *
      * <p>Most rows report the live captured tool-type count. Historic snapshot buckets fold into
-     * {@code PROXY_HISTORY}; legacy live Proxy WebSocket records fold into {@code PROXY}.</p>
+     * {@code PROXY_HISTORY}; live Proxy WebSocket traffic folds into {@code PROXY}.</p>
      */
     public static long resolveOpenSearchSourceSuccess(String sourceKey) {
         long total = ExportStats.getTrafficToolTypeSuccessCount(sourceKey);
@@ -542,8 +542,8 @@ public final class TrafficRouteBucket {
      * Returns whether {@code route} contributes to the Stats Traffic sub-row labeled
      * {@code displaySourceKey}.
      *
-     * <p>Historic snapshot buckets fold into {@code PROXY_HISTORY}; legacy live WebSocket records
-     * fold into {@code PROXY}, matching {@link #resolveOpenSearchSourceSuccess(String)}.</p>
+     * <p>Historic snapshot buckets fold into {@code PROXY_HISTORY}; live Proxy WebSocket traffic
+     * folds into {@code PROXY}, matching {@link #resolveOpenSearchSourceSuccess(String)}.</p>
      *
      * @param displaySourceKey Stats sub-row key (for example {@code PROXY_HISTORY})
      * @param route traffic route from a queued or dropped document

@@ -64,6 +64,7 @@ import ai.anomalousvectors.tools.burp.sinks.SearchSink;
 import ai.anomalousvectors.tools.burp.sinks.ParameterIntegritySessionLog;
 import ai.anomalousvectors.tools.burp.sinks.ProxyHistoryIndexReporter;
 import ai.anomalousvectors.tools.burp.sinks.ProxyWebSocketIndexReporter;
+import ai.anomalousvectors.tools.burp.sinks.ProxyWebSocketLiveHandler;
 import ai.anomalousvectors.tools.burp.sinks.RepeaterTabsIndexReporter;
 import ai.anomalousvectors.tools.burp.sinks.SettingsIndexReporter;
 import ai.anomalousvectors.tools.burp.sinks.SitemapIndexReporter;
@@ -431,11 +432,10 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         java.util.List<String> lines = new java.util.ArrayList<>(java.util.Arrays.asList(prefixLines));
         lines.add("");
         lines.add("<b>If credentials expire mid-run</b>");
-        lines.add("Destination pushes can start failing with authentication or connectivity errors.");
-        lines.add("The exporter then enters retry/outage handling and may disable the database destination after repeated failures.");
-        lines.add("If live traffic keeps arriving while the in-memory queue is full, overflow can spill to disk under:");
+        lines.add("Repeated authorization failures (HTTP 401/403) pause database sends while automatic recovery probes retain queued work.");
+        lines.add("Files can continue independently.");
+        lines.add("If live traffic fills the in-memory queue, the general backlog overflow path can spill to disk under:");
         lines.add("&nbsp;&nbsp;<code>" + spillPath + "</code>");
-        lines.add("Spill is the general backlog overflow path, not unique to auth expiry; expired credentials are one way to enter that failure mode.");
         return Tooltips.htmlRaw(lines.toArray(String[]::new));
     }
 
@@ -1993,6 +1993,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
             startupExecutor.execute(() -> purgeQueuedTrafficForGate(currentTrafficGate));
         }
         ExporterIndexStatsReporter.refreshScheduleForCurrentState();
+        ProxyWebSocketLiveHandler.clearRunState();
         refreshControlStatusIfExportRunning();
     }
 
@@ -3846,28 +3847,26 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         ));
         Tooltips.apply(settingsExpandButton, Tooltips.html("Settings sub-options."));
         Tooltips.apply(issuesExpandButton, Tooltips.html("Issues sub-options."));
-        Tooltips.apply(trafficExpandButton, Tooltips.html(
-                "Traffic sub-options. Live sources export HTTP traffic, not WebSocket messages.",
-                "Select Proxy History to export retained Proxy WebSocket messages."));
+        Tooltips.apply(trafficExpandButton, Tooltips.html("Traffic sub-options."));
         Tooltips.apply(exporterExpandButton, Tooltips.html("Exporter sub-options."));
         Tooltips.apply(settingsProjectCheckbox, Tooltips.html("Project settings."));
         Tooltips.apply(settingsUserCheckbox, Tooltips.html("User settings."));
-        Tooltips.apply(trafficBurpAiCheckbox, Tooltips.html("HTTP traffic sent from Burp AI."));
-        Tooltips.apply(trafficExtensionsCheckbox, Tooltips.html("HTTP traffic sent from all other extensions."));
-        Tooltips.apply(trafficIntruderCheckbox, Tooltips.html("HTTP traffic sent from Intruder."));
+        Tooltips.apply(trafficBurpAiCheckbox, Tooltips.html("Traffic sent from Burp AI."));
+        Tooltips.apply(trafficExtensionsCheckbox, Tooltips.html("Traffic sent from all other extensions."));
+        Tooltips.apply(trafficIntruderCheckbox, Tooltips.html("Traffic sent from Intruder."));
         Tooltips.apply(trafficProxyCheckbox, Tooltips.html(
-                "Live HTTP traffic from Proxy.",
+                "Live traffic from Proxy (HTTP and WebSocket frames).",
                 "HTTP uses native Proxy callbacks; streamed responses may also produce independent History-backed snapshots for up to five minutes.",
-                "Live WebSocket messages are not captured; select Proxy History for retained WebSocket messages.",
+                "Live WebSocket frames use callback observations without History conversation/message ids.",
                 "For historic proxy traffic already in the table when Start is clicked, select Proxy History."));
         Tooltips.apply(trafficProxyHistoryCheckbox, Tooltips.html(
                 "Historic traffic from Proxy History (HTTP pairs and WebSocket frames).",
                 "This exports a one-time snapshot when Start is clicked.",
                 "The export is performed in smart batches to minimize performance impact to Burp. ",
-                "For ongoing and future Proxy HTTP traffic, select Proxy. Live WebSocket messages are not captured."
+                "For ongoing and future proxy traffic, select Proxy."
         ));
         Tooltips.apply(trafficRepeaterCheckbox, Tooltips.html(
-                "HTTP traffic sent from live Repeater requests; WebSocket messages are not captured.",
+                "Traffic sent from live Repeater requests.",
                 "Best-effort Repeater tab and group fields are included when Burp exposes a "
                         + "confident match.",
                 "Identical concurrent Repeater tabs can intentionally export null tab/group "
@@ -3879,8 +3878,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 "Repeater tab and group labels are included when readable in Burp.",
                 "For ongoing and future Repeater traffic, select Repeater."
         ));
-        Tooltips.apply(trafficScannerCheckbox, Tooltips.html("HTTP traffic sent from Scanner, subject to Export Scope."));
-        Tooltips.apply(trafficSequencerCheckbox, Tooltips.html("HTTP traffic sent from Sequencer, subject to Export Scope."));
+        Tooltips.apply(trafficScannerCheckbox, Tooltips.html("All in-scope traffic sent from Scanner."));
+        Tooltips.apply(trafficSequencerCheckbox, Tooltips.html("All in-scope traffic sent from Sequencer."));
         Tooltips.apply(exporterTraceCheckbox, Tooltips.html("Exporter trace-level log events."));
         Tooltips.apply(exporterDebugCheckbox, Tooltips.html("Exporter debug-level log events."));
         Tooltips.apply(exporterInfoCheckbox, Tooltips.html("Exporter info-level log events."));
@@ -3920,16 +3919,13 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         ));
         Tooltips.apply(fileJsonlCheckbox, Tooltips.htmlRaw(
                 "<b>JSONL (JSON Lines)</b>",
-                "Write one filtered JSON document per line.",
-                "Each line is a standalone JSON object with no bulk action metadata.",
+                "Write one filtered, standalone JSON object per line without bulk action metadata.",
                 "Best for local grep, line-by-line tooling, or simple downstream processing.",
                 "For search-database <code>_bulk</code> imports, convert these objects to bulk NDJSON or select <b>NDJSON</b> before exporting."
         ));
         Tooltips.apply(fileBulkNdjsonCheckbox, Tooltips.htmlRaw(
                 "<b>NDJSON (Newline-Delimited JSON)</b>",
-                "Write search-database bulk-request lines.",
-                "Each exported document becomes two lines: bulk action metadata, then the JSON document body.",
-                "Provides the action/source structure used by OpenSearch and Elasticsearch <code>_bulk</code> APIs; later import is managed separately from this export."
+                "Write two lines per document: bulk action metadata, then the JSON body, for later <code>_bulk</code> re-import."
         ));
         Tooltips.apply(fileTotalCapCheckbox, Tooltips.htmlRaw(
                 "<b>Total file cap</b>",

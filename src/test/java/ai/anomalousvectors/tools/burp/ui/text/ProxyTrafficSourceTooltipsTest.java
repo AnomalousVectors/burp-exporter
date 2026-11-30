@@ -11,7 +11,7 @@ class ProxyTrafficSourceTooltipsTest {
                 .contains("Live Proxy HTTP", "listener port", "History-backed")
                 .doesNotContain("not used for live");
         assertThat(ExportFieldSectionTooltips.sectionTooltipFor("traffic", "websocket"))
-                .contains("Proxy WebSocket History", "Live WebSocket messages are not captured");
+                .contains("live callbacks leave them unknown");
         assertThat(ExportFieldSectionTooltips.sectionTooltipFor("traffic", "response.body"))
                 .contains("Video payloads are omitted in both destinations", "database size fitting");
         assertThat(ExportFieldTooltipsTraffic.trafficTooltip("burp.timing.req_sent_to_res_start"))
@@ -38,7 +38,7 @@ class ProxyTrafficSourceTooltipsTest {
         assertThat(ExportFieldTooltips.tooltipFor("traffic", "meta.capture.id"))
                 .contains("does not join independently captured live traffic");
         assertThat(ExportFieldTooltips.tooltipFor("traffic", "meta.capture.revision"))
-                .contains("Search destinations retain the latest admitted revision", "Files append snapshots");
+                .contains("Search destinations retain the latest successfully indexed revision", "Files append snapshots");
         assertThat(ExportFieldTooltips.tooltipFor("traffic", "meta.capture.response_state"))
                 .contains("silence is not completion");
         assertThat(ExportFieldTooltipsTraffic.trafficTooltip("burp.proxy.listener_port"))

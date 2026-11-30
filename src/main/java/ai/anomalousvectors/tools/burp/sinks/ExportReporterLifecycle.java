@@ -56,6 +56,7 @@ public final class ExportReporterLifecycle {
         FindingsIndexReporter.stop();
         SitemapIndexReporter.stop();
         ProxyWebSocketIndexReporter.stop();
+        ProxyWebSocketLiveHandler.clearRunState();
         ProxyHistoryIndexReporter.stop();
         StreamingProxyRecovery.stop();
         TrafficHttpHandlerSupport.stop();
@@ -232,6 +233,8 @@ public final class ExportReporterLifecycle {
      */
     public static void stopAndClearSessionState() {
         stopAndClearPendingExportWork();
+        ProxyWebSocketLiveHandler.clearSessionState();
+        ToolWebSocketLiveHandler.clearSessionState();
         RepeaterTabsIndexReporter.clearSessionState();
         BurpRuntimeMetadata.clear();
         MontoyaApiProvider.set(null);

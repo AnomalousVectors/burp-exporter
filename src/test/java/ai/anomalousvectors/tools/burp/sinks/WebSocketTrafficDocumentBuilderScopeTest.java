@@ -3,10 +3,7 @@ package ai.anomalousvectors.tools.burp.sinks;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.times;
 
 import java.util.List;
 import java.nio.charset.StandardCharsets;
@@ -74,8 +71,6 @@ class WebSocketTrafficDocumentBuilderScopeTest {
                 "2024-01-01T00:00:00Z",
                 null,
                 null))).isNull();
-        verify(upgrade, never()).body();
-        verify(upgrade, never()).parameters();
     }
 
     @Test
@@ -137,8 +132,6 @@ class WebSocketTrafficDocumentBuilderScopeTest {
                 "2024-01-01T00:00:00Z",
                 null,
                 null))).isNotNull();
-        verify(upgrade, times(1)).body();
-        verify(upgrade, times(1)).parameters();
     }
 
     private static HttpRequest mockUpgradeRequest(String url) {

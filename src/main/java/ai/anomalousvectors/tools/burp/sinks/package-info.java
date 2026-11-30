@@ -3,7 +3,7 @@
  *
  * <p>The main responsibilities are:</p>
  * <ul>
- *   <li>Live HTTP capture, explicit HTTP/WebSocket Proxy History export, retained streaming
+ *   <li>Live HTTP and WebSocket capture, explicit Proxy History export, retained streaming
  *       response observation, and startup Repeater-tab capture for the {@code traffic} index.</li>
  *   <li>Settings, Sitemap, Findings, and Exporter reporters for their respective indexes.</li>
  *   <li>Shared HTTP document construction, body decoding and omission policies, parameter
@@ -43,6 +43,12 @@
  * manual-capture document preparation runs in coalesced coordinator slices under shared snapshot
  * admission, then transfers to the bounded traffic queue. Live tab metadata is observed only when
  * live Repeater export is selected; editor callbacks never wait for snapshot capacity.</p>
+ *
+ * <p>Live WebSocket creation notifications retain weak connection references for Start/restart.
+ * Shared registration ownership attaches message handlers only for ready, selected sources and
+ * detaches them on Stop or deselection without closing sockets. Each attachment carries its own
+ * run token; callback admission cannot migrate into a later run. Text continuation still depends
+ * on Burp's String-based API and its upstream encoding behavior.</p>
  *
  * <p>Destination writes, History reads, and snapshot work belong off the EDT. Queue admission
  * for live HTTP captures Montoya metadata and parameter provenance synchronously, then retains

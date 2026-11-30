@@ -100,7 +100,7 @@ final class ExportFieldTooltipsTraffic {
                     "ProxyHistoryIndexReporter uses MontoyaApi.scope().isInScope(finalRequest URL); live HTTP uses the initiating sent request.isInScope(); ProxyWebSocketIndexReporter uses MontoyaApi.scope().isInScope(url) via safeBurpInScope().");
             case "burp.message_id" -> Tooltips.textWithSource(
                     "Source-specific Burp message identifier used for correlation.",
-                    "Live Proxy uses native Proxy messageId(); other live HTTP tools use general HTTP messageId(). Neither is a UI History number, and equal numbers across these callback families do not identify the same exchange. Explicit Proxy History and History-backed live stream snapshots use their exact History row ID. meta.capture.source identifies the source. Proxy WebSocket History uses its message ID.");
+                    "Live Proxy uses native Proxy messageId(); other live HTTP tools use general HTTP messageId(). Neither is a UI History number, and equal numbers across these callback families do not identify the same exchange. Explicit Proxy History and History-backed live stream snapshots use their exact History row ID. meta.capture.source identifies the source. Live WebSocket handlers write null.");
             case "burp.timing.end" -> Tooltips.textWithSource(
                     "Absolute end timestamp for this traffic event.",
                     "History-backed observations and Repeater Tabs derive this from valid TimingData. Live HTTP callback observations use their source's response-received callback timestamp. For WebSocket messages, this is the frame/message time.");
@@ -109,10 +109,10 @@ final class ExportFieldTooltipsTraffic {
                     "History-backed observations and Repeater Tabs use TimingData.timeBetweenRequestSentAndEndOfResponse(). Live HTTP callback observations subtract their source's callback timestamps; Proxy WebSocket writes 0 for individual frames.");
             case "burp.notes" -> Tooltips.textWithSource(
                     "User notes attached in Burp.",
-                    "HTTP docs read their source annotations.notes() verbatim. Live HTTP prefers response annotations, falling back to request annotations only when the response exposes no annotations object. Proxy WebSocket History reads ProxyWebSocketMessage.annotations(). Notes are never modified or used for correlation.");
+                    "HTTP docs read their source annotations.notes() verbatim. Live HTTP prefers response annotations, falling back to request annotations only when the response exposes no annotations object. Historic WebSocket docs read ProxyWebSocketMessage.annotations(); live WebSocket handlers read final callback annotations. Notes are never modified or used for correlation.");
             case "burp.highlight" -> Tooltips.textWithSource(
                     "Burp highlight color.",
-                    "HTTP docs read their source annotations.highlightColor().name(); live HTTP falls back to request annotations only when response annotations are unavailable. Proxy WebSocket History reads ProxyWebSocketMessage.annotations(). Highlights are read-only.");
+                    "HTTP docs read their source annotations.highlightColor().name(); live HTTP falls back to request annotations only when response annotations are unavailable. Historic WebSocket docs read ProxyWebSocketMessage.annotations(); live WebSocket handlers read final callback annotations. Highlights are read-only.");
             case "request.path.with_query" -> Tooltips.textWithSource(
                     "Request path and query portion.",
                     "RequestResponseDocBuilder.buildTrafficRequestDoc() uses HttpRequest.path().");
@@ -168,25 +168,25 @@ final class ExportFieldTooltipsTraffic {
                             + "layouts that do not expose a readable group label write null.");
             case "websocket.id" -> Tooltips.textWithSource(
                     "WebSocket conversation identifier from Burp Proxy WebSocket history.",
-                    "ProxyWebSocketIndexReporter.buildDocument() uses ProxyWebSocketMessage.webSocketId(). Live WebSocket messages are not captured.");
+                    "ProxyWebSocketIndexReporter.buildDocument() uses ProxyWebSocketMessage.webSocketId(); live WebSocket handlers write null because Montoya live callback types do not expose Burp History ids.");
             case "websocket.is_websocket" -> Tooltips.textWithSource(
                     "Whether this traffic document represents a WebSocket message.",
-                    "ProxyWebSocketIndexReporter writes true for retained History messages; HTTP traffic producers write false.");
+                    "ProxyWebSocketIndexReporter, ProxyWebSocketLiveHandler, and ToolWebSocketLiveHandler write true; HTTP traffic producers write false.");
             case "websocket.message_id" -> Tooltips.textWithSource(
                     "WebSocket message identifier within the WebSocket conversation. This is distinct from websocket.id, which identifies the connection/conversation.",
-                    "ProxyWebSocketIndexReporter.buildDocument() uses ProxyWebSocketMessage.id().");
+                    "ProxyWebSocketIndexReporter.buildDocument() uses ProxyWebSocketMessage.id(); live WebSocket handlers write null.");
             case "websocket.direction" -> Tooltips.textWithSource(
                     "WebSocket message direction.",
-                    "ProxyWebSocketIndexReporter uses the Montoya direction name from the History message.");
+                    "Historic and live WebSocket handlers use the Montoya direction name.");
             case "websocket.message_type" -> Tooltips.textWithSource(
-                    "Exact WebSocket frame type when available in an exported record.",
-                    "Proxy WebSocket History writes null because Montoya does not expose the original opcode there. Existing file exports may retain TEXT or BINARY.");
+                    "Exact WebSocket frame type when the live callback exposes it.",
+                    "Live WebSocket callbacks write TEXT or BINARY. Proxy WebSocket History writes null because Montoya does not expose the original opcode there.");
             case "websocket.inferred_message_type" -> Tooltips.textWithSource(
                     "Best-effort payload classification independent of the WebSocket opcode.",
-                    "WebSocketTrafficDocumentBuilder returns EMPTY for no bytes, TEXT for strict UTF-8 decodes, otherwise BINARY. This does not identify the original frame opcode.");
+                    "WebSocketTrafficDocumentBuilder.inferPayloadType() returns EMPTY for no bytes, TEXT for strict UTF-8 decodes, otherwise BINARY.");
             case "websocket.payload.b64" -> Tooltips.textWithSource(
                     "Selected effective WebSocket payload bytes stored as Base64.",
-                    "WebSocketTrafficDocumentBuilder.buildPayloadDoc() encodes the selected final payload bytes. Proxy WebSocket History prefers editedPayload(), falling back to payload().");
+                    "WebSocketTrafficDocumentBuilder.buildPayloadDoc() encodes the selected final payload bytes. Proxy WebSocket History prefers editedPayload(); live handlers pass their final callback payload.");
             case "websocket.payload.text" -> Tooltips.textWithSource(
                     "UTF-8 text view of the effective WebSocket payload when valid.",
                     "WebSocketTrafficDocumentBuilder.decodeUtf8OrNull() decodes the same bytes written to websocket.payload.b64.");
@@ -199,13 +199,13 @@ final class ExportFieldTooltipsTraffic {
                     "SearchBodyPrefixFitter.fitToLiveBudget() sets payload.truncated when shortening b64/text under BulkByteBudget pressure.");
             case "websocket.history_has_edited_payload" -> Tooltips.textWithSource(
                     "Whether Burp WebSocket History exposes a separate edited payload.",
-                    "ProxyWebSocketIndexReporter uses ProxyWebSocketMessage.editedPayload() != null.");
+                    "ProxyWebSocketIndexReporter uses ProxyWebSocketMessage.editedPayload() != null. Live callbacks write null because this History-only signal is unavailable.");
             case "websocket.change_stages" -> Tooltips.textWithSource(
-                    "Payload-change stage evidence retained for compatibility with existing exports.",
-                    "Proxy WebSocket History writes null because it does not expose a received-to-sent comparison. Null does not mean unchanged.");
+                    "Observable live WebSocket stages at which payload bytes changed.",
+                    "ProxyWebSocketLiveHandler compares received and final to-be-sent callback payloads once and writes RECEIVED_TO_SENT when they differ. An empty array means the exposed stages matched; null means the comparison was unavailable.");
             case "websocket.time" -> Tooltips.textWithSource(
                     "WebSocket message timestamp.",
-                    "ProxyWebSocketIndexReporter uses ProxyWebSocketMessage.time().");
+                    "ProxyWebSocketIndexReporter uses ProxyWebSocketMessage.time(); live WebSocket handlers use an exporter timestamp at final callback time.");
             case "burp.proxy.history_id" -> Tooltips.textWithSource(
                     "Proxy History row identifier.",
                     "Explicit Proxy History and History-backed live stream snapshots use ProxyHttpRequestResponse.id(), the UI row id. Live HTTP callback observations write null: no History join, Notes marker or guessed ID.");
@@ -220,10 +220,10 @@ final class ExportFieldTooltipsTraffic {
                     "HTTP producers write null because their selected API pair does not expose a safe comparison of native Proxy modification stages. The exported payload remains the original server response, not a client-bound edited variant.");
             case "burp.proxy.listener_port" -> Tooltips.textWithSource(
                     "Proxy listener port used for the message.",
-                    "Live Proxy reads the numeric port from its native request callback's listenerInterface(). Explicit Proxy History and History-backed live stream snapshots copy listenerPort() from their exact row. Other live HTTP tools remain unknown; no port is guessed or joined by request contents. Historic WebSockets use ProxyWebSocketMessage.listenerPort().");
+                    "Live Proxy reads the numeric port from its native request callback's listenerInterface(). Explicit Proxy History and History-backed live stream snapshots copy listenerPort() from their exact row. Other live HTTP tools and live WebSocket callbacks remain unknown; no port is guessed or joined by request contents. Historic WebSockets use ProxyWebSocketMessage.listenerPort().");
             case "burp.timing.req_sent" -> Tooltips.textWithSource(
                     "Request-sent timestamp.",
-                    "Explicit Proxy History and History-backed live streams use TimingData.timeRequestSent() when valid. Live HTTP observations use their source's request-to-be-sent callback timestamp, not exact socket-write timing. Historic WebSocket frames use ProxyWebSocketMessage.time().");
+                    "Explicit Proxy History and History-backed live streams use TimingData.timeRequestSent() when valid. Live HTTP observations use their source's request-to-be-sent callback timestamp, not exact socket-write timing. Historic WebSocket frames use ProxyWebSocketMessage.time(); live WebSocket frames use the final callback time.");
             case "burp.timing.req_sent_to_res_start" -> Tooltips.textWithSource(
                     "Time to first response byte in milliseconds: request sent to start of response.",
                     "Explicit Proxy History, History-backed live streams, and Repeater Tabs use TimingData.timeBetweenRequestSentAndStartOfResponse(); live HTTP callback observations and WebSocket docs write null.");
