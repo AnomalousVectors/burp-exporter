@@ -56,8 +56,10 @@ class ToolWebSocketLiveHandlerTest {
         TrafficExportQueue.clearPendingWork();
     }
 
-    @Test
-    void buildLiveDocument_usesNullBurpWebSocketIds() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = ToolType.class,
+            names = {"REPEATER", "EXTENSIONS", "INTRUDER", "SCANNER", "SEQUENCER", "BURP_AI"})
+    void buildLiveDocument_keepsOtherToolListenerUnknownAndDestinationIntact(ToolType tool) {
         RuntimeConfig.setExportRunning(true);
         RuntimeConfig.updateState(new ConfigState.State(
                 List.of("traffic"),
@@ -84,7 +86,7 @@ class ToolWebSocketLiveHandlerTest {
         when(upgrade.path()).thenReturn("/ws");
 
         Map<String, Object> doc = ToolWebSocketLiveHandler.buildLiveDocument(
-                ToolType.REPEATER,
+                tool,
                 upgrade,
                 "hello".getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 Direction.CLIENT_TO_SERVER);
@@ -94,7 +96,11 @@ class ToolWebSocketLiveHandlerTest {
         assertThat(websocket.get("is_websocket")).isEqualTo(true);
         assertThat(websocket.get("id")).isNull();
         assertThat(websocket.get("message_id")).isNull();
-        assertThat(((Map<?, ?>) doc.get("burp")).get("reporting_tool")).isEqualTo("Repeater");
+        Map<?, ?> burp = (Map<?, ?>) doc.get("burp");
+        assertThat(burp.get("reporting_tool")).isEqualTo(tool.toolName());
+        assertThat(((Map<?, ?>) burp.get("proxy")).get("listener_port")).isNull();
+        Map<?, ?> request = (Map<?, ?>) doc.get("request");
+        assertThat(((Map<?, ?>) request.get("url")).get("port")).isEqualTo(443);
     }
 
     @Test

@@ -11,7 +11,6 @@ import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.core.ToolSource;
 import burp.api.montoya.core.ToolType;
-import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.websocket.BinaryMessage;
 import burp.api.montoya.websocket.BinaryMessageAction;
@@ -174,7 +173,6 @@ public final class ToolWebSocketLiveHandler implements WebSocketCreatedHandler {
             Direction direction,
             String messageType) {
         MontoyaApi api = MontoyaApiProvider.get();
-        HttpService service = upgrade == null ? null : upgrade.httpService();
         String wsTime = Instant.now().toString();
         String reporter = toolType == null ? null : toolType.toolName();
         return WebSocketTrafficDocumentBuilder.build(new WebSocketTrafficDocumentBuilder.Input(
@@ -183,7 +181,7 @@ public final class ToolWebSocketLiveHandler implements WebSocketCreatedHandler {
                 "ToolWebSocketLive",
                 reporter,
                 null,
-                service == null ? null : service.port(),
+                null,
                 null,
                 null,
                 direction == null ? null : direction.name(),

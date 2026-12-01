@@ -220,7 +220,7 @@ final class ExportFieldTooltipsTraffic {
                     "HTTP producers write null because their selected API pair does not expose a safe comparison of native Proxy modification stages. The exported payload remains the original server response, not a client-bound edited variant.");
             case "burp.proxy.listener_port" -> Tooltips.textWithSource(
                     "Proxy listener port used for the message.",
-                    "Live Proxy reads the numeric port from its native request callback's listenerInterface(). Explicit Proxy History and History-backed live stream snapshots copy listenerPort() from their exact row. Other live HTTP tools and live WebSocket callbacks remain unknown; no port is guessed or joined by request contents. Historic WebSockets use ProxyWebSocketMessage.listenerPort().");
+                    "Live Proxy HTTP reads its native listenerInterface(). Live Proxy WebSockets associate matching upgrade metadata on a bounded, best-effort basis; missing or ambiguous matches remain unknown. Proxy History, History-backed live HTTP streams and historic WebSockets use their exact row's listenerPort(). Burp-originated tools have no ingress Proxy listener; the destination port is separate.");
             case "burp.timing.req_sent" -> Tooltips.textWithSource(
                     "Request-sent timestamp.",
                     "Explicit Proxy History and History-backed live streams use TimingData.timeRequestSent() when valid. Live HTTP observations use their source's request-to-be-sent callback timestamp, not exact socket-write timing. Historic WebSocket frames use ProxyWebSocketMessage.time(); live WebSocket frames use the final callback time.");

@@ -31,6 +31,7 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
     private static final int MAX_PENDING_FRAMES_PER_CONNECTION = 1_024;
     private static final long MAX_PENDING_BYTES_PER_CONNECTION = 8L * 1_024L * 1_024L;
     private static final ProxyWebSocketLiveHandler INSTANCE = new ProxyWebSocketLiveHandler();
+    private static final ProxyWebSocketHandshakeIndex HANDSHAKES = new ProxyWebSocketHandshakeIndex();
     private static final LiveWebSocketRegistry<ProxyWebSocket, LiveConnectionHandler> CONNECTIONS =
             new LiveWebSocketRegistry<>(
                     (socket, handler) -> socket.registerProxyMessageHandler(handler),
@@ -55,6 +56,12 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
     /** Detaches message handlers and forgets connection metadata on unload or test teardown. */
     public static void clearSessionState() {
         CONNECTIONS.clearSession();
+        HANDSHAKES.clear();
+    }
+
+    /** Observes native upgrade metadata even while export is stopped, without retaining payloads. */
+    static void observeHandshake(HttpRequest request, Integer listenerPort) {
+        HANDSHAKES.observe(request, listenerPort);
     }
 
     /** {@inheritDoc} */
@@ -67,8 +74,11 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
         if (webSocket == null) {
             return;
         }
-        HttpRequest upgrade = durableRequest(creation.upgradeRequest());
-        CONNECTIONS.track(webSocket, "proxy", binding -> new LiveConnectionHandler(upgrade, binding));
+        HttpRequest original = creation.upgradeRequest();
+        ProxyWebSocketHandshakeIndex.Association association = HANDSHAKES.associate(original);
+        HttpRequest upgrade = durableRequest(original);
+        CONNECTIONS.track(webSocket, "proxy",
+                binding -> new LiveConnectionHandler(upgrade, association, binding));
     }
 
     private static HttpRequest durableRequest(HttpRequest request) {
@@ -85,13 +95,17 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
     private static final class LiveConnectionHandler implements ProxyMessageHandler {
 
         private final HttpRequest upgradeRequest;
+        private final ProxyWebSocketHandshakeIndex.Association association;
         private final LiveWebSocketRegistry.Binding binding;
         private final Map<StageKey, Deque<byte[]>> receivedByStage = new java.util.EnumMap<>(StageKey.class);
         private int pendingFrames;
         private long pendingBytes;
 
-        private LiveConnectionHandler(HttpRequest upgradeRequest, LiveWebSocketRegistry.Binding binding) {
+        private LiveConnectionHandler(HttpRequest upgradeRequest,
+                ProxyWebSocketHandshakeIndex.Association association,
+                LiveWebSocketRegistry.Binding binding) {
             this.upgradeRequest = upgradeRequest;
+            this.association = association;
             this.binding = binding;
             for (StageKey key : StageKey.values()) {
                 receivedByStage.put(key, new ArrayDeque<>());
@@ -192,7 +206,7 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
                             "ProxyWebSocketLive",
                             "Proxy",
                             null,
-                            null,
+                            association == null ? null : association.port(),
                             null,
                             null,
                             direction == null ? null : direction.name(),

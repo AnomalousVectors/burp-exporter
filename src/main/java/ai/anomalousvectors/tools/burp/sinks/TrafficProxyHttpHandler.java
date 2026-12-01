@@ -32,8 +32,10 @@ public final class TrafficProxyHttpHandler extends TrafficHttpHandlerSupport
     @Override
     public ProxyRequestToBeSentAction handleRequestToBeSent(InterceptedRequest request) {
         try {
+            Integer listenerPort = observedListenerPort(request);
+            ProxyWebSocketLiveHandler.observeHandshake(request, listenerPort);
             captureNativeRequest(request, request.messageId(), request.annotations(),
-                    observedListenerPort(request));
+                    listenerPort);
         } catch (RuntimeException e) {
             Logger.logError("[Traffic] Native Proxy request capture failed safely: error="
                     + e.getClass().getSimpleName() + "; Burp traffic continued.");

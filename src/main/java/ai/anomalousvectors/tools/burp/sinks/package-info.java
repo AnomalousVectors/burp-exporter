@@ -50,6 +50,11 @@
  * run token; callback admission cannot migrate into a later run. Text continuation still depends
  * on Burp's String-based API and its upstream encoding behavior.</p>
  *
+ * <p>Live Proxy WebSocket listener enrichment uses a bounded, expiring handshake fingerprint
+ * index, not History or numeric message IDs. Ambiguous or unavailable matches leave the port
+ * unknown without suppressing frames. Established connection metadata survives Stop/Start;
+ * other-tool WebSockets have no ingress listener, independently of their destination port.</p>
+ *
  * <p>Destination writes, History reads, and snapshot work belong off the EDT. Queue admission
  * for live HTTP captures Montoya metadata and parameter provenance synchronously, then retains
  * owned compact body inputs. A bounded run-owned worker completes body representations and spill

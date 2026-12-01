@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -25,7 +27,10 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.http.HttpService;
+import burp.api.montoya.http.message.HttpHeader;
 import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.proxy.http.InterceptedRequest;
+import burp.api.montoya.proxy.http.ProxyRequestToBeSentAction;
 import burp.api.montoya.proxy.websocket.InterceptedTextMessage;
 import burp.api.montoya.proxy.websocket.ProxyMessageHandler;
 import burp.api.montoya.proxy.websocket.ProxyWebSocket;
@@ -62,6 +67,7 @@ class ProxyWebSocketLiveHandlerTest {
                 assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
                 Map<?, ?> websocket = nestedMap(queuedDocument(), "websocket");
                 Map<?, ?> payload = nestedMap(websocket, "payload");
+                assertThat(listenerPort(queuedDocument())).isNull();
                 assertThat(websocket.get("message_type")).isEqualTo("TEXT");
                 assertThat(websocket.get("inferred_message_type")).isEqualTo("TEXT");
                 assertThat(websocket.get("history_has_edited_payload")).isNull();
@@ -69,6 +75,128 @@ class ProxyWebSocketLiveHandlerTest {
                 assertThat(payload.get("text")).isEqualTo("after");
             });
         });
+    }
+
+    @Test
+    void nativeHandshakeBeforeStart_enrichesFramesAcrossStopAndRestart() throws Exception {
+        configureProxyExport();
+        RuntimeConfig.setExportRunning(false);
+        ProxyWebSocketCreation creation = handshakeCreation();
+        InterceptedRequest nativeRequest = mock(InterceptedRequest.class);
+        stubHandshake(nativeRequest);
+        when(nativeRequest.listenerInterface()).thenReturn("[::1]:8081");
+        try (var actions = mockStatic(ProxyRequestToBeSentAction.class)) {
+            new TrafficProxyHttpHandler().handleRequestToBeSent(nativeRequest);
+            actions.verify(() -> ProxyRequestToBeSentAction.continueWith(nativeRequest));
+        }
+        ProxyWebSocketLiveHandler.instance().handleWebSocketCreation(creation);
+        verify(creation.proxyWebSocket(), never()).registerProxyMessageHandler(
+                org.mockito.ArgumentMatchers.any());
+        RuntimeConfig.setExportRunning(true);
+        ProxyMessageHandler first = attachedHandler(creation, 1);
+
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> {
+            withTextActionFactories(() -> {
+                first.handleTextMessageToBeSent(textMessage("first", Direction.CLIENT_TO_SERVER));
+                assertThat(listenerPort(queuedDocument())).isEqualTo(8081);
+                TrafficExportQueue.clearPendingWork();
+                RuntimeConfig.setExportRunning(false);
+                ProxyWebSocketLiveHandler.clearRunState();
+                first.handleTextMessageToBeSent(textMessage("stopped", Direction.CLIENT_TO_SERVER));
+                assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+                RuntimeConfig.setExportRunning(true);
+                first.handleTextMessageToBeSent(textMessage("stale", Direction.CLIENT_TO_SERVER));
+                assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+                ProxyMessageHandler restarted = attachedHandler(creation, 2);
+                restarted.handleTextMessageToBeSent(textMessage("restarted", Direction.CLIENT_TO_SERVER));
+                assertThat(listenerPort(queuedDocument())).isEqualTo(8081);
+                assertThat(nestedMap(nestedMap(queuedDocument(), "request"), "url").get("port"))
+                        .isEqualTo(443);
+            });
+        });
+    }
+
+    @Test
+    void laterConflictingHandshake_leavesNewFramesUnknownWithoutRewritingPreviousExport() throws Exception {
+        configureProxyExport();
+        ProxyWebSocketCreation creation = handshakeCreation();
+        ProxyWebSocketLiveHandler.observeHandshake(creation.upgradeRequest(), 8080);
+        ProxyWebSocketLiveHandler.instance().handleWebSocketCreation(creation);
+        ProxyMessageHandler handler = attachedHandler(creation, 1);
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> {
+            withTextActionFactories(() -> {
+                handler.handleTextMessageToBeSent(textMessage("first", Direction.SERVER_TO_CLIENT));
+                Map<String, Object> previous = queuedDocument();
+                assertThat(listenerPort(previous)).isEqualTo(8080);
+                TrafficExportQueue.clearPendingWork();
+                ProxyWebSocketLiveHandler.observeHandshake(creation.upgradeRequest(), 8081);
+                handler.handleTextMessageToBeSent(textMessage("second", Direction.SERVER_TO_CLIENT));
+                assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
+                assertThat(listenerPort(queuedDocument())).isNull();
+                assertThat(listenerPort(previous)).isEqualTo(8080);
+                assertThat(nestedMap(nestedMap(queuedDocument(), "websocket"), "payload").get("text"))
+                        .isEqualTo("second");
+            });
+        });
+    }
+
+    @Test
+    void sessionClear_forgetsHandshakeLookupWithoutPreventingCapture() throws Exception {
+        configureProxyExport();
+        ProxyWebSocketCreation creation = handshakeCreation();
+        ProxyWebSocketLiveHandler.observeHandshake(creation.upgradeRequest(), 8080);
+        ProxyWebSocketLiveHandler.clearSessionState();
+        ProxyWebSocketLiveHandler.instance().handleWebSocketCreation(creation);
+        ProxyMessageHandler handler = attachedHandler(creation, 1);
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> {
+            withTextActionFactories(() -> {
+                handler.handleTextMessageToBeSent(textMessage("captured", Direction.CLIENT_TO_SERVER));
+                assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
+                assertThat(listenerPort(queuedDocument())).isNull();
+            });
+        });
+    }
+
+    private static Object listenerPort(Map<?, ?> document) {
+        return nestedMap(nestedMap(document, "burp"), "proxy").get("listener_port");
+    }
+
+    private static ProxyWebSocketCreation handshakeCreation() {
+        ProxyWebSocketCreation creation = mock(ProxyWebSocketCreation.class);
+        ProxyWebSocket socket = mock(ProxyWebSocket.class);
+        HttpRequest upgrade = mock(HttpRequest.class);
+        HttpRequest durable = mock(HttpRequest.class);
+        stubHandshake(upgrade);
+        stubUpgrade(durable, mock(HttpService.class));
+        when(upgrade.copyToTempFile()).thenReturn(durable);
+        when(creation.proxyWebSocket()).thenReturn(socket);
+        when(creation.upgradeRequest()).thenReturn(upgrade);
+        when(socket.registerProxyMessageHandler(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(mock(burp.api.montoya.core.Registration.class));
+        return creation;
+    }
+
+    private static ProxyMessageHandler attachedHandler(ProxyWebSocketCreation creation, int count) {
+        ArgumentCaptor<ProxyMessageHandler> captor = ArgumentCaptor.forClass(ProxyMessageHandler.class);
+        verify(creation.proxyWebSocket(), times(count)).registerProxyMessageHandler(captor.capture());
+        return captor.getAllValues().getLast();
+    }
+
+    private static void stubHandshake(HttpRequest request) {
+        stubUpgrade(request, mock(HttpService.class));
+        when(request.hasHeader("Sec-WebSocket-Key")).thenReturn(true);
+        HttpHeader key = header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
+        HttpHeader upgrade = header("Upgrade", "websocket");
+        HttpHeader connection = header("Connection", "Upgrade");
+        HttpHeader version = header("Sec-WebSocket-Version", "13");
+        when(request.headers()).thenReturn(List.of(key, upgrade, connection, version));
+    }
+
+    private static HttpHeader header(String name, String value) {
+        HttpHeader header = mock(HttpHeader.class);
+        when(header.name()).thenReturn(name);
+        when(header.value()).thenReturn(value);
+        return header;
     }
 
     @Test

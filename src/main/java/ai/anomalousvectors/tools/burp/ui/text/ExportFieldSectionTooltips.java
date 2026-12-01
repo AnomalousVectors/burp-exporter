@@ -42,7 +42,7 @@ public final class ExportFieldSectionTooltips {
             case "burp" ->
                     "Burp tool attribution, scope, message correlation, user annotations, and nested proxy, repeater, and timing groups.";
             case "burp.proxy" ->
-                    "Proxy listener and History metadata. Live Proxy HTTP supplies its native listener port; exact History identifiers and edit flags are available only from History-backed sources. Live WebSocket metadata may remain unknown.";
+                    "Proxy listener and History metadata. Live Proxy HTTP supplies its native listener port; live Proxy WebSockets associate it from matching upgrade metadata when available. Exact History identifiers and edit flags are available only from History-backed sources.";
             case "burp.repeater" ->
                     "Best-effort Repeater tab name and tab-group labels for Repeater-origin traffic.";
             case "burp.timing" ->

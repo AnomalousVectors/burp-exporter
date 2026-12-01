@@ -42,8 +42,10 @@ class ProxyTrafficSourceTooltipsTest {
         assertThat(ExportFieldTooltips.tooltipFor("traffic", "meta.capture.response_state"))
                 .contains("silence is not completion");
         assertThat(ExportFieldTooltipsTraffic.trafficTooltip("burp.proxy.listener_port"))
-                .contains("listenerInterface()", "History-backed live stream",
-                        "Other live HTTP tools", "no port is guessed");
+                .contains("listenerInterface()", "History-backed live HTTP streams",
+                        "Live Proxy WebSockets", "best-effort", "missing or ambiguous",
+                        "Burp-originated tools have no ingress Proxy listener",
+                        "the destination port is separate");
         assertThat(ExportFieldTooltips.tooltipFor("traffic", "meta.capture.source"))
                 .contains("live_proxy_callback", "live_http_callback", "proxy_history_stream");
     }
