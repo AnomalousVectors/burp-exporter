@@ -205,8 +205,7 @@ final class LiveWebSocketRegistry<S, H> {
             try {
                 ExportRunContext.run(run, work);
             } catch (RuntimeException error) {
-                Logger.logError("[WebSocketCapture] Frame observation failed safely: error="
-                        + error.getClass().getSimpleName() + "; live export may be incomplete.");
+                LiveTrafficPreparation.observationFailed(run, toolKey, error);
             }
         }
 

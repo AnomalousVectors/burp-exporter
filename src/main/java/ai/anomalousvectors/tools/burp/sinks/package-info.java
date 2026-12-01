@@ -47,7 +47,11 @@
  * <p>Live WebSocket creation notifications retain weak connection references for Start/restart.
  * Shared registration ownership attaches message handlers only for ready, selected sources and
  * detaches them on Stop or deselection without closing sockets. Each attachment carries its own
- * run token; callback admission cannot migrate into a later run. Text continuation still depends
+ * run token; callback admission cannot migrate into a later run. Frame preparation and optional
+ * received-stage comparisons share live HTTP's byte budget. Source callbacks snapshot owned inputs
+ * without waiting for capacity; the shared preparation worker encodes payloads and admits delivery.
+ * Unavailable comparisons leave change metadata unknown without suppressing final frame export.
+ * Text continuation still depends
  * on Burp's String-based API and its upstream encoding behavior.</p>
  *
  * <p>Live Proxy WebSocket listener enrichment uses a bounded, expiring handshake fingerprint

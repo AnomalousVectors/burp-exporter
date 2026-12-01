@@ -1,10 +1,8 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Map;
 
-import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import burp.api.montoya.MontoyaApi;
@@ -68,7 +66,7 @@ public final class ToolWebSocketLiveHandler implements WebSocketCreatedHandler {
             return;
         }
         CONNECTIONS.track(webSocket, toolTypeKey,
-                binding -> new LiveMessageHandler(toolType, toolTypeKey, upgrade, binding));
+                binding -> new LiveMessageHandler(toolType, upgrade, binding));
     }
 
     private static final class Holder {
@@ -78,14 +76,12 @@ public final class ToolWebSocketLiveHandler implements WebSocketCreatedHandler {
     private static final class LiveMessageHandler implements MessageHandler {
 
         private final ToolType toolType;
-        private final String toolTypeKey;
         private final HttpRequest upgradeRequest;
         private final LiveWebSocketRegistry.Binding binding;
 
-        LiveMessageHandler(ToolType toolType, String toolTypeKey, HttpRequest upgradeRequest,
+        LiveMessageHandler(ToolType toolType, HttpRequest upgradeRequest,
                 LiveWebSocketRegistry.Binding binding) {
             this.toolType = toolType;
-            this.toolTypeKey = toolTypeKey;
             this.upgradeRequest = upgradeRequest;
             this.binding = binding;
         }
@@ -95,9 +91,11 @@ public final class ToolWebSocketLiveHandler implements WebSocketCreatedHandler {
         public TextMessageAction handleTextMessage(TextMessage message) {
             if (message != null) {
                 binding.observe(() -> {
-                    String text = message.payload();
-                    byte[] bytes = text == null ? null : text.getBytes(StandardCharsets.UTF_8);
-                    exportFrame(bytes, message.direction(), "TEXT");
+                    LiveWebSocketCapture.export(binding, upgradeRequest, toolType.toolName(),
+                            TrafficRouteBucket.fromToolLabel(toolType.toolName()), null,
+                            reserve -> new LiveWebSocketCapture.Frame(
+                                    LiveWebSocketCapture.text(message.payload(), reserve),
+                                    direction(message.direction()), "TEXT", null, null), null);
                 });
             }
             return message == null ? TextMessageAction.continueWith("") : TextMessageAction.continueWith(message);
@@ -106,11 +104,12 @@ public final class ToolWebSocketLiveHandler implements WebSocketCreatedHandler {
         /** {@inheritDoc} */
         @Override
         public BinaryMessageAction handleBinaryMessage(BinaryMessage message) {
-            binding.observe(() -> {
-                byte[] bytes = message == null || message.payload() == null
-                        ? null : message.payload().getBytes();
-                exportFrame(bytes, message == null ? null : message.direction(), "BINARY");
-            });
+            if (message != null) binding.observe(() -> LiveWebSocketCapture.export(
+                    binding, upgradeRequest, toolType.toolName(),
+                    TrafficRouteBucket.fromToolLabel(toolType.toolName()), null,
+                    reserve -> new LiveWebSocketCapture.Frame(
+                            LiveWebSocketCapture.binary(message.payload(), reserve),
+                            direction(message.direction()), "BINARY", null, null), null));
             return message == null
                     ? BinaryMessageAction.continueWith(ByteArray.byteArray(new byte[0]))
                     : BinaryMessageAction.continueWith(message);
@@ -122,25 +121,8 @@ public final class ToolWebSocketLiveHandler implements WebSocketCreatedHandler {
             binding.close();
         }
 
-        private void exportFrame(byte[] payloadBytes, Direction direction, String messageType) {
-            if (!binding.isActive()) {
-                return;
-            }
-            if (WebSocketTrafficDocumentBuilder.isFilteredByExportScope(
-                    MontoyaApiProvider.get(), upgradeRequest, "ToolWebSocketLive")) {
-                return;
-            }
-            Map<String, Object> doc = buildLiveDocument(
-                    toolType, upgradeRequest, payloadBytes, direction, messageType);
-            if (doc != null) {
-                if (binding.isActive()) {
-                    TrafficExportQueue.offerForRun(doc, binding.run());
-                }
-            } else {
-                String toolLabel = toolType == null ? toolTypeKey : toolType.toolName();
-                Logger.logDebug("[ToolWebSocketLive] WebSocket frame document build returned null; tool="
-                        + toolLabel);
-            }
+        private static String direction(Direction direction) {
+            return direction == null ? null : direction.name();
         }
     }
 

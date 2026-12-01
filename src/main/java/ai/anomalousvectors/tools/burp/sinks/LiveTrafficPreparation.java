@@ -52,6 +52,20 @@ final class LiveTrafficPreparation {
         }
     }
 
+    static void comparisonUnavailable(RuntimeConfig.ExportRunToken token, RuntimeException failure) {
+        ExportRunContext.run(token, () -> {
+            if (!RuntimeConfig.isExportRunActive(token)) return;
+            ExportStats.recordSkipReason("websocket_comparison_unavailable", 1);
+            failureLog(token, failure != null).record("websocket_comparison_unavailable", 1,
+                    () -> "Received-stage comparison unavailable; final WebSocket frame export remains enabled.");
+        });
+    }
+
+    static void observationFailed(RuntimeConfig.ExportRunToken token, String toolKey, RuntimeException failure) {
+        failed(Map.of("burp", Map.of("reporting_tool", toolKey)), token, "capture_failed",
+                "snapshot", failure, "proxy".equals(toolKey) ? TrafficRouteBucket.proxyWebSocketLive() : null);
+    }
+
     /** Creates a source-thread owner before any body copy; close unless ownership is transferred. */
     static Capture begin(RuntimeConfig.ExportRunToken token, String toolLabel) {
         return new Capture(Map.of("burp", Map.of("reporting_tool",
@@ -108,7 +122,7 @@ final class LiveTrafficPreparation {
                 executor.execute(capture);
                 return true;
             } catch (java.util.concurrent.RejectedExecutionException e) {
-                failed(capture.document, capture.token, "preparation_capacity");
+                capture.reportFailure("preparation_capacity", "admission", null);
                 capture.close();
                 return false;
             }
@@ -163,12 +177,18 @@ final class LiveTrafficPreparation {
 
     private static void failed(Map<String, Object> document, RuntimeConfig.ExportRunToken token,
             String reason, String stage, RuntimeException failure) {
+        failed(document, token, reason, stage, failure, null);
+    }
+
+    private static void failed(Map<String, Object> document, RuntimeConfig.ExportRunToken token,
+            String reason, String stage, RuntimeException failure, TrafficRouteBucket.Route explicitRoute) {
         // Exception messages can contain traffic or credentials. Retain only a safe type label.
         String errorType = failure == null ? "none" : failure.getClass().getName();
         String boundedType = errorType.substring(0, Math.min(errorType.length(), 160));
         ExportRunContext.call(token, () -> {
             if (!RuntimeConfig.isExportRunActive(token)) return null;
-            TrafficRouteBucket.Route route = TrafficRouteBucket.fromDocument(document);
+            TrafficRouteBucket.Route route = explicitRoute == null
+                    ? TrafficRouteBucket.fromDocument(document) : explicitRoute;
             ExportStats.recordTrafficQueueDrop(1);
             ExportStats.recordTrafficDropReason(reason, 1);
             if (RuntimeConfig.isSearchTrafficEnabled()) {
@@ -215,6 +235,9 @@ final class LiveTrafficPreparation {
         private boolean closed;
         private Runnable onClose;
         private AtomicInteger preparationOwner;
+        private Runnable representation;
+        private TrafficRouteBucket.Route route;
+        private Runnable releaseOptional;
 
         private Capture(Map<String, Object> document, RuntimeConfig.ExportRunToken token,
                 RequestResponseDocBuilder.PreparedTrafficMessage[] messages, long bytes) {
@@ -232,14 +255,40 @@ final class LiveTrafficPreparation {
             messages = prepared.clone();
         }
 
+        // Representation work may retain only source-thread snapshots, never callback objects.
+        void defer(Map<String, Object> source, TrafficRouteBucket.Route sourceRoute,
+                Runnable completion, RequestResponseDocBuilder.PreparedTrafficMessage... prepared) {
+            route = sourceRoute;
+            attach(source, prepared);
+            representation = completion;
+        }
+
+        void route(TrafficRouteBucket.Route sourceRoute) {
+            route = sourceRoute;
+        }
+
+        void releaseOptionalOnPressure(Runnable release) {
+            releaseOptional = release;
+        }
+
         void reserveBodyBytes(long extra) {
-            if (!RuntimeConfig.isExportRunActive(token) || !expandReservation(extra)) {
-                throw new CapacityException();
+            if (!RuntimeConfig.isExportRunActive(token)) throw new CapacityException();
+            if (expandReservation(extra)) return;
+            Runnable release = releaseOptional;
+            releaseOptional = null;
+            if (release != null) {
+                release.run();
+                if (expandReservation(extra)) return;
             }
+            throw new CapacityException();
         }
 
         void reject(String reason, RuntimeException failure) {
-            failed(document, token, reason, "snapshot", failure);
+            reportFailure(reason, "snapshot", failure);
+        }
+
+        private void reportFailure(String reason, String stage, RuntimeException failure) {
+            failed(document, token, reason, stage, failure, route);
         }
 
         /** Completes owned representations on the preparation worker, fenced to the captured run. */
@@ -252,17 +301,21 @@ final class LiveTrafficPreparation {
                     // The shared codec guard bounds transient decoded bytes. Reserve the actual
                     // successful expansion before creating decoded Base64/text representations.
                     for (var message : messages) if (message != null) message.complete(this::reserveDecodedBytes);
+                    if (representation != null) representation.run();
                     return null;
                 });
                 stage = "delivery_admission";
                 ExportRunContext.call(token, () -> {
-                    if (RuntimeConfig.isExportRunActive(token)) TrafficExportQueue.offerForRun(document, token);
+                    if (RuntimeConfig.isExportRunActive(token)) {
+                        if (route == null) TrafficExportQueue.offerForRun(document, token);
+                        else TrafficExportQueue.offerForRun(document, route, token);
+                    }
                     return null;
                 });
             } catch (CapacityException e) {
-                failed(document, token, "preparation_capacity");
+                reportFailure("preparation_capacity", "body_representation", null);
             } catch (RuntimeException e) {
-                failed(document, token, "preparation_failed", stage, e);
+                reportFailure("preparation_failed", stage, e);
             } finally {
                 close();
             }
@@ -282,7 +335,7 @@ final class LiveTrafficPreparation {
         }
 
         private void reserveDecodedBytes(long extra) {
-            if (!expandReservation(extra)) throw new CapacityException();
+            reserveBodyBytes(extra);
         }
 
         /** Releases this capture's allocation once; completion hooks run without the capture lock. */
@@ -299,6 +352,9 @@ final class LiveTrafficPreparation {
                 onClose = null;
                 owner = preparationOwner;
                 preparationOwner = null;
+                representation = null;
+                releaseOptional = null;
+                messages = new RequestResponseDocBuilder.PreparedTrafficMessage[0];
             }
             ExportAdmissionController.releaseLiveBytes(released);
             try {

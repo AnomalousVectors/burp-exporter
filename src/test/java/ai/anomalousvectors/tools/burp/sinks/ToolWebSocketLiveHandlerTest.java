@@ -35,8 +35,15 @@ import burp.api.montoya.websocket.WebSocketCreated;
 class ToolWebSocketLiveHandlerTest {
 
     @BeforeEach
+    void setUp() {
+        resetRuntimeConfig();
+        LiveTrafficPreparation.setInlineForTests(true);
+    }
+
     @AfterEach
     public void resetRuntimeConfig() {
+        LiveTrafficPreparation.setInlineForTests(false);
+        LiveTrafficPreparation.stop();
         ToolWebSocketLiveHandler.clearSessionState();
         TrafficExportQueue.setDrainDisabledForTests(false);
         RuntimeConfig.updateState(new ConfigState.State(
@@ -137,10 +144,7 @@ class ToolWebSocketLiveHandlerTest {
                 List.of("intruder"),
                 ConfigState.DEFAULT_FINDINGS_SEVERITIES,
                 null));
-        var exportFrame = handlerCaptor.getValue().getClass()
-                .getDeclaredMethod("exportFrame", byte[].class, Direction.class, String.class);
-        exportFrame.setAccessible(true);
-        exportFrame.invoke(
+        invokeExportFrame(
                 handlerCaptor.getValue(),
                 "hello".getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 Direction.CLIENT_TO_SERVER,
@@ -283,10 +287,26 @@ class ToolWebSocketLiveHandlerTest {
             byte[] payload,
             Direction direction,
             String messageType) throws Exception {
-        var exportFrame = handler.getClass()
-                .getDeclaredMethod("exportFrame", byte[].class, Direction.class, String.class);
-        exportFrame.setAccessible(true);
-        exportFrame.invoke(handler, payload, direction, messageType);
+        if ("TEXT".equals(messageType)) {
+            var message = mock(burp.api.montoya.websocket.TextMessage.class);
+            when(message.payload()).thenReturn(new String(payload, java.nio.charset.StandardCharsets.UTF_8));
+            when(message.direction()).thenReturn(direction);
+            try (var actions = org.mockito.Mockito.mockStatic(burp.api.montoya.websocket.TextMessageAction.class)) {
+                handler.handleTextMessage(message);
+                actions.verify(() -> burp.api.montoya.websocket.TextMessageAction.continueWith(message));
+            }
+        } else {
+            var message = mock(burp.api.montoya.websocket.BinaryMessage.class);
+            var bytes = mock(burp.api.montoya.core.ByteArray.class);
+            when(bytes.length()).thenReturn(payload.length);
+            when(bytes.getBytes()).thenReturn(payload);
+            when(message.payload()).thenReturn(bytes);
+            when(message.direction()).thenReturn(direction);
+            try (var actions = org.mockito.Mockito.mockStatic(burp.api.montoya.websocket.BinaryMessageAction.class)) {
+                handler.handleBinaryMessage(message);
+                actions.verify(() -> burp.api.montoya.websocket.BinaryMessageAction.continueWith(message));
+            }
+        }
     }
 
     private static MessageHandler registerRepeaterHandler() throws Exception {

@@ -15,12 +15,15 @@ import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
+import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
+import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.testutils.Reflect;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -41,9 +44,16 @@ import burp.api.montoya.websocket.Direction;
 
 class ProxyWebSocketLiveHandlerTest {
 
+    @BeforeEach
+    void inlinePreparation() {
+        LiveTrafficPreparation.setInlineForTests(true);
+    }
+
     @AfterEach
     void tearDown() {
         ProxyWebSocketLiveHandler.clearSessionState();
+        LiveTrafficPreparation.setInlineForTests(false);
+        LiveTrafficPreparation.stop();
         TrafficExportQueue.setDrainDisabledForTests(false);
         TrafficExportQueue.stopWorker();
         TrafficExportQueue.clearPendingWork();
@@ -246,6 +256,95 @@ class ProxyWebSocketLiveHandlerTest {
         });
 
         assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+    }
+
+    @Test
+    void outOfScopeFramesNeverReadPayloadsAndStillContinueUnchanged() {
+        configureProxyExport();
+        ProxyMessageHandler handler = registerHandler();
+        var state = RuntimeConfig.getState();
+        RuntimeConfig.updateState(new ConfigState.State(state.dataSources(), "burp", List.of(), state.sinks(),
+                ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"), ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+        when(MontoyaApiProvider.get().scope().isInScope(anyString())).thenReturn(false);
+        var message = textMessage("outside", Direction.CLIENT_TO_SERVER);
+        try (var received = mockStatic(TextMessageReceivedAction.class);
+                var sent = mockStatic(TextMessageToBeSentAction.class)) {
+            handler.handleTextMessageReceived(message);
+            handler.handleTextMessageToBeSent(message);
+            received.verify(() -> TextMessageReceivedAction.continueWith(message));
+            sent.verify(() -> TextMessageToBeSentAction.continueWith(message));
+        }
+        verify(message, never()).payload();
+        assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+    }
+
+    @Test
+    void comparisonRejectionDoesNotShiftNeighborsOrSuppressFinalFrames() throws Exception {
+        configureProxyExport();
+        ProxyMessageHandler handler = registerHandler();
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> withTextActionFactories(() -> {
+            handler.handleTextMessageReceived(textMessage("first", Direction.CLIENT_TO_SERVER));
+            ExportAdmissionController.setMemBudgetOverrideForTests(1L);
+            handler.handleTextMessageReceived(textMessage("rejected", Direction.CLIENT_TO_SERVER));
+            ExportAdmissionController.setMemBudgetOverrideForTests(4_000_000L);
+            handler.handleTextMessageReceived(textMessage("third", Direction.CLIENT_TO_SERVER));
+            handler.handleTextMessageToBeSent(textMessage("first", Direction.CLIENT_TO_SERVER));
+            assertThat(nestedMap(queuedDocument(), "websocket").get("change_stages")).isNull();
+            TrafficExportQueue.clearPendingWork();
+            handler.handleTextMessageToBeSent(textMessage("second", Direction.CLIENT_TO_SERVER));
+            assertThat(nestedMap(queuedDocument(), "websocket").get("change_stages")).isNull();
+            TrafficExportQueue.clearPendingWork();
+            handler.handleTextMessageToBeSent(textMessage("third", Direction.CLIENT_TO_SERVER));
+            assertThat(nestedMap(queuedDocument(), "websocket").get("change_stages")).isEqualTo(List.of());
+            TrafficExportQueue.clearPendingWork();
+            assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+        }));
+    }
+
+    @Test
+    void receivedStagesAcrossConnectionsShareOneBudgetAndReleaseOnStop() throws Exception {
+        configureProxyExport();
+        var handlers = List.of(registerHandler(), registerHandler(), registerHandler());
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> withTextActionFactories(() -> {
+            ExportAdmissionController.setMemBudgetOverrideForTests(20_000L);
+            long before = ExportStats.getSkipReasonCount("websocket_comparison_unavailable");
+            for (var handler : handlers) {
+                handler.handleTextMessageReceived(textMessage("x".repeat(400), Direction.SERVER_TO_CLIENT));
+            }
+            assertThat(ExportAdmissionController.liveBytesHeld()).isBetween(1L, 20_000L);
+            assertThat(ExportStats.getSkipReasonCount("websocket_comparison_unavailable")).isGreaterThan(before);
+            ProxyWebSocketLiveHandler.clearRunState();
+            ProxyWebSocketLiveHandler.clearRunState();
+            assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+        }));
+    }
+
+    @Test
+    void saturatedBinaryCaptureRejectsBeforeCopyAndCountsEveryExportWithoutChangingContinuation() throws Exception {
+        configureProxyExport();
+        ProxyMessageHandler handler = registerHandler();
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> {
+            ExportAdmissionController.setMemBudgetOverrideForTests(20_000L);
+            var bytes = mock(burp.api.montoya.core.ByteArray.class);
+            when(bytes.length()).thenReturn(10_000);
+            var message = mock(burp.api.montoya.proxy.websocket.InterceptedBinaryMessage.class);
+            when(message.payload()).thenReturn(bytes);
+            when(message.direction()).thenReturn(Direction.CLIENT_TO_SERVER);
+            long before = ExportStats.getTrafficDropReasonCount("capture_capacity");
+            long failures = ExportStats.getTrafficSourceFailureCount(
+                    TrafficRouteBucket.SOURCE_PROXY_WEBSOCKET_LIVE);
+            try (var actions = mockStatic(burp.api.montoya.proxy.websocket.BinaryMessageToBeSentAction.class)) {
+                for (int i = 0; i < 100; i++) handler.handleBinaryMessageToBeSent(message);
+                actions.verify(() -> burp.api.montoya.proxy.websocket.BinaryMessageToBeSentAction.continueWith(message),
+                        times(100));
+            }
+            verify(bytes, never()).getBytes();
+            assertThat(ExportStats.getTrafficDropReasonCount("capture_capacity")).isEqualTo(before + 100);
+            assertThat(ExportStats.getTrafficSourceFailureCount(TrafficRouteBucket.SOURCE_PROXY_WEBSOCKET_LIVE))
+                    .isEqualTo(failures + 100);
+            assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+            assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+        });
     }
 
     private static void configureProxyExport() {

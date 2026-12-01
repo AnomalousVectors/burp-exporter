@@ -1,14 +1,9 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.util.ArrayDeque;
-import java.util.Arrays;
 import java.util.Deque;
-import java.util.List;
 import java.util.Map;
 
-import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.http.message.requests.HttpRequest;
@@ -97,7 +92,7 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
         private final HttpRequest upgradeRequest;
         private final ProxyWebSocketHandshakeIndex.Association association;
         private final LiveWebSocketRegistry.Binding binding;
-        private final Map<StageKey, Deque<byte[]>> receivedByStage = new java.util.EnumMap<>(StageKey.class);
+        private final Map<StageKey, StageBuffer> receivedByStage = new java.util.EnumMap<>(StageKey.class);
         private int pendingFrames;
         private long pendingBytes;
 
@@ -108,7 +103,7 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
             this.association = association;
             this.binding = binding;
             for (StageKey key : StageKey.values()) {
-                receivedByStage.put(key, new ArrayDeque<>());
+                receivedByStage.put(key, new StageBuffer());
             }
         }
 
@@ -117,7 +112,8 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
         public TextMessageReceivedAction handleTextMessageReceived(InterceptedTextMessage message) {
             if (message != null) {
                 binding.observe(() -> remember(
-                        StageKey.of(message.direction(), true), textBytes(message.payload())));
+                        StageKey.of(message.direction(), true),
+                        reserve -> LiveWebSocketCapture.text(message.payload(), reserve).orEmpty()));
                 return TextMessageReceivedAction.continueWith(message);
             }
             return TextMessageReceivedAction.continueWith("");
@@ -129,10 +125,10 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
             if (message != null) {
                 binding.observe(() -> exportFinal(
                         StageKey.of(message.direction(), true),
-                        textBytes(message.payload()),
+                        reserve -> LiveWebSocketCapture.text(message.payload(), reserve).orEmpty(),
                         message.direction(),
                         "TEXT",
-                        message.annotations()));
+                        () -> message.annotations()));
                 return TextMessageToBeSentAction.continueWith(message);
             }
             return TextMessageToBeSentAction.continueWith("");
@@ -143,7 +139,8 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
         public BinaryMessageReceivedAction handleBinaryMessageReceived(InterceptedBinaryMessage message) {
             if (message != null) {
                 binding.observe(() -> remember(
-                        StageKey.of(message.direction(), false), binaryBytes(message.payload())));
+                        StageKey.of(message.direction(), false),
+                        reserve -> LiveWebSocketCapture.binary(message.payload(), reserve).orEmpty()));
                 return BinaryMessageReceivedAction.continueWith(message);
             }
             return BinaryMessageReceivedAction.continueWith(ByteArray.byteArray(new byte[0]));
@@ -155,10 +152,10 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
             if (message != null) {
                 binding.observe(() -> exportFinal(
                         StageKey.of(message.direction(), false),
-                        binaryBytes(message.payload()),
+                        reserve -> LiveWebSocketCapture.binary(message.payload(), reserve).orEmpty(),
                         message.direction(),
                         "BINARY",
-                        message.annotations()));
+                        () -> message.annotations()));
                 return BinaryMessageToBeSentAction.continueWith(message);
             }
             return BinaryMessageToBeSentAction.continueWith(ByteArray.byteArray(new byte[0]));
@@ -170,88 +167,84 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
             binding.close();
         }
 
-        private synchronized void remember(StageKey key, byte[] bytes) {
+        private synchronized void remember(StageKey key, LiveWebSocketCapture.PayloadSource source) {
             if (!binding.isActive() || key == null) {
                 return;
             }
-            byte[] snapshot = bytes == null ? new byte[0] : bytes.clone();
-            while (pendingFrames >= MAX_PENDING_FRAMES_PER_CONNECTION
-                    || pendingBytes + snapshot.length > MAX_PENDING_BYTES_PER_CONNECTION) {
-                if (!discardOldest()) {
-                    return;
+            StageBuffer stage = receivedByStage.get(key);
+            LiveWebSocketCapture.Received snapshot = LiveWebSocketCapture.receive(binding, upgradeRequest, source);
+            if (snapshot == null || pendingFrames >= MAX_PENDING_FRAMES_PER_CONNECTION
+                    || snapshot.payload().lengthBound() > MAX_PENDING_BYTES_PER_CONNECTION - pendingBytes) {
+                if (snapshot != null) {
+                    snapshot.close();
+                    LiveTrafficPreparation.comparisonUnavailable(binding.run(), null);
                 }
+                // Losing a middle slot must not compare the next final frame with its neighbor.
+                // Collapse the stage to a constant-size unavailable prefix, releasing every owner.
+                stage.unavailable += stage.pending.size() + 1L;
+                releaseStage(stage);
+                return;
             }
-            receivedByStage.get(key).addLast(snapshot);
+            stage.pending.addLast(snapshot);
             pendingFrames++;
-            pendingBytes += snapshot.length;
+            pendingBytes += snapshot.payload().lengthBound();
         }
 
         private void exportFinal(
                 StageKey key,
-                byte[] finalBytes,
+                LiveWebSocketCapture.PayloadSource source,
                 Direction direction,
                 String messageType,
-                Annotations annotations) {
-            byte[] received = take(key);
-            if (!binding.isActive()) {
-                return;
-            }
-            List<String> changeStages = received == null
-                    ? null
-                    : (Arrays.equals(received, finalBytes) ? List.of() : List.of(RECEIVED_TO_SENT));
-            Map<String, Object> document = WebSocketTrafficDocumentBuilder.build(
-                    new WebSocketTrafficDocumentBuilder.Input(
-                            MontoyaApiProvider.get(),
-                            upgradeRequest,
-                            "ProxyWebSocketLive",
-                            "Proxy",
-                            null,
-                            association == null ? null : association.port(),
-                            null,
-                            null,
-                            direction == null ? null : direction.name(),
-                            finalBytes,
-                            messageType,
-                            null,
-                            changeStages,
-                            Instant.now().toString(),
-                            annotationNotes(annotations),
-                            annotationHighlight(annotations)));
-            if (binding.isActive()) {
-                TrafficExportQueue.offerAccepted(document, TrafficRouteBucket.proxyWebSocketLive());
-            }
+                java.util.function.Supplier<Annotations> annotations) {
+            LiveWebSocketCapture.Received received = take(key);
+            LiveWebSocketCapture.export(binding, upgradeRequest, "Proxy", TrafficRouteBucket.proxyWebSocketLive(),
+                    association == null ? null : association.port(), reserve -> {
+                        var payload = source.snapshot(reserve);
+                        var notes = annotations.get();
+                        return new LiveWebSocketCapture.Frame(payload,
+                                direction == null ? null : direction.name(), messageType,
+                                annotationNotes(notes), annotationHighlight(notes));
+                    }, received);
         }
 
-        private synchronized byte[] take(StageKey key) {
+        private synchronized LiveWebSocketCapture.Received take(StageKey key) {
             if (key == null) {
                 return null;
             }
-            byte[] value = receivedByStage.get(key).pollFirst();
+            StageBuffer stage = receivedByStage.get(key);
+            if (stage.unavailable > 0) {
+                stage.unavailable--;
+                return null;
+            }
+            var value = stage.pending.pollFirst();
             if (value != null) {
                 pendingFrames--;
-                pendingBytes -= value.length;
+                pendingBytes -= value.payload().lengthBound();
             }
             return value;
         }
 
-        private synchronized boolean discardOldest() {
-            for (StageKey key : StageKey.values()) {
-                byte[] value = receivedByStage.get(key).pollFirst();
-                if (value != null) {
-                    pendingFrames--;
-                    pendingBytes -= value.length;
-                    return true;
-                }
+        private void releaseStage(StageBuffer stage) {
+            for (var value : stage.pending) {
+                pendingFrames--;
+                pendingBytes -= value.payload().lengthBound();
+                value.close();
             }
-            return false;
+            stage.pending.clear();
         }
 
         private synchronized void clearPending() {
-            for (Deque<byte[]> pending : receivedByStage.values()) {
-                pending.clear();
+            for (StageBuffer stage : receivedByStage.values()) {
+                releaseStage(stage);
+                stage.unavailable = 0L;
             }
             pendingFrames = 0;
             pendingBytes = 0L;
+        }
+
+        private static final class StageBuffer {
+            private final Deque<LiveWebSocketCapture.Received> pending = new ArrayDeque<>();
+            private long unavailable;
         }
     }
 
@@ -270,14 +263,6 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
             }
             return text ? SERVER_TEXT : SERVER_BINARY;
         }
-    }
-
-    private static byte[] textBytes(String payload) {
-        return payload == null ? new byte[0] : payload.getBytes(StandardCharsets.UTF_8);
-    }
-
-    private static byte[] binaryBytes(ByteArray payload) {
-        return payload == null ? new byte[0] : payload.getBytes();
     }
 
     private static String annotationNotes(Annotations annotations) {

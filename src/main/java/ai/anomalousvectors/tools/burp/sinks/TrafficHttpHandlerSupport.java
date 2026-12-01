@@ -489,15 +489,8 @@ class TrafficHttpHandlerSupport implements HttpHandler {
 
     private static PreparedRequest prepareDeferredRequest(HttpRequest request,
             java.util.function.LongConsumer reserveBodyBytes) {
-        HttpService service = request.httpService();
-        var message = RequestResponseDocBuilder.prepareTrafficRequest(request, reserveBodyBytes);
-        Map<String, Object> requestDoc = message.document();
-        String url = RequestResponseDocBuilder.buildBestEffortUrl(
-                request, service, requestDoc, "TrafficHttpHandler");
-        requestDoc.put("url", HttpMessageDocSupport.urlObject(url, service));
-        requestDoc.put("protocol", TrafficProtocolFields.requestProtocol(
-                RequestResponseDocBuilder.safeRequestHttpVersion(request, reserveBodyBytes)));
-        return new PreparedRequest(requestDoc, url, message);
+        var prepared = PreparedTrafficRequest.capture(request, reserveBodyBytes, "TrafficHttpHandler");
+        return new PreparedRequest(prepared.document(), prepared.url(), prepared.message());
     }
 
     private Map<String, Object> buildDocument(HttpResponse response, PreparedRequest prepared,

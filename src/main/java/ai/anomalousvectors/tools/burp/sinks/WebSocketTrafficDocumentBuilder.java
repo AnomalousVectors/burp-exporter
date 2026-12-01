@@ -13,7 +13,6 @@ import java.util.Map;
 import ai.anomalousvectors.tools.burp.utils.ScopeFilter;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import burp.api.montoya.MontoyaApi;
-import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.requests.HttpRequest;
 
 /**
@@ -55,6 +54,18 @@ final class WebSocketTrafficDocumentBuilder {
             String highlight) {
     }
 
+    record Upgrade(PreparedTrafficRequest request, boolean burpInScope) { }
+
+    /** Captures one upgrade and evaluates current scope before any frame payload is read. */
+    static Upgrade prepareUpgrade(MontoyaApi api, HttpRequest upgrade, String logPrefix,
+            java.util.function.LongConsumer reserve) {
+        if (upgrade == null) return null;
+        var request = PreparedTrafficRequest.capture(upgrade, reserve, logPrefix);
+        boolean inScope = safeBurpInScope(api, request.url());
+        return ScopeFilter.shouldExport(RuntimeConfig.getState(), request.url(), inScope)
+                ? new Upgrade(request, inScope) : null;
+    }
+
     /**
      * Builds a traffic-index WebSocket frame document, or {@code null} when the upgrade is missing
      * or {@link #isFilteredByExportScope(MontoyaApi, HttpRequest, String)} rejects the URL.
@@ -66,30 +77,21 @@ final class WebSocketTrafficDocumentBuilder {
         if (input == null) {
             return null;
         }
-        HttpRequest upgrade = input.upgradeRequest();
-        HttpService service = upgrade == null ? null : upgrade.httpService();
-        Map<String, Object> upgradeRequestDoc = upgrade == null
-                ? null
-                : RequestResponseDocBuilder.buildTrafficRequestDoc(upgrade);
-        String url = upgrade == null
-                ? null
-                : RequestResponseDocBuilder.buildBestEffortUrl(
-                        upgrade, service, upgradeRequestDoc, input.logPrefix());
-        boolean burpInScope = safeBurpInScope(input.api(), url);
-        if (isFilteredByExportScope(input.api(), upgrade, input.logPrefix())) {
-            return null;
-        }
-        if (upgradeRequestDoc != null) {
-            upgradeRequestDoc.put("url", HttpMessageDocSupport.urlObject(url, service));
-            upgradeRequestDoc.put("protocol", TrafficProtocolFields.requestProtocol(
-                    RequestResponseDocBuilder.safeRequestHttpVersion(upgrade)));
-        }
+        Upgrade upgrade = prepareUpgrade(input.api(), input.upgradeRequest(), input.logPrefix(), null);
+        if (upgrade == null) return null;
+        upgrade.request().message().complete();
+        Map<String, Object> document = metadata(input, upgrade);
+        completePayload(document, input.payloadBytes());
+        return document;
+    }
 
+    /** Builds metadata from owned inputs; payload representations are completed separately. */
+    static Map<String, Object> metadata(Input input, Upgrade upgrade) {
         String wsTime = input.timestamp() == null ? java.time.Instant.now().toString() : input.timestamp();
         Map<String, Object> doc = new LinkedHashMap<>();
         Map<String, Object> burp = new LinkedHashMap<>();
         burp.put("reporting_tool", input.reporter());
-        burp.put("is_in_scope", burpInScope);
+        burp.put("is_in_scope", upgrade.burpInScope());
         burp.put("message_id", input.burpMessageId());
         burp.put("notes", input.notes());
         burp.put("highlight", input.highlight());
@@ -97,7 +99,7 @@ final class WebSocketTrafficDocumentBuilder {
         burp.put("proxy", BurpProxyFields.withoutProxyHistoryEditMetadata(input.listenerPort()));
         doc.put("burp", burp);
 
-        doc.put("request", upgradeRequestDoc);
+        doc.put("request", upgrade.request().document());
         doc.put("response", null);
 
         Map<String, Object> websocket = new LinkedHashMap<>();
@@ -106,11 +108,11 @@ final class WebSocketTrafficDocumentBuilder {
         websocket.put("message_id", input.webSocketMessageId());
         websocket.put("direction", input.direction());
         websocket.put("message_type", input.messageType());
-        websocket.put("inferred_message_type", inferPayloadType(input.payloadBytes()));
+        websocket.put("inferred_message_type", null);
         websocket.put("history_has_edited_payload", input.historyHasEditedPayload());
         websocket.put("change_stages", input.changeStages());
         websocket.put("time", wsTime);
-        websocket.put("payload", buildPayloadDoc(input.payloadBytes()));
+        websocket.put("payload", null);
         doc.put("websocket", websocket);
 
         doc.put("meta", ExportMetaFields.meta(SCHEMA_VERSION));
@@ -129,15 +131,16 @@ final class WebSocketTrafficDocumentBuilder {
      * @return {@code true} when export should skip this frame
      */
     static boolean isFilteredByExportScope(MontoyaApi api, HttpRequest upgrade, String logPrefix) {
-        if (upgrade == null) {
-            return true;
-        }
-        Map<String, Object> upgradeRequestDoc = RequestResponseDocBuilder.buildTrafficRequestDoc(upgrade);
-        HttpService service = upgrade.httpService();
-        String url = RequestResponseDocBuilder.buildBestEffortUrl(
-                upgrade, service, upgradeRequestDoc, logPrefix);
-        boolean burpInScope = safeBurpInScope(api, url);
-        return !ScopeFilter.shouldExport(RuntimeConfig.getState(), url, burpInScope);
+        return prepareUpgrade(api, upgrade, logPrefix, null) == null;
+    }
+
+    static void completePayload(Map<String, Object> document, byte[] bytes) {
+        Map<String, Object> payload = buildPayloadDoc(bytes);
+        var websocket = ai.anomalousvectors.tools.burp.utils.StringKeyedMaps.nested(
+                document, "websocket", LinkedHashMap::new);
+        websocket.put("payload", payload);
+        websocket.put("inferred_message_type", bytes == null || bytes.length == 0
+                ? "EMPTY" : payload.get("text") != null ? "TEXT" : "BINARY");
     }
 
     static boolean safeBurpInScope(MontoyaApi api, String url) {

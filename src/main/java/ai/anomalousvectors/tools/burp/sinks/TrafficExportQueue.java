@@ -273,7 +273,7 @@ public final class TrafficExportQueue {
         return ExportRunContext.call(token, () -> offerForRun(document, route, token));
     }
 
-    private static boolean offerForRun(Map<String, Object> document,
+    static boolean offerForRun(Map<String, Object> document,
             TrafficRouteBucket.Route route, RuntimeConfig.ExportRunToken token) {
         if (document == null || !RuntimeConfig.isExportRunActive(token)) {
             return false;

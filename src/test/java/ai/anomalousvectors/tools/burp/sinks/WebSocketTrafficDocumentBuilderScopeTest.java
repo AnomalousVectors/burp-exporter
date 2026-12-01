@@ -115,6 +115,7 @@ class WebSocketTrafficDocumentBuilderScopeTest {
         HttpRequest upgrade = mockUpgradeRequest("https://example.com/ws");
 
         assertThat(WebSocketTrafficDocumentBuilder.isFilteredByExportScope(api, upgrade, "[test]")).isFalse();
+        org.mockito.Mockito.clearInvocations(upgrade);
         assertThat(WebSocketTrafficDocumentBuilder.build(new WebSocketTrafficDocumentBuilder.Input(
                 api,
                 upgrade,
@@ -132,6 +133,7 @@ class WebSocketTrafficDocumentBuilderScopeTest {
                 "2024-01-01T00:00:00Z",
                 null,
                 null))).isNotNull();
+        org.mockito.Mockito.verify(upgrade).parameters();
     }
 
     private static HttpRequest mockUpgradeRequest(String url) {
