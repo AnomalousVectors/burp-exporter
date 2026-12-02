@@ -1,6 +1,5 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
-import static ai.anomalousvectors.tools.burp.testutils.Reflect.getStaticConcurrentHashMap;
 
 import ai.anomalousvectors.tools.burp.testutils.Reflect;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -297,11 +296,13 @@ class RepeaterLiveMetadataTrackerTest {
     }
 
     private static java.util.concurrent.ConcurrentHashMap<?, ?> requestIndex() {
-        return getStaticConcurrentHashMap(RepeaterLiveMetadataTracker.class, "BY_REQUEST_HASH");
+        return Reflect.get(Reflect.getStatic(RepeaterLiveMetadataTracker.class, "indexes"),
+                "byRequestHash", java.util.concurrent.ConcurrentHashMap.class);
     }
 
     private static java.util.concurrent.ConcurrentHashMap<?, ?> exchangeIndex() {
-        return getStaticConcurrentHashMap(RepeaterLiveMetadataTracker.class, "BY_EXCHANGE_HASH");
+        return Reflect.get(Reflect.getStatic(RepeaterLiveMetadataTracker.class, "indexes"),
+                "byExchangeHash", java.util.concurrent.ConcurrentHashMap.class);
     }
 
     private static ConcurrentLinkedDeque<?> requestDequeFor(HttpRequest request) {

@@ -11,6 +11,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicLong;
 
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
+
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.http.message.responses.HttpResponse;
@@ -32,20 +34,23 @@ final class RepeaterLiveMetadataTracker {
     static final long GLOBAL_PRUNE_INTERVAL_MS = 5_000L;
     private static final int MAX_ENTRIES_PER_KEY = 8;
 
+    private static volatile Indexes indexes = new Indexes();
+
     /**
-     * Buckets recent observed requests by {@link System#identityHashCode(Object)}.
+     * Owns one lifecycle's indexes. Slow accessors retain this holder, never its replacement.
      *
-     * <p>The deque still stores the original request reference and resolution rechecks
-     * {@code observed.request() == request}, so rare hash collisions only share a bucket and do not
-     * cause false-positive matches.</p>
+     * <p>Identity buckets recheck reference equality, so identity-hash collisions cannot match
+     * unrelated requests. Stop swaps the holder without waiting for Burp accessors.</p>
      */
-    private static final ConcurrentHashMap<Integer, ConcurrentLinkedDeque<ObservedRequestIdentity>> BY_REQUEST_IDENTITY =
-            new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, ConcurrentLinkedDeque<ObservedMetadata>> BY_REQUEST_HASH =
-            new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, ConcurrentLinkedDeque<ObservedMetadata>> BY_EXCHANGE_HASH =
-            new ConcurrentHashMap<>();
-    private static final AtomicLong LAST_GLOBAL_PRUNE_AT_MS = new AtomicLong(0L);
+    private static final class Indexes {
+        private final ConcurrentHashMap<Integer, ConcurrentLinkedDeque<ObservedRequestIdentity>> byRequestIdentity =
+                new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<String, ConcurrentLinkedDeque<ObservedMetadata>> byRequestHash =
+                new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<String, ConcurrentLinkedDeque<ObservedMetadata>> byExchangeHash =
+                new ConcurrentHashMap<>();
+        private final AtomicLong lastGlobalPruneAtMs = new AtomicLong(0L);
+    }
 
     private RepeaterLiveMetadataTracker() {}
 
@@ -56,10 +61,11 @@ final class RepeaterLiveMetadataTracker {
      * observations cannot leak into later live traffic resolution.</p>
      */
     static void clear() {
-        BY_REQUEST_IDENTITY.clear();
-        BY_REQUEST_HASH.clear();
-        BY_EXCHANGE_HASH.clear();
-        LAST_GLOBAL_PRUNE_AT_MS.set(0L);
+        Indexes retired = indexes;
+        indexes = new Indexes();
+        retired.byRequestIdentity.clear();
+        retired.byRequestHash.clear();
+        retired.byExchangeHash.clear();
     }
 
     /**
@@ -81,24 +87,30 @@ final class RepeaterLiveMetadataTracker {
      * @param nowMs observation time in epoch milliseconds
      */
     static void observe(HttpRequestResponse requestResponse, RepeaterMetadataFields.Metadata metadata, long nowMs) {
-        if (requestResponse == null || metadata == null || !metadata.isPresent()) {
+        Indexes state = indexes;
+        if (ExportRunContext.isStale()
+                || requestResponse == null || metadata == null || !metadata.isPresent()) {
             return;
         }
-        pruneIndexesIfDue(nowMs);
+        pruneIndexesIfDue(state, nowMs);
         HttpRequest request = requestResponse.request();
+        if (state != indexes || ExportRunContext.isStale()) return;
         if (request != null) {
-            addByRequestIdentity(request, metadata, nowMs);
+            addByRequestIdentity(state, request, metadata, nowMs);
         }
         byte[] requestBytes = request == null ? null : request.toByteArray().getBytes();
+        if (state != indexes || ExportRunContext.isStale()) return;
         String requestHash = requestBytes == null ? null : sha256(List.of(requestBytes));
         if (requestHash != null) {
-            add(BY_REQUEST_HASH, requestHash, metadata, nowMs);
+            add(state.byRequestHash, requestHash, metadata, nowMs);
         }
         HttpResponse response = requestResponse.response();
+        if (state != indexes || ExportRunContext.isStale()) return;
         String exchangeHash = requestBytes == null || response == null ? null
                 : sha256(List.of(requestBytes, response.toByteArray().getBytes()));
+        if (state != indexes || ExportRunContext.isStale()) return;
         if (exchangeHash != null) {
-            add(BY_EXCHANGE_HASH, exchangeHash, metadata, nowMs);
+            add(state.byExchangeHash, exchangeHash, metadata, nowMs);
         }
     }
 
@@ -120,16 +132,19 @@ final class RepeaterLiveMetadataTracker {
      * @return a present, empty, or ambiguous resolution for the current request
      */
     static Resolution resolveRequestResolution(HttpRequest request, long nowMs) {
-        pruneIndexesIfDue(nowMs);
-        Resolution identityResolution = resolveByRequestIdentity(request, nowMs);
+        Indexes state = indexes;
+        if (ExportRunContext.isStale()) return Resolution.empty();
+        pruneIndexesIfDue(state, nowMs);
+        Resolution identityResolution = resolveByRequestIdentity(state, request, nowMs);
         if (identityResolution.metadata().isPresent() || identityResolution.ambiguous()) {
-            return identityResolution;
+            return state == indexes && !ExportRunContext.isStale() ? identityResolution : Resolution.empty();
         }
-        return resolve(
-                BY_REQUEST_HASH,
+        Resolution resolution = resolve(
+                state.byRequestHash,
                 requestHash(request),
                 nowMs,
                 RepeaterMetadataTraceLabels.REQUEST_HASH);
+        return state == indexes && !ExportRunContext.isStale() ? resolution : Resolution.empty();
     }
 
     /**
@@ -151,12 +166,15 @@ final class RepeaterLiveMetadataTracker {
      * @return a present, empty, or ambiguous resolution for the current exchange
      */
     static Resolution resolveExchangeResolution(HttpRequest request, HttpResponse response, long nowMs) {
-        pruneIndexesIfDue(nowMs);
-        return resolve(
-                BY_EXCHANGE_HASH,
+        Indexes state = indexes;
+        if (ExportRunContext.isStale()) return Resolution.empty();
+        pruneIndexesIfDue(state, nowMs);
+        Resolution resolution = resolve(
+                state.byExchangeHash,
                 exchangeHash(request, response),
                 nowMs,
                 RepeaterMetadataTraceLabels.EXCHANGE_HASH);
+        return state == indexes && !ExportRunContext.isStale() ? resolution : Resolution.empty();
     }
 
     private static void add(
@@ -181,6 +199,7 @@ final class RepeaterLiveMetadataTracker {
     }
 
     private static void addByRequestIdentity(
+            Indexes state,
             HttpRequest request,
             RepeaterMetadataFields.Metadata metadata,
             long nowMs) {
@@ -189,7 +208,7 @@ final class RepeaterLiveMetadataTracker {
         }
         int key = System.identityHashCode(request);
         ConcurrentLinkedDeque<ObservedRequestIdentity> deque =
-                BY_REQUEST_IDENTITY.computeIfAbsent(key, ignored -> new ConcurrentLinkedDeque<>());
+                state.byRequestIdentity.computeIfAbsent(key, ignored -> new ConcurrentLinkedDeque<>());
         pruneIdentityDeque(deque, nowMs);
         ObservedRequestIdentity last = deque.peekLast();
         if (last != null
@@ -234,18 +253,18 @@ final class RepeaterLiveMetadataTracker {
                 : Resolution.present(distinct.iterator().next(), sourceLabel);
     }
 
-    private static Resolution resolveByRequestIdentity(HttpRequest request, long nowMs) {
+    private static Resolution resolveByRequestIdentity(Indexes state, HttpRequest request, long nowMs) {
         if (request == null) {
             return Resolution.empty();
         }
         int key = System.identityHashCode(request);
-        ConcurrentLinkedDeque<ObservedRequestIdentity> deque = BY_REQUEST_IDENTITY.get(key);
+        ConcurrentLinkedDeque<ObservedRequestIdentity> deque = state.byRequestIdentity.get(key);
         if (deque == null) {
             return Resolution.empty();
         }
         pruneIdentityDeque(deque, nowMs);
         if (deque.isEmpty()) {
-            BY_REQUEST_IDENTITY.remove(key, deque);
+            state.byRequestIdentity.remove(key, deque);
             return Resolution.empty();
         }
         Set<RepeaterMetadataFields.Metadata> distinct = new HashSet<>();
@@ -297,28 +316,28 @@ final class RepeaterLiveMetadataTracker {
         }
     }
 
-    private static void pruneIndexesIfDue(long nowMs) {
-        long lastPruneAtMs = LAST_GLOBAL_PRUNE_AT_MS.get();
+    private static void pruneIndexesIfDue(Indexes state, long nowMs) {
+        long lastPruneAtMs = state.lastGlobalPruneAtMs.get();
         if (nowMs - lastPruneAtMs < GLOBAL_PRUNE_INTERVAL_MS) {
             return;
         }
-        if (!LAST_GLOBAL_PRUNE_AT_MS.compareAndSet(lastPruneAtMs, nowMs)) {
+        if (!state.lastGlobalPruneAtMs.compareAndSet(lastPruneAtMs, nowMs)) {
             return;
         }
-        pruneIdentityIndex(nowMs);
-        pruneIndex(BY_REQUEST_HASH, nowMs);
-        pruneIndex(BY_EXCHANGE_HASH, nowMs);
+        pruneIdentityIndex(state, nowMs);
+        pruneIndex(state.byRequestHash, nowMs);
+        pruneIndex(state.byExchangeHash, nowMs);
     }
 
-    private static void pruneIdentityIndex(long nowMs) {
-        if (BY_REQUEST_IDENTITY.isEmpty()) {
+    private static void pruneIdentityIndex(Indexes state, long nowMs) {
+        if (state.byRequestIdentity.isEmpty()) {
             return;
         }
-        for (var entry : BY_REQUEST_IDENTITY.entrySet()) {
+        for (var entry : state.byRequestIdentity.entrySet()) {
             ConcurrentLinkedDeque<ObservedRequestIdentity> deque = entry.getValue();
             pruneIdentityDeque(deque, nowMs);
             if (deque == null || deque.isEmpty()) {
-                BY_REQUEST_IDENTITY.remove(entry.getKey(), deque);
+                state.byRequestIdentity.remove(entry.getKey(), deque);
             }
         }
     }

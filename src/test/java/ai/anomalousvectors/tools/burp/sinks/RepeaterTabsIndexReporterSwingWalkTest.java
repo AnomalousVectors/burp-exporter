@@ -608,10 +608,9 @@ class RepeaterTabsIndexReporterSwingWalkTest {
     }
 
     private static List<String> capturedKeys() {
-        java.util.Map<?, ?> captured = getStatic(
-                RepeaterTabsIndexReporter.class,
-                "CAPTURED",
-                java.util.Map.class);
+        java.util.Map<?, ?> captured = ai.anomalousvectors.tools.burp.testutils.Reflect.get(
+                getStatic(RepeaterTabsIndexReporter.class, "runState"),
+                "captured", java.util.Map.class);
         return captured.keySet().stream().map(String::valueOf).toList();
     }
 

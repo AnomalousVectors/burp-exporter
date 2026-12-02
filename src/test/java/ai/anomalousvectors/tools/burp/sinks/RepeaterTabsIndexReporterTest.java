@@ -55,6 +55,10 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinato
 
 class RepeaterTabsIndexReporterTest {
 
+    private static Object captureState() {
+        return getStatic(RepeaterTabsIndexReporter.class, "runState");
+    }
+
     @Test
     void disabledRepeaterSourcesNeverReadEditorPayload() throws Exception {
         ConfigState.State previousState = RuntimeConfig.getState();
@@ -306,9 +310,9 @@ class RepeaterTabsIndexReporterTest {
                     String.class, String.class, HttpRequestResponse.class, long.class, String.class, String.class);
             constructor.setAccessible(true);
             Object item = constructor.newInstance("slot-1", "fingerprint", exchange, 1L, "Tab", null);
-            Field capturedField = RepeaterTabsIndexReporter.class.getDeclaredField("CAPTURED");
+            Field capturedField = captureState().getClass().getDeclaredField("captured");
             capturedField.setAccessible(true);
-            Object captured = capturedField.get(null);
+            Object captured = capturedField.get(captureState());
             // Reflection keeps the private capture type out of the test's generic API.
             Method put = Map.class.getMethod("put", Object.class, Object.class);
             put.invoke(captured, "slot-1", item);
@@ -324,10 +328,10 @@ class RepeaterTabsIndexReporterTest {
             release.countDown();
             completion.get(5, TimeUnit.SECONDS);
             assertThat(TrafficExportQueue.getCurrentSize()).isZero();
-            Set<?> queued = getStatic(RepeaterTabsIndexReporter.class, "QUEUED_FOR_EXPORT", Set.class);
+            Set<?> queued = ai.anomalousvectors.tools.burp.testutils.Reflect.get(captureState(), "queued", Set.class);
             assertThat(queued).isEmpty();
 
-            callStatic(RepeaterTabsIndexReporter.class, "queueForCurrentRun", item);
+            callStatic(RepeaterTabsIndexReporter.class, "queueForCurrentRun", captureState(), item);
             assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
         } finally {
             release.countDown();
@@ -566,10 +570,10 @@ class RepeaterTabsIndexReporterTest {
                     null));
 
             assertThat(RepeaterTabsIndexReporter.capturedItemCount()).isZero();
-            assertThat(getStatic(RepeaterTabsIndexReporter.class, "STARTUP_OBSERVED_SLOTS"))
+            assertThat(ai.anomalousvectors.tools.burp.testutils.Reflect.get(captureState(), "startupObservedSlots"))
                     .isEqualTo(java.util.Set.of("startup-slot-partial"));
             RepeaterTabsIndexReporter.clearRunState();
-            assertThat(getStatic(RepeaterTabsIndexReporter.class, "STARTUP_OBSERVED_SLOTS"))
+            assertThat(ai.anomalousvectors.tools.burp.testutils.Reflect.get(captureState(), "startupObservedSlots"))
                     .isEqualTo(java.util.Set.of());
         } finally {
             RepeaterTabsIndexReporter.closeCaptureWindowForCurrentRun();
@@ -882,7 +886,7 @@ class RepeaterTabsIndexReporterTest {
         boolean previousRunning = RuntimeConfig.isExportRunning();
         Field startupSelectionField = RepeaterTabsIndexReporter.class.getDeclaredField("currentStartupSelectionMetadata");
         startupSelectionField.setAccessible(true);
-        Field capturedField = RepeaterTabsIndexReporter.class.getDeclaredField("CAPTURED");
+        Field capturedField = captureState().getClass().getDeclaredField("captured");
         capturedField.setAccessible(true);
         try {
             RuntimeConfig.updateState(new ConfigState.State(
@@ -921,7 +925,7 @@ class RepeaterTabsIndexReporterTest {
             });
 
             assertThat(RepeaterTabsIndexReporter.capturedItemCount()).isEqualTo(1);
-            Object capturedItem = ((Map<?, ?>) capturedField.get(null)).values().iterator().next();
+            Object capturedItem = ((Map<?, ?>) capturedField.get(captureState())).values().iterator().next();
             Field fingerprintField = capturedItem.getClass().getDeclaredField("fingerprint");
             fingerprintField.setAccessible(true);
             assertThat(fingerprintField.get(capturedItem))
@@ -942,7 +946,7 @@ class RepeaterTabsIndexReporterTest {
         boolean previousRunning = RuntimeConfig.isExportRunning();
         Field startupSelectionField = RepeaterTabsIndexReporter.class.getDeclaredField("currentStartupSelectionMetadata");
         startupSelectionField.setAccessible(true);
-        Field capturedField = RepeaterTabsIndexReporter.class.getDeclaredField("CAPTURED");
+        Field capturedField = captureState().getClass().getDeclaredField("captured");
         capturedField.setAccessible(true);
         try {
             RuntimeConfig.updateState(new ConfigState.State(
@@ -988,7 +992,7 @@ class RepeaterTabsIndexReporterTest {
                             null));
 
             assertThat(RepeaterTabsIndexReporter.capturedItemCount()).isEqualTo(2);
-            assertThat(((java.util.Map<?, ?>) capturedField.get(null)).keySet().stream()
+            assertThat(((java.util.Map<?, ?>) capturedField.get(captureState())).keySet().stream()
                     .map(String::valueOf)
                     .toList())
                     .containsExactlyInAnyOrder("slot:startup-slot-7", "slot:startup-slot-8");
@@ -1099,6 +1103,7 @@ class RepeaterTabsIndexReporterTest {
         boolean previousRunning = RuntimeConfig.isExportRunning();
         Method recordMethod = RepeaterTabsIndexReporter.class.getDeclaredMethod(
                 "recordStartupMetadataObservation",
+                captureState().getClass(),
                 String.class,
                 String.class,
                 String.class,
@@ -1125,12 +1130,14 @@ class RepeaterTabsIndexReporterTest {
             RepeaterTabsIndexReporter.openCaptureWindowForCurrentRun();
             recordMethod.invoke(
                     null,
+                    captureState(),
                     "request_editor",
                     "slot:slot-1",
                     "fp-1",
                     repeaterTabMetadata("GetUserToken", null, "slot-1"));
             recordMethod.invoke(
                     null,
+                    captureState(),
                     "response_editor",
                     "fp-2",
                     "fp-2",
@@ -1294,7 +1301,7 @@ class RepeaterTabsIndexReporterTest {
         boolean previousRunning = RuntimeConfig.isExportRunning();
         Field startupSelectionField = RepeaterTabsIndexReporter.class.getDeclaredField("currentStartupSelectionMetadata");
         startupSelectionField.setAccessible(true);
-        Field capturedField = RepeaterTabsIndexReporter.class.getDeclaredField("CAPTURED");
+        Field capturedField = captureState().getClass().getDeclaredField("captured");
         capturedField.setAccessible(true);
         try {
             RuntimeConfig.updateState(new ConfigState.State(
@@ -1357,7 +1364,7 @@ class RepeaterTabsIndexReporterTest {
             groupNameField.setAccessible(true);
 
             assertThat(RepeaterTabsIndexReporter.capturedItemCount()).isEqualTo(2);
-            assertThat(((Map<?, ?>) capturedField.get(null)).values().stream()
+            assertThat(((Map<?, ?>) capturedField.get(captureState())).values().stream()
                     .map(item -> {
                         try {
                             return String.valueOf(tabNameField.get(item)) + "|" + String.valueOf(groupNameField.get(item));
