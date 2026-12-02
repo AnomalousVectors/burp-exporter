@@ -19,7 +19,9 @@
  *   <li>{@link BatchSizeController}, {@link BulkByteBudget}, {@link OfferedLoadGovernor}, and
  *       {@link BulkRateLimitBackoff} bound count, bytes, offered load, concurrency, and cooldowns.</li>
  *   <li>{@link IndexingRetryCoordinator} retains transient failures, coordinates authorization
- *       recovery, and distinguishes permanent item rejection from recoverable pressure.</li>
+ *       recovery, and distinguishes permanent item rejection from recoverable pressure. Retry
+ *       admission and queued/in-flight cleanup share an originating-run retirement boundary;
+ *       delayed work cannot refill a discarded run or enter its replacement.</li>
  * </ul>
  *
  * <p>Network calls, credential-provider resolution, certificate import, cooldown waits, and

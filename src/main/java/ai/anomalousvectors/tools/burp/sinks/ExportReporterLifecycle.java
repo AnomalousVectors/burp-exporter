@@ -11,6 +11,7 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotFlushExecutor;
 import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.concurrent.Workers;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
 import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnector;
@@ -116,13 +117,15 @@ public final class ExportReporterLifecycle {
      * @return {@code true} when retry ownership stopped and run-owned files were deleted completely
      */
     public static boolean discardPendingRunState(long timeoutMs) {
+        ExportRunToken retryRun = ExportRunContext.captureToken();
+        if (!retryRun.isValid()) retryRun = RuntimeConfig.lastInvalidatedExportRunToken();
         AmazonOpenSearchSigV4.closeProfileProvider();
         long deadline = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
         boolean trafficDiscarded = TrafficExportQueue.clearPendingWork();
         IndexingRetryCoordinator retryCoordinator = IndexingRetryCoordinator.getInstance();
         boolean retryStopped = retryCoordinator.stopDrainThread(remainingMillis(deadline));
-        retryCoordinator.clearPendingWork();
+        retryCoordinator.clearPendingWork(retryRun);
         SearchBodyTruncationLog.flushAndClear();
         ParameterIntegritySessionLog.flushFormDecodingSummary();
         ParameterIntegritySessionLog.startForCurrentRun();

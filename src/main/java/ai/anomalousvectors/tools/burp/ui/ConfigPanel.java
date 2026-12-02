@@ -909,23 +909,23 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                     Logger.logWarnPanelOnly(
                             "[Export] Retry drain worker did not stop within the Stop UX budget; "
                                     + "skipping the competing synchronous retry drain.");
-                    retryCoordinator.clearPendingWork();
+                    retryCoordinator.clearPendingWork(stoppedRun);
                 } else if (isStopForceAbortRequested()) {
                     forceAborted = true;
                     logForceAbortSkip("in-flight retry join / retry drain / final stats");
-                    retryCoordinator.clearPendingWork();
+                    retryCoordinator.clearPendingWork(stoppedRun);
                 } else if (RuntimeConfig.isExportStopBudgetExpired()) {
                     Logger.logWarnPanelOnly(
                             "[Export] Stop UX budget exhausted before retry drain; discarding remaining retries.");
-                    retryCoordinator.clearPendingWork();
+                    retryCoordinator.clearPendingWork(stoppedRun);
                 } else {
                     drainRetriesDuringStop(callbacks, retryCoordinator);
                     if (isStopForceAbortRequested()) {
                         forceAborted = true;
                         logForceAbortSkip("final exporter stats");
-                        retryCoordinator.clearPendingWork();
+                        retryCoordinator.clearPendingWork(stoppedRun);
                     } else if (RuntimeConfig.remainingExportStopBudgetMs() >= 500L) {
-                        retryCoordinator.clearPendingWork();
+                        retryCoordinator.clearPendingWork(stoppedRun);
                         postStopProgress(callbacks, ExportShutdownStatus.pushingFinalStatsMessage());
                         ExporterStatsPushOutcome finalPush = ExporterIndexStatsReporter.pushFinalSnapshotNow();
                         ParameterIntegritySessionLog.logFinalExporterStatsPush(finalPush);
@@ -937,17 +937,17 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                         if (isStopForceAbortRequested()) {
                             forceAborted = true;
                             logForceAbortSkip("connection reclaim wait");
-                            retryCoordinator.clearPendingWork();
+                            retryCoordinator.clearPendingWork(stoppedRun);
                         } else {
-                            retryCoordinator.clearPendingWork();
+                            retryCoordinator.clearPendingWork(stoppedRun);
                         }
                     } else {
                         Logger.logWarnPanelOnly(
                                 "[Export] Stop UX budget exhausted; skipping final exporter stats.");
-                        retryCoordinator.clearPendingWork();
+                        retryCoordinator.clearPendingWork(stoppedRun);
                     }
                 }
-                retryCoordinator.clearPendingWork();
+                retryCoordinator.clearPendingWork(stoppedRun);
                 if (!ExportReporterLifecycle.discardPendingRunState(
                         RuntimeConfig.remainingExportStopBudgetMs())) {
                     forceAborted = true;

@@ -147,8 +147,9 @@ class IndexingRetryCoordinatorStopDrainTest {
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
                 ConfigState.DEFAULT_FINDINGS_SEVERITIES,
                 null));
-        RuntimeConfig.setExportRunning(false);
+        RuntimeConfig.setExportRunning(true);
         RuntimeConfig.setExportStopping(true);
+        RuntimeConfig.setExportRunning(false);
 
         PreparedExportDocument doc = new PreparedExportDocument(
                 "sitemap-operation",
@@ -189,8 +190,9 @@ class IndexingRetryCoordinatorStopDrainTest {
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
                 ConfigState.DEFAULT_FINDINGS_SEVERITIES,
                 null));
-        RuntimeConfig.setExportRunning(false);
+        RuntimeConfig.setExportRunning(true);
         RuntimeConfig.setExportStopping(true);
+        RuntimeConfig.setExportRunning(false);
 
         int queued = IndexingRetryCoordinator.getInstance().enqueueFailedPreparedDocuments(
                 "tool-burp-traffic",

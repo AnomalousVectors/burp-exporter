@@ -105,6 +105,9 @@ public final class IndexingRetryCoordinator {
     private volatile Thread drainThread;
     private volatile String lastDrainBaseUrl = "";
     private final Object drainThreadLock = new Object();
+    private final Object retryOwnershipLock = new Object();
+    private long retryGeneration;
+    private ExportRunToken retiredRetryRun;
     private final AtomicReference<DrainInFlight> drainInFlight = new AtomicReference<>();
     private volatile AuthorizationProbe authorizationProbe =
             IndexingRetryCoordinator::testConnectionWithRuntimeConfig;
@@ -152,6 +155,9 @@ public final class IndexingRetryCoordinator {
         boolean replay(ExportRunToken token);
     }
 
+    /** Captured before failure processing; final discard invalidates all prior admissions. */
+    private record RetryOwnership(ExportRunToken token, long generation) {}
+
     private record DrainInFlight(
             String indexName,
             String indexKey,
@@ -182,7 +188,7 @@ public final class IndexingRetryCoordinator {
     }
 
     /**
-     * Pushes a single document. One attempt only (caller may be on HTTP thread).
+     * Pushes a single document with one immediate destination attempt.
      *
      * <p>On failure, offers to the retry queue; if the queue is full, the document is dropped and
      * this method returns {@code false}.</p>
@@ -218,7 +224,8 @@ public final class IndexingRetryCoordinator {
         if (document == null) {
             return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
         }
-        ExportRunToken operationToken = RuntimeConfig.currentExportRunToken();
+        RetryOwnership ownership = captureRetryOwnership();
+        ExportRunToken operationToken = ownership.token();
         if (!RuntimeConfig.isExportRunActive(operationToken)) {
             return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
         }
@@ -232,8 +239,8 @@ public final class IndexingRetryCoordinator {
         }
         ensureDrainThreadStarted();
         if (isAuthorizationRecoveryPaused() && !RuntimeConfig.isSearchRecoveryReplay()) {
-            offerAllAccountingDrops(document.indexName(), document.indexKey(), List.of(document));
-            postAuthorizationPauseStatus();
+            offerAllAccountingDrops(ownership, document.indexName(), document.indexKey(), List.of(document));
+            if (isRetryOwnershipCurrent(ownership)) postAuthorizationPauseStatus();
             return new SearchClientWrapper.SingleDocPushResult(
                     false,
                     BulkOutcomeBreakdown.empty(),
@@ -255,6 +262,7 @@ public final class IndexingRetryCoordinator {
             ExportStats.recordDatabaseSuccess();
             return result;
         }
+        if (!isRetryOwnershipCurrent(ownership)) return result;
         if (!SearchPushCancellation.shouldSuppressFailureAccounting()) {
             ExportStats.recordDatabaseFailure();
             if (BulkRateLimitBackoff.isCoolingDown()) {
@@ -275,13 +283,8 @@ public final class IndexingRetryCoordinator {
             return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
         }
 
-        boolean offered = queue.offer(document.indexName(), document);
-        if (!offered) {
-            recordRetryQueueDrops(document.indexKey(), List.of(document));
-            RETRY_PRESSURE_LOGS.record(
-                    "retry_queue_full." + document.indexKey(), 1, this::retryPressureContext);
-        }
-        if (authorizationRecoveryPaused.get()) {
+        offerAllAccountingDrops(ownership, document.indexName(), document.indexKey(), List.of(document));
+        if (isRetryOwnershipCurrent(ownership) && authorizationRecoveryPaused.get()) {
             postAuthorizationPauseStatus();
         }
         return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
@@ -400,7 +403,8 @@ public final class IndexingRetryCoordinator {
         if (documents == null || documents.isEmpty()) {
             return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.empty(), List.of());
         }
-        ExportRunToken operationToken = RuntimeConfig.currentExportRunToken();
+        RetryOwnership ownership = captureRetryOwnership();
+        ExportRunToken operationToken = ownership.token();
         if (!RuntimeConfig.isExportRunActive(operationToken)) {
             return transientFailureResult(documents.size(), "stale_export_run");
         }
@@ -413,8 +417,8 @@ public final class IndexingRetryCoordinator {
         }
         ensureDrainThreadStarted();
         if (isAuthorizationRecoveryPaused() && !RuntimeConfig.isSearchRecoveryReplay()) {
-            offerAllAccountingDrops(indexName, indexKey, documents);
-            postAuthorizationPauseStatus();
+            offerAllAccountingDrops(ownership, indexName, indexKey, documents);
+            if (isRetryOwnershipCurrent(ownership)) postAuthorizationPauseStatus();
             return transientFailureResult(documents.size(), "authorization_recovery_paused");
         }
         String activeBaseUrl = resolveBaseUrlForOperation(baseUrl);
@@ -442,7 +446,7 @@ public final class IndexingRetryCoordinator {
                     BatchSizeController.getInstance().recordSuccess(result.successCount());
                     BulkByteBudget.recordFailure();
                 }
-                filterTransientFailures(
+                filterCurrentFailures(ownership,
                         documents, result.failedItems, result.successCount(), indexName, indexKey);
                 return result;
             }
@@ -459,7 +463,7 @@ public final class IndexingRetryCoordinator {
                 BulkByteBudget.recordFailure();
                 consecutiveFailures.set(0);
                 ExportStats.recordDatabaseSuccess();
-                toQueue = filterTransientFailures(
+                toQueue = filterCurrentFailures(ownership,
                         documents, result.failedItems, result.successCount(), indexName, indexKey);
                 failurePartitioned = true;
                 break;
@@ -472,7 +476,7 @@ public final class IndexingRetryCoordinator {
                     BulkByteBudget.recordFailure();
                     ExportStats.recordDatabaseFailure();
                 }
-                toQueue = filterTransientFailures(
+                toQueue = filterCurrentFailures(ownership,
                         documents, result.failedItems, result.successCount(), indexName, indexKey);
                 failurePartitioned = true;
                 break;
@@ -484,6 +488,7 @@ public final class IndexingRetryCoordinator {
             }
         }
 
+        if (!isRetryOwnershipCurrent(ownership)) return lastResult;
         if (!SearchPushCancellation.shouldSuppressFailureAccounting()) {
             if (BulkRateLimitBackoff.isCoolingDown()) {
                 enterSoftCapacityOutageFromBulk();
@@ -509,20 +514,14 @@ public final class IndexingRetryCoordinator {
 
         if (!toQueue.isEmpty()) {
             if (toQueue.size() <= MAX_QUEUE_SIZE_PER_INDEX) {
-                int added = queue.offerAll(indexName, toQueue);
-                if (added < toQueue.size()) {
-                    List<PreparedExportDocument> dropped = toQueue.subList(added, toQueue.size());
-                    recordRetryQueueDrops(indexKey, dropped);
-                    RETRY_PRESSURE_LOGS.record(
-                            "retry_queue_full." + indexKey, dropped.size(), this::retryPressureContext);
-                }
+                offerAllAccountingDrops(ownership, indexName, indexKey, toQueue);
             } else {
                 recordRetryQueueDrops(indexKey, toQueue);
                 RETRY_PRESSURE_LOGS.record(
                         "retry_batch_too_large." + indexKey, toQueue.size(), this::retryPressureContext);
             }
         }
-        if (authorizationRecoveryPaused.get()) {
+        if (isRetryOwnershipCurrent(ownership) && authorizationRecoveryPaused.get()) {
             postAuthorizationPauseStatus();
         }
         return lastResult;
@@ -537,11 +536,41 @@ public final class IndexingRetryCoordinator {
      * and outstanding Failures stay honest after Stop.</p>
      */
     public void clearPendingWork() {
-        Map<String, List<PreparedExportDocument>> discardedByIndex = queue.drainAll();
-        DrainInFlight inFlight = drainInFlight.getAndSet(null);
-        if (inFlight != null && inFlight.documents() != null && !inFlight.documents().isEmpty()) {
-            discardedByIndex.computeIfAbsent(inFlight.indexName(), ignored -> new ArrayList<>())
-                    .addAll(inFlight.documents());
+        clearPendingWork(captureRetryOwnership().token());
+    }
+
+    /**
+     * Retires retry admission and discards queued/in-flight work for the specified run.
+     *
+     * <p>A delayed cleanup for another run is ignored. Admission, dequeue publication and discard
+     * share a short ownership lock; HTTP, backoff and document preparation remain outside it.</p>
+     *
+     * @param token run being stopped or disabled; {@code null} is ignored
+     */
+    public void clearPendingWork(ExportRunToken token) {
+        Map<String, List<PreparedExportDocument>> discardedByIndex;
+        synchronized (retryOwnershipLock) {
+            if (!isRelevantRetryRun(token)) return;
+            retryGeneration++;
+            retiredRetryRun = token;
+            discardedByIndex = queue.drainAll();
+            DrainInFlight inFlight = drainInFlight.getAndSet(null);
+            if (inFlight != null && !inFlight.documents().isEmpty()) {
+                discardedByIndex.computeIfAbsent(inFlight.indexName(), ignored -> new ArrayList<>())
+                        .addAll(inFlight.documents());
+            }
+            consecutiveFailures.set(0);
+            outageMode.set(false);
+            authorizationRecoveryPaused.set(false);
+            authorizationProbeAttempts.set(0);
+            authorizationPausedAtMs = 0L;
+            nextAuthorizationProbeAtMs = 0L;
+            authorizationFailureDetail = "";
+            healthyClusterUuid = "";
+            RuntimeConfig.setSearchRecoveryReplay(false);
+            lastOutageLogTime = 0;
+            lastDrainBaseUrl = "";
+            BulkRateLimitBackoff.clear();
         }
         int discarded = 0;
         StringBuilder detail = new StringBuilder();
@@ -564,18 +593,6 @@ public final class IndexingRetryCoordinator {
             }
             detail.append(indexKey).append('=').append(count);
         }
-        consecutiveFailures.set(0);
-        outageMode.set(false);
-        authorizationRecoveryPaused.set(false);
-        authorizationProbeAttempts.set(0);
-        authorizationPausedAtMs = 0L;
-        nextAuthorizationProbeAtMs = 0L;
-        authorizationFailureDetail = "";
-        healthyClusterUuid = "";
-        RuntimeConfig.setSearchRecoveryReplay(false);
-        lastOutageLogTime = 0;
-        lastDrainBaseUrl = "";
-        BulkRateLimitBackoff.clear();
         if (discarded > 0) {
             Logger.logWarnPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
                     + " Discarded " + discarded
@@ -598,6 +615,7 @@ public final class IndexingRetryCoordinator {
      * @return drain counters; never {@code null}
      */
     public StopDrainResult drainPendingRetriesDuringShutdown(long timeoutMs) {
+        RetryOwnership ownership = captureRetryOwnership();
         int started = queue.totalSize();
         if (started == 0) {
             return new StopDrainResult(0, 0, 0);
@@ -644,7 +662,7 @@ public final class IndexingRetryCoordinator {
                 break;
             }
             int batchSize = Math.max(1, BatchSizeController.getInstance().getCurrentBatchSize());
-            RetryQueue.PolledBatch polled = queue.pollNextBatch(batchSize, BulkByteBudget.currentMaxBytes());
+            DrainInFlight polled = takeRetryBatch(ownership, null, batchSize);
             if (polled == null) {
                 break;
             }
@@ -654,7 +672,7 @@ public final class IndexingRetryCoordinator {
                     Math.min(BulkRateLimitBackoff.STOP_DRAIN_MAX_COOLDOWN_WAIT_MS, remainingBudgetMs));
             if (System.nanoTime() >= deadlineNanos) {
                 // Re-queue the polled batch so Stop cleanup can discard it as Permanent Drops.
-                offerAllAccountingDrops(indexName, polled.documents().get(0).indexKey(), polled.documents());
+                completeRetryBatch(ownership, polled, polled.documents());
                 break;
             }
             List<PreparedExportDocument> batch = polled.documents();
@@ -663,6 +681,10 @@ public final class IndexingRetryCoordinator {
             noteRetryDrainPush(indexKey, indexName, batch.size());
             SearchClientWrapper.BulkResult result =
                     SearchClientWrapper.doPushPreparedBulkWithDetails(baseUrl, indexName, batch);
+            if (!isRetryOwnershipCurrent(ownership)) break;
+            FailurePartition partition = partitionFailures(batch, result.failedItems, result.successCount());
+            List<PreparedExportDocument> reQueue = partition.retry();
+            if (!completeRetryBatch(ownership, polled, partition)) break;
             int sent = result.successCount();
             if (sent > 0) {
                 recovered += sent;
@@ -681,14 +703,10 @@ public final class IndexingRetryCoordinator {
                     ExportStats.clearLastError(indexKey);
                 }
             }
-            if (sent < batch.size()) {
-                List<PreparedExportDocument> reQueue = filterTransientFailures(
-                        batch, result.failedItems, result.successCount(), indexName, indexKey);
-                if (sent == 0) {
-                    logRetryDrainFailure(indexKey, indexName, batch.size(), reQueue.size(), result);
-                }
-                offerAllAccountingDrops(indexName, indexKey, reQueue);
-            }
+            if (sent == 0) logRetryDrainFailure(indexKey, indexName, batch.size(), reQueue.size(), result);
+        }
+        if (!isRetryOwnershipCurrent(ownership)) {
+            return new StopDrainResult(attempted, recovered, 0);
         }
         int remaining = queue.totalSize();
         Logger.logInfoPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
@@ -762,14 +780,16 @@ public final class IndexingRetryCoordinator {
             List<PreparedExportDocument> documents,
             List<SearchClientWrapper.FailedItem> failedItems,
             int knownSuccessCount) {
+        RetryOwnership ownership = captureRetryOwnership();
         if (documents == null || documents.isEmpty()) {
             return 0;
         }
         if (!ExportRunContext.allowsRunMutation()) {
             return 0;
         }
-        List<PreparedExportDocument> toQueue = filterTransientFailures(
+        List<PreparedExportDocument> toQueue = filterCurrentFailures(ownership,
                 documents, failedItems, knownSuccessCount, indexName, indexKey);
+        if (!isRetryOwnershipCurrent(ownership)) return 0;
         if (toQueue.isEmpty()) {
             return 0;
         }
@@ -785,13 +805,7 @@ public final class IndexingRetryCoordinator {
         ensureDrainThreadStarted();
         int added;
         if (toQueue.size() <= MAX_QUEUE_SIZE_PER_INDEX) {
-            added = queue.offerAll(indexName, toQueue);
-            if (added < toQueue.size()) {
-                List<PreparedExportDocument> dropped = toQueue.subList(added, toQueue.size());
-                recordRetryQueueDrops(indexKey, dropped);
-                RETRY_PRESSURE_LOGS.record(
-                        "retry_queue_full." + indexKey, dropped.size(), this::retryPressureContext);
-            }
+            added = offerAllAccountingDrops(ownership, indexName, indexKey, toQueue);
         } else {
             recordRetryQueueDrops(indexKey, toQueue);
             RETRY_PRESSURE_LOGS.record(
@@ -1482,6 +1496,7 @@ public final class IndexingRetryCoordinator {
     }
 
     private void drainLoopUntilStopped(ExportRunToken token) {
+        RetryOwnership ownership = captureRetryOwnership();
         while (true) {
             if (!RuntimeConfig.isExportRunActive(token)) {
                 break;
@@ -1529,25 +1544,25 @@ public final class IndexingRetryCoordinator {
                 int batchSize = BatchSizeController.getInstance().getCurrentBatchSize();
                 // Cap retry bulks by the live byte budget so Hosted Soft Outage recovery cannot
                 // reassemble dozens of large traffic docs into a multi-MiB HTTP body.
-                List<PreparedExportDocument> batch = queue.pollBatch(
-                        indexName, batchSize, BulkByteBudget.currentMaxBytes());
-                if (batch.isEmpty()) continue;
-
+                DrainInFlight inFlight = takeRetryBatch(ownership, indexName, batchSize);
+                if (inFlight == null) continue;
+                List<PreparedExportDocument> batch = inFlight.documents();
                 noteRetryDrainPush(indexKey, indexName, batch.size());
-                DrainInFlight inFlight = new DrainInFlight(indexName, indexKey, List.copyOf(batch));
-                drainInFlight.set(inFlight);
                 SearchClientWrapper.BulkResult result =
                         SearchClientWrapper.doPushPreparedBulkWithDetails(baseUrl, indexName, batch);
                 if (!RuntimeConfig.isExportRunActive(token)
-                        || !drainInFlight.compareAndSet(inFlight, null)) {
+                        || !isRetryOwnershipCurrent(ownership)) {
                     return;
                 }
                 noteAuthorizationFailureFromResult(baseUrl, result);
                 if (authorizationRecoveryPaused.get()) {
-                    offerAllAccountingDrops(indexName, indexKey, batch);
+                    if (!completeRetryBatch(ownership, inFlight, batch)) return;
                     continue;
                 }
                 int sent = result.successCount();
+                FailurePartition partition = partitionFailures(batch, result.failedItems, sent);
+                List<PreparedExportDocument> reQueue = partition.retry();
+                if (!completeRetryBatch(ownership, inFlight, partition)) return;
                 if (isOnlyDocumentTooLargeOutcome(batch, result)) {
                     if (sent > 0) {
                         BatchSizeController.getInstance().recordSuccess(sent);
@@ -1557,8 +1572,6 @@ public final class IndexingRetryCoordinator {
                         ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
                         ExportStats.recordDatabaseSuccess();
                     }
-                    filterTransientFailures(
-                            batch, result.failedItems, result.successCount(), indexName, indexKey);
                     continue;
                 }
                 if (sent == batch.size()) {
@@ -1577,24 +1590,18 @@ public final class IndexingRetryCoordinator {
                     BatchSizeController.getInstance().recordPartialSuccess(sent, batch.size());
                     BulkByteBudget.recordFailure();
                     recordRetryRecovery(indexKey, batch, result);
-                    List<PreparedExportDocument> reQueue = filterTransientFailures(
-                            batch, result.failedItems, result.successCount(), indexName, indexKey);
                     logRetryRecovery(indexKey, indexName, sent, reQueue.size());
                     // Do not recordBulkBreakdown here — that would re-count still-failed items.
                     ExportStats.recordRetryDrainBulkSuccess(indexKey, result.breakdown());
                     ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
                     ExportStats.recordDatabaseSuccess();
-                    offerAllAccountingDrops(indexName, indexKey, reQueue);
                 } else {
                     if (!SearchPushCancellation.shouldSuppressFailureAccounting()) {
                         BatchSizeController.getInstance().recordFailure(batch.size());
                         BulkByteBudget.recordFailure();
                         ExportStats.recordDatabaseFailure();
                     }
-                    List<PreparedExportDocument> reQueue = filterTransientFailures(
-                            batch, result.failedItems, result.successCount(), indexName, indexKey);
                     logRetryDrainFailure(indexKey, indexName, batch.size(), reQueue.size(), result);
-                    offerAllAccountingDrops(indexName, indexKey, reQueue);
                 }
             }
         }
@@ -1923,20 +1930,41 @@ public final class IndexingRetryCoordinator {
             int knownSuccessCount,
             String indexName,
             String indexKey) {
+        FailurePartition partition = partitionFailures(batch, failedItems, knownSuccessCount);
+        recordFailurePartition(partition, indexName, indexKey);
+        return partition.retry();
+    }
+
+    private List<PreparedExportDocument> filterCurrentFailures(RetryOwnership ownership,
+            List<PreparedExportDocument> batch, List<SearchClientWrapper.FailedItem> failedItems,
+            int knownSuccessCount, String indexName, String indexKey) {
+        FailurePartition partition = partitionFailures(batch, failedItems, knownSuccessCount);
+        if (!isRetryOwnershipCurrent(ownership)) return List.of();
+        recordCurrentPartition(ownership, partition, indexName, indexKey);
+        return partition.retry();
+    }
+
+    /** Separates retained work from diagnostics so discard never owns an already classified drop. */
+    private record FailurePartition(List<PreparedExportDocument> retry,
+            List<PreparedExportDocument> permanent, List<PreparedExportDocument> maximumFit,
+            int mappingCount, String capacityDetail) {}
+
+    /** Classifies owned inputs without changing counters, queue ownership, cooldowns or logs. */
+    private static FailurePartition partitionFailures(
+            List<PreparedExportDocument> batch, List<SearchClientWrapper.FailedItem> failedItems,
+            int knownSuccessCount) {
         if (batch == null || batch.isEmpty()) {
-            return new ArrayList<>();
+            return new FailurePartition(List.of(), List.of(), List.of(), 0, null);
         }
         int clampedSuccess = Math.max(0, Math.min(batch.size(), knownSuccessCount));
         int expectedFailures = batch.size() - clampedSuccess;
         if (expectedFailures == 0) {
-            return new ArrayList<>();
+            return new FailurePartition(List.of(), List.of(), List.of(), 0, null);
         }
         if (!hasCompleteExactFailureSet(failedItems, expectedFailures, batch.size())) {
-            return new ArrayList<>(batch);
+            return new FailurePartition(new ArrayList<>(batch), List.of(), List.of(), 0, null);
         }
         List<PreparedExportDocument> toRetry = new ArrayList<>();
-        int permanentCount = 0;
-        int maximumFitCount = 0;
         int mappingCount = 0;
         List<PreparedExportDocument> permanentDocs = new ArrayList<>();
         List<PreparedExportDocument> maximumFitDocs = new ArrayList<>();
@@ -1945,11 +1973,9 @@ public final class IndexingRetryCoordinator {
             int idx = item.index();
             if (BulkErrorClassification.of(item.type()) == BulkErrorClassification.PERMANENT) {
                 PreparedExportDocument document = batch.get(idx);
-                permanentCount++;
                 permanentDocs.add(document);
                 if (BulkErrorClassification.SEARCH_MAX_BUDGET_EXCEEDED_TYPE.equalsIgnoreCase(
                         item.type() == null ? "" : item.type())) {
-                    maximumFitCount++;
                     maximumFitDocs.add(document);
                 } else {
                     mappingCount++;
@@ -1962,28 +1988,54 @@ public final class IndexingRetryCoordinator {
                 }
             }
         }
+        return new FailurePartition(toRetry, permanentDocs, maximumFitDocs, mappingCount, capacityDetail);
+    }
+
+    private void recordCurrentPartition(RetryOwnership ownership, FailurePartition partition,
+            String indexName, String indexKey) {
+        synchronized (retryOwnershipLock) {
+            if (!ownsRetryAdmission(ownership)) return;
+            accountFailurePartition(partition, indexKey);
+        }
+        if (isRetryOwnershipCurrent(ownership)) describeFailurePartition(partition, indexName, indexKey);
+    }
+
+    private static void recordFailurePartition(FailurePartition partition, String indexName, String indexKey) {
+        accountFailurePartition(partition, indexKey);
+        describeFailurePartition(partition, indexName, indexKey);
+    }
+
+    /** Counts prepared metadata only; payload fitting and diagnostics must remain outside locks. */
+    private static void accountFailurePartition(FailurePartition partition, String indexKey) {
+        int permanentCount = partition.permanent().size();
+        int maximumFitCount = partition.maximumFit().size();
+        int mappingCount = partition.mappingCount();
         if (permanentCount > 0) {
             ExportStats.recordPermanentDrop(indexKey, permanentCount);
-            attributeTrafficRoutePermanentDrops(indexKey, permanentDocs);
+            attributeTrafficRoutePermanentDrops(indexKey, partition.permanent());
             if (maximumFitCount > 0) {
                 ExportStats.recordPermanentDropReason(
                         ExportStats.PERMANENT_DROP_REASON_MAX_FIT, maximumFitCount);
-                for (PreparedExportDocument document : maximumFitDocs) {
-                    logMaximumFitPermanentDrop(indexName, indexKey, document);
-                }
             }
             if (mappingCount > 0) {
                 ExportStats.recordPermanentDropReason(
                         ExportStats.PERMANENT_DROP_REASON_MAPPING, mappingCount);
-                Logger.logErrorPanelOnly(RuntimeConfig.searchDestinationLogPrefix() + " Dropped " + mappingCount
-                        + " permanently rejected document(s) from retry for index " + indexName + ".");
             }
         }
-        if (capacityDetail != null) {
-            // HTTP 200 + per-item throttle (common on Amazon Serverless) still needs shared cooldown.
-            BulkRateLimitBackoff.noteItemCapacityPressure(indexName, "Bulk item", capacityDetail);
+    }
+
+    private static void describeFailurePartition(FailurePartition partition, String indexName, String indexKey) {
+        if (partition.mappingCount() > 0) {
+            Logger.logErrorPanelOnly(RuntimeConfig.searchDestinationLogPrefix() + " Dropped " + partition.mappingCount()
+                    + " permanently rejected document(s) from retry for index " + indexName + ".");
         }
-        return toRetry;
+        if (partition.capacityDetail() != null) {
+            // HTTP 200 + per-item throttle (common on Amazon Serverless) still needs shared cooldown.
+            BulkRateLimitBackoff.noteItemCapacityPressure(indexName, "Bulk item", partition.capacityDetail());
+        }
+        for (PreparedExportDocument document : partition.maximumFit()) {
+            logMaximumFitPermanentDrop(indexName, indexKey, document);
+        }
     }
 
     private static boolean hasCompleteExactFailureSet(
@@ -2096,18 +2148,97 @@ public final class IndexingRetryCoordinator {
      * Offers documents to the retry queue and records Retry Drops (index + traffic route) for any
      * that are rejected when the queue is full.
      */
-    private void offerAllAccountingDrops(
+    private int offerAllAccountingDrops(RetryOwnership ownership,
             String indexName, String indexKey, List<PreparedExportDocument> documents) {
+        return Math.max(0, admitRetryDocuments(ownership, indexName, indexKey, documents, null, null));
+    }
+
+    private int admitRetryDocuments(RetryOwnership ownership, String indexName, String indexKey,
+            List<PreparedExportDocument> documents, DrainInFlight completed, FailurePartition partition) {
         if (documents == null || documents.isEmpty()) {
-            return;
+            documents = List.of();
         }
-        int added = queue.offerAll(indexName, documents);
+        // Materialize caller-owned collections before the lifecycle lock, never during Stop.
+        documents = new ArrayList<>(documents);
+        int added;
+        synchronized (retryOwnershipLock) {
+            if (!ownsRetryAdmission(ownership)
+                    || (completed != null && !drainInFlight.compareAndSet(completed, null))) return -1;
+            added = queue.offerAll(indexName, documents);
+            if (partition != null) accountFailurePartition(partition, indexKey);
+        }
+        if (!isRetryOwnershipCurrent(ownership)) return added;
+        if (partition != null) describeFailurePartition(partition, indexName, indexKey);
         if (added < documents.size()) {
             List<PreparedExportDocument> dropped = documents.subList(added, documents.size());
             recordRetryQueueDrops(indexKey, dropped);
             RETRY_PRESSURE_LOGS.record(
                     "retry_queue_full." + indexKey, dropped.size(), this::retryPressureContext);
         }
+        return added;
+    }
+
+    /** Publishes a dequeue before releasing the same lock used by final discard. */
+    private DrainInFlight takeRetryBatch(RetryOwnership ownership, String indexName, int maxSize) {
+        synchronized (retryOwnershipLock) {
+            if (!ownsRetryAdmission(ownership) || drainInFlight.get() != null) return null;
+            List<PreparedExportDocument> documents;
+            if (indexName == null) {
+                RetryQueue.PolledBatch polled = queue.pollNextBatch(maxSize, BulkByteBudget.currentMaxBytes());
+                if (polled == null) return null;
+                indexName = polled.indexName();
+                documents = polled.documents();
+            } else {
+                documents = queue.pollBatch(indexName, maxSize, BulkByteBudget.currentMaxBytes());
+            }
+            if (documents.isEmpty()) return null;
+            DrainInFlight batch = new DrainInFlight(indexName, documents.get(0).indexKey(), documents);
+            drainInFlight.set(batch);
+            return batch;
+        }
+    }
+
+    /** Removes in-flight ownership and admits its transient remainder as one transition. */
+    private boolean completeRetryBatch(RetryOwnership ownership, DrainInFlight batch,
+            List<PreparedExportDocument> retry) {
+        return admitRetryDocuments(ownership, batch.indexName(), batch.indexKey(), retry, batch, null) >= 0;
+    }
+
+    private boolean completeRetryBatch(RetryOwnership ownership, DrainInFlight batch,
+            FailurePartition partition) {
+        return admitRetryDocuments(ownership, batch.indexName(), batch.indexKey(),
+                partition.retry(), batch, partition) >= 0;
+    }
+
+    private RetryOwnership captureRetryOwnership() {
+        ExportRunToken token = ExportRunContext.captureToken();
+        // Unscoped shutdown finishes the last invalidated run, not a replacement run.
+        if (!token.isValid() && ExportRunContext.currentToken() == null) {
+            token = RuntimeConfig.lastInvalidatedExportRunToken();
+        }
+        synchronized (retryOwnershipLock) {
+            return new RetryOwnership(token, retryGeneration);
+        }
+    }
+
+    private boolean isRetryOwnershipCurrent(RetryOwnership ownership) {
+        synchronized (retryOwnershipLock) {
+            return ownsRetryAdmission(ownership);
+        }
+    }
+
+    /** Caller holds the ownership lock; the last stopped run may drain until final discard. */
+    private boolean ownsRetryAdmission(RetryOwnership ownership) {
+        return ownership != null && ownership.generation() == retryGeneration
+                && !(ownership.token().isValid() && ownership.token().equals(retiredRetryRun))
+                && (RuntimeConfig.isExportRunActive(ownership.token()) || RuntimeConfig.isExportStopping())
+                && isRelevantRetryRun(ownership.token());
+    }
+
+    private static boolean isRelevantRetryRun(ExportRunToken token) {
+        ExportRunToken active = RuntimeConfig.currentExportRunToken();
+        return token != null && (RuntimeConfig.isExportRunActive(token)
+                || (!active.isValid() && token.equals(RuntimeConfig.lastInvalidatedExportRunToken())));
     }
 
     /**

@@ -15,7 +15,7 @@ import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
 
 /**
- * Per-index bounded queues for failed OpenSearch index operations.
+ * Per-index bounded queues for failed search-database index operations.
  *
  * <p>When a push fails, documents can be offered to the queue; a drain thread later retries them.
  * Capacity is byte-/headroom-aware ({@link ExportAdmissionController}): when full, earliest
