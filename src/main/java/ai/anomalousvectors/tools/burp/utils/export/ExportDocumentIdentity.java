@@ -108,7 +108,22 @@ public final class ExportDocumentIdentity {
         return preparePreservingOperationId(operationId, indexName, indexKey, document, null);
     }
 
-    private static PreparedExportDocument preparePreservingOperationId(
+    /**
+     * Rebuilds a previously identified operation while preserving its traffic attribution.
+     *
+     * <p>Used for a definitive admission refusal or a fitted representation of the same operation.
+     * Applies the current field filter without changing the client-generated identity.</p>
+     *
+     * @param operationId non-blank original operation identifier
+     * @param indexName target index name
+     * @param indexKey logical index key
+     * @param document unfiltered source document
+     * @param trafficRouteKey internal attribution route, or null
+     * @return identified and serialized representation of the same operation
+     * @throws IllegalArgumentException if the operation ID or index key is invalid
+     * @throws UncheckedIOException if serialization fails
+     */
+    public static PreparedExportDocument preparePreservingOperationId(
             String operationId,
             String indexName,
             String indexKey,

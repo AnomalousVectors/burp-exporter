@@ -7,6 +7,7 @@ import java.awt.Component;
 import java.awt.Frame;
 import java.lang.reflect.InvocationTargetException;
 import java.util.Comparator;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,10 +33,8 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotMemoryBudget;
 import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
-import ai.anomalousvectors.tools.burp.utils.export.BulkPushOutcome;
 import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
-import ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.ToolSource;
 import burp.api.montoya.core.ToolType;
@@ -61,7 +60,7 @@ import burp.api.montoya.ui.editor.extension.HttpResponseEditorProvider;
  * extension editor hooks plus a manual context-menu fallback to observe request/response pairs
  * currently bound into Repeater tabs. Captured items use a top-level tab-slot identity when the
  * Repeater tree exposes one and otherwise fall back to a request/response content hash. They are
- * retained only for the active export run and exported to the traffic index with {@code tool=Repeater
+ * retained until admission completes and exported to the traffic index with {@code tool=Repeater
  * Tabs} when that traffic option is enabled.</p>
  */
 public final class RepeaterTabsIndexReporter {
@@ -100,6 +99,7 @@ public final class RepeaterTabsIndexReporter {
 
         /** Releases retained payloads without waiting on any Burp accessor. */
         private void clear() {
+            captured.values().forEach(item -> item.payload.exchange.set(null));
             captured.clear();
             queued.clear();
             scopeFiltered.clear();
@@ -171,101 +171,17 @@ public final class RepeaterTabsIndexReporter {
         }
         ExportRunToken token = ExportRunContext.captureToken();
         CaptureState state = runState;
-        ExportRunContext.run(token, () -> state.captured.values().stream()
-                .sorted(Comparator.comparingLong(item -> item.firstSeenAtMs))
-                .forEach(item -> queueForCurrentRun(state, item)));
+        ExportRunContext.run(token, () -> {
+            List<CapturedRepeaterItem> refused = new ArrayList<>();
+            state.captured.values().stream()
+                    .sorted(Comparator.comparingLong(item -> item.firstSeenAtMs))
+                    .forEach(item -> {
+                        if (queueForRun(item, token, state, false)) refused.add(item);
+                    });
+            refused.forEach(item -> queueForRun(item, token, state, true));
+        });
     }
 
-    /**
-     * Replays cached Repeater snapshots directly to the recovering search destination.
-     *
-     * <p>This method is synchronous and bypasses {@link TrafficExportQueue}. The recovery flag
-     * suppresses Files while each prepared chunk uses the normal search bulk path. Existing live
-     * traffic remains queued until authorization recovery clears its pause.</p>
-     */
-    static boolean replaySearchRecoverySnapshot(ExportRunToken token) {
-        return replaySearchRecoverySnapshot(
-                token,
-                (baseUrl, indexName, indexKey, documents) ->
-                        SearchClientWrapper.pushPreparedBulk(baseUrl, indexName, indexKey, documents));
-    }
-
-    /** Runs the direct replay with a replaceable sender for focused queue/file isolation tests. */
-    static boolean replaySearchRecoverySnapshot(
-            ExportRunToken token,
-            RecoveryBulkSender sender) {
-        if (!RuntimeConfig.isExportRunActive(token) || !RuntimeConfig.isSearchRecoveryReplay()) {
-            return false;
-        }
-        if (!RuntimeConfig.isSearchTrafficEnabled()
-                || !RuntimeConfig.isTrafficToolTypeEnabled(TOOL_TYPE_KEY)) {
-            return true;
-        }
-        if (sender == null) {
-            return false;
-        }
-
-        String indexName = TrafficRouteBucket.trafficIndexName();
-        String baseUrl = RuntimeConfig.searchBaseUrl();
-        int maxBatch = SnapshotBatchTuning.initialTarget();
-        List<CapturedRepeaterItem> captured = runState.captured.values().stream()
-                .sorted(Comparator.comparingLong(item -> item.firstSeenAtMs))
-                .toList();
-        try (var batch = new PreparedSnapshotBatch(maxBatch,
-                () -> RuntimeConfig.isExportRunActive(token),
-                documents -> sendRecoveryBatch(sender, baseUrl, indexName, documents))) {
-            for (CapturedRepeaterItem item : captured) {
-                if (!RuntimeConfig.isExportRunActive(token)) {
-                    return false;
-                }
-                batch.prepare(SnapshotMemoryEstimate.conservative(
-                        () -> SnapshotMemoryEstimate.exchange(item.requestResponse)), () -> {
-                            Map<String, Object> document = buildDocument(
-                                    item.requestResponse, item.repeaterTabName, item.repeaterGroupName);
-                            return document == null ? null : ExportDocumentIdentity.prepare(
-                                    indexName, TrafficRouteBucket.INDEX_KEY, document);
-                        });
-            }
-            batch.flush();
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
-        return RuntimeConfig.isExportRunActive(token);
-    }
-
-    private static void sendRecoveryBatch(
-            RecoveryBulkSender sender,
-            String baseUrl,
-            String indexName,
-            List<PreparedExportDocument> batch) {
-        BulkPushOutcome outcome =
-                sender.push(baseUrl, indexName, TrafficRouteBucket.INDEX_KEY, List.copyOf(batch));
-        TrafficRouteBucket.recordBulkOutcome(
-                new TrafficRouteBucket.Route(TrafficRouteBucket.Kind.TOOL_TYPE, TOOL_TYPE),
-                outcome,
-                true,
-                "Repeater recovery replay");
-    }
-
-    /** Synchronously sends one prepared Repeater replay chunk to the search bulk path. */
-    @FunctionalInterface
-    interface RecoveryBulkSender {
-        /**
-         * Sends a replay chunk synchronously from its background owner.
-         *
-         * @param baseUrl database root endpoint
-         * @param indexName resolved target index name
-         * @param indexKey logical index key for accounting
-         * @param documents immutable prepared replay chunk
-         * @return database delivery outcome for route accounting
-         */
-        BulkPushOutcome push(
-                String baseUrl,
-                String indexName,
-                String indexKey,
-                List<PreparedExportDocument> documents);
-    }
 
     /**
      * Cancels the owned Swing walk, requests selection restoration on the EDT, and clears all
@@ -592,14 +508,22 @@ public final class RepeaterTabsIndexReporter {
         boolean[] existingCaptureReused = { false };
         RepeaterTabMetadata[] previousMetadata = { null };
         String captureKey = captureDecision.captureKey();
+        CapturedRepeaterItem prior = state.captured.get(captureKey);
+        boolean refreshReleasedCapture = "context_menu".equals(capturePath) && prior != null
+                && prior.payload.exchange.get() == null && !state.queued.contains(captureKey);
         // Captures are not removed within a run. Acquire persistent bytes before map mutation
         // so neither another binding of this slot nor lifecycle cleanup waits on Burp accessors.
-        HttpRequestResponse retained = replacedStartupBinding || !state.captured.containsKey(captureKey)
+        HttpRequestResponse retained = replacedStartupBinding || refreshReleasedCapture || prior == null
                 ? persistentCopy(requestResponse) : null;
         if (!isCurrentState(state)) return false;
         state.captured.compute(captureKey, (ignored, existing) -> {
             if (existing != null) {
                 previousMetadata[0] = existing.asMetadata();
+                if (refreshReleasedCapture && !state.queued.contains(captureKey)) {
+                    newCapture[0] = true;
+                    return new CapturedRepeaterItem(captureKey, fingerprint, retained,
+                            existing.firstSeenAtMs, repeaterTabMetadata.tabName(), repeaterTabMetadata.groupName());
+                }
                 if (replacedStartupBinding) {
                     return new CapturedRepeaterItem(
                             existing.captureKey,
@@ -614,13 +538,8 @@ public final class RepeaterTabsIndexReporter {
                     return existing;
                 }
                 metadataUpgraded[0] = true;
-                return new CapturedRepeaterItem(
-                        existing.captureKey,
-                        existing.fingerprint,
-                        existing.requestResponse,
-                        existing.firstSeenAtMs,
-                        repeaterTabMetadata.tabName(),
-                        repeaterTabMetadata.groupName());
+                return new CapturedRepeaterItem(existing,
+                        repeaterTabMetadata.tabName(), repeaterTabMetadata.groupName());
             }
             newCapture[0] = true;
             return new CapturedRepeaterItem(
@@ -1004,10 +923,7 @@ public final class RepeaterTabsIndexReporter {
                 + restoration + ".");
     }
 
-    /**
-     * Queues one captured Repeater-tab item for export when runtime gates allow it.
-     *
-     */
+    /** Queues one capture without acquiring or revisiting a Repeater UI selection. */
     private static void queueForCurrentRun(CaptureState state, CapturedRepeaterItem item) {
         if (!isCurrentState(state)) return;
         if (SwingUtilities.isEventDispatchThread()) {
@@ -1015,28 +931,33 @@ public final class RepeaterTabsIndexReporter {
             return;
         }
         ExportRunToken token = ExportRunContext.captureToken();
-        ExportRunContext.run(token, () -> queueForRun(item, token, state));
+        ExportRunContext.run(token, () -> {
+            if (queueForRun(item, token, state, false)) queueForRun(item, token, state, true);
+        });
     }
 
-    private static void queueForRun(CapturedRepeaterItem item, ExportRunToken token,
-            CaptureState state) {
-        Set<String> queued = state.queued;
-        boolean exportRunning = RuntimeConfig.isExportRunning();
-        boolean anyTrafficEnabled = RuntimeConfig.isAnyTrafficExportEnabled();
-        boolean repeaterTabsEnabled = RuntimeConfig.isTrafficToolTypeEnabled(TOOL_TYPE_KEY);
-        if (item == null
-                || item.captureKey == null
-                || !exportRunning
-                || !anyTrafficEnabled
-                || !repeaterTabsEnabled
-                || queued.contains(item.captureKey)) {
-            return;
-        }
-        try (var reservation = SnapshotMemoryBudget.shared().acquire(
-                SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.exchange(item.requestResponse)),
-                () -> RuntimeConfig.isExportRunActive(token) && queued == runState.queued)) {
-            if (reservation == null) return;
-            queuePreparedForRun(item, token, state, reservation);
+    /** Separates definitive refusal from an attempt whose admission outcome is uncertain. */
+    private enum AdmissionOutcome { SKIPPED, REFUSED, ACCEPTED, UNCERTAIN }
+
+    /** Returns whether this first attempt was definitively refused and qualifies for one retry. */
+    private static boolean queueForRun(CapturedRepeaterItem item, ExportRunToken token,
+            CaptureState state, boolean retry) {
+        if (item == null || item.captureKey == null || !isCurrentState(state)
+                || !RuntimeConfig.isExportRunActive(token)
+                || !RuntimeConfig.isAnyTrafficExportEnabled()
+                || !RuntimeConfig.isTrafficToolTypeEnabled(TOOL_TYPE_KEY)
+                || !state.queued.add(item.captureKey)) return false;
+        AdmissionOutcome outcome = AdmissionOutcome.SKIPPED;
+        try {
+            if (item.payload.attempts.get() != (retry ? 1 : 0)) return false;
+            HttpRequestResponse exchange = item.payload.exchange.get();
+            if (exchange == null) return false;
+            try (var reservation = SnapshotMemoryBudget.shared().acquire(
+                    SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.exchange(exchange)),
+                    () -> RuntimeConfig.isExportRunActive(token) && isCurrentState(state))) {
+                if (reservation == null) return false;
+                outcome = queuePreparedForRun(item, exchange, token, state, reservation);
+            }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } catch (RuntimeException failure) {
@@ -1044,45 +965,70 @@ public final class RepeaterTabsIndexReporter {
                 Logger.logErrorPanelOnly("[RepeaterTabs] Failed to prepare captured tab: "
                         + summarizeThrowable(failure));
             }
+        } finally {
+            if (outcome == AdmissionOutcome.ACCEPTED || outcome == AdmissionOutcome.UNCERTAIN
+                    || item.payload.attempts.get() >= 2) {
+                item.payload.exchange.set(null);
+            }
+            if (outcome != AdmissionOutcome.ACCEPTED && outcome != AdmissionOutcome.UNCERTAIN) {
+                state.queued.remove(item.captureKey);
+            }
         }
+        return outcome == AdmissionOutcome.REFUSED && !retry && isCurrentState(state)
+                && RuntimeConfig.isExportRunActive(token);
     }
 
-    private static void queuePreparedForRun(CapturedRepeaterItem item, ExportRunToken token,
-            CaptureState state, SnapshotMemoryBudget.Reservation reservation) {
-        Set<String> queued = state.queued;
-        Map<String, Object> document;
-        try {
-            document = buildDocument(
-                    item.requestResponse,
-                    item.repeaterTabName,
-                    item.repeaterGroupName);
-        } catch (RuntimeException e) {
-            if (ExportRunContext.isStale()) return;
-            Logger.logErrorPanelOnly("[RepeaterTabs] Failed to build traffic document for captured tab: "
-                    + summarizeThrowable(e));
-            return;
+    private static AdmissionOutcome queuePreparedForRun(CapturedRepeaterItem item,
+            HttpRequestResponse exchange, ExportRunToken token, CaptureState state,
+            SnapshotMemoryBudget.Reservation reservation) {
+        Map<String, Object> document = buildDocument(
+                exchange, item.repeaterTabName, item.repeaterGroupName);
+        if (!RuntimeConfig.isExportRunActive(token) || !isCurrentState(state)) {
+            return AdmissionOutcome.SKIPPED;
         }
-        if (!RuntimeConfig.isExportRunActive(token) || queued != runState.queued) return;
         if (document == null) {
             recordScopeSkipIfFiltered(state, item);
-            return;
+            item.payload.exchange.set(null);
+            return AdmissionOutcome.SKIPPED;
+        }
+        String indexName = TrafficRouteBucket.trafficIndexName();
+        String route = TrafficRouteBucket.fromDocument(document).key();
+        String operationId = item.payload.operationId;
+        PreparedExportDocument prepared = operationId == null
+                ? ExportDocumentIdentity.prepareWithTrafficRoute(
+                        indexName, TrafficRouteBucket.INDEX_KEY, document, route)
+                : ExportDocumentIdentity.preparePreservingOperationId(
+                        operationId, indexName, TrafficRouteBucket.INDEX_KEY, document, route);
+        item.payload.operationId = prepared.operationId();
+        long bytes = prepared.resolvedBulkBytes();
+        reservation.accountPreparedBytes(bytes > Long.MAX_VALUE / 2L ? Long.MAX_VALUE : bytes * 2L);
+        if (!RuntimeConfig.isExportRunActive(token) || !isCurrentState(state)) {
+            return AdmissionOutcome.SKIPPED;
+        }
+        item.payload.attempts.incrementAndGet();
+        boolean accepted;
+        try {
+            accepted = TrafficExportQueue.offerPreparedForRun(prepared, token);
+        } catch (RuntimeException failure) {
+            // Admission may have completed before a later operation threw; never speculate a replay.
+            Logger.logErrorPanelOnly("[RepeaterTabs] Capture admission outcome is uncertain; "
+                    + "automatic retry suppressed: " + summarizeThrowable(failure));
+            return AdmissionOutcome.UNCERTAIN;
+        }
+        if (!accepted) {
+            if (item.payload.attempts.get() >= 2 && RuntimeConfig.isExportRunActive(token)) {
+                state.editorFailures.record("admission_refused", 1,
+                        () -> "capture was not queued after two attempts; check traffic queue/spill pressure.");
+            }
+            return AdmissionOutcome.REFUSED;
         }
         Logger.logTrace("[RepeaterTabs] Queued captured tab for export captureKey="
                 + safeLogValue(item.captureKey)
                 + " metadataSource=" + historyMetadataSource(item.captureKey)
                 + " fingerprint=" + safeLogValue(item.fingerprint)
                 + " tab=" + safeLogValue(item.repeaterTabName)
-                + " group=" + safeLogValue(item.repeaterGroupName)
-                + " path=" + safeLogValue(document.get("path") == null ? null : String.valueOf(document.get("path"))));
-        PreparedExportDocument prepared = ExportDocumentIdentity.prepareWithTrafficRoute(
-                TrafficRouteBucket.trafficIndexName(), TrafficRouteBucket.INDEX_KEY, document,
-                TrafficRouteBucket.fromDocument(document).key());
-        long bytes = prepared.resolvedBulkBytes();
-        reservation.accountPreparedBytes(bytes > Long.MAX_VALUE / 2L ? Long.MAX_VALUE : bytes * 2L);
-        // Retired builds can only touch their original set, never suppress a new run's tab.
-        if (!RuntimeConfig.isExportRunActive(token) || queued != runState.queued
-                || !queued.add(item.captureKey)) return;
-        TrafficExportQueue.offerPreparedForRun(prepared, token);
+                + " group=" + safeLogValue(item.repeaterGroupName));
+        return AdmissionOutcome.ACCEPTED;
     }
 
     /** Coalesces UI triggers without a task or payload queue per editor observation. */
@@ -1126,12 +1072,23 @@ public final class RepeaterTabsIndexReporter {
                 StartupSnapshotCoordinator.Lane.REPEATER_TABS);
         for (int count = 0; count < target && pass.items.hasNext(); count++) {
             if (!RuntimeConfig.isExportRunActive(pass.token) || pass.state != runState) return;
-            queueForRun(pass.items.next(), pass.token, pass.state);
+            CapturedRepeaterItem item = pass.items.next();
+            if (queueForRun(item, pass.token, pass.state, pass.retrying)) pass.refused.add(item);
         }
         synchronized (PREPARATION_LOCK) {
             if (preparationPass != pass || !RuntimeConfig.isExportRunActive(pass.token)) return;
+            if (!pass.items.hasNext() && !pass.repeat && !pass.retrying && !pass.refused.isEmpty()) {
+                pass.items = pass.refused.iterator();
+                pass.retrying = true;
+            }
             if (pass.items.hasNext() || pass.repeat) {
-                if (!pass.items.hasNext()) pass.items = null;
+                if (!pass.items.hasNext()) {
+                    pass.items = null;
+                    if (pass.retrying) {
+                        pass.retrying = false;
+                        pass.refused.clear();
+                    }
+                }
                 submitPreparationSlice(pass);
             } else {
                 preparationPass = null;
@@ -1145,6 +1102,8 @@ public final class RepeaterTabsIndexReporter {
         private final CaptureState state;
         private Iterator<CapturedRepeaterItem> items;
         private boolean repeat;
+        private boolean retrying;
+        private final List<CapturedRepeaterItem> refused = new ArrayList<>();
 
         private PreparationPass(ExportRunToken token, CaptureState state) {
             this.token = token;
@@ -1291,14 +1250,16 @@ public final class RepeaterTabsIndexReporter {
     }
 
     private static void recordScopeSkipIfFiltered(CaptureState state, CapturedRepeaterItem item) {
-        if (item == null || item.captureKey == null || item.requestResponse == null) {
+        if (item == null || item.captureKey == null || item.payload.exchange.get() == null) {
             return;
         }
-        HttpRequest request = item.requestResponse.request();
+        HttpRequestResponse exchange = item.payload.exchange.get();
+        if (exchange == null) return;
+        HttpRequest request = exchange.request();
         if (request == null) {
             return;
         }
-        HttpService service = item.requestResponse.httpService();
+        HttpService service = exchange.httpService();
         Map<String, Object> requestDoc = RequestResponseDocBuilder.buildTrafficRequestDoc(request);
         String url = RequestResponseDocBuilder.buildBestEffortUrl(
                 request,
@@ -1329,10 +1290,21 @@ public final class RepeaterTabsIndexReporter {
         }
     }
 
+    /** Shared by metadata refinements so none can retain a completed capture's payload. */
+    private static final class CapturePayload {
+        private final AtomicReference<HttpRequestResponse> exchange;
+        private final AtomicInteger attempts = new AtomicInteger();
+        private String operationId;
+
+        private CapturePayload(HttpRequestResponse exchange) {
+            this.exchange = new AtomicReference<>(exchange);
+        }
+    }
+
     private static final class CapturedRepeaterItem {
         private final String captureKey;
         private final String fingerprint;
-        private final HttpRequestResponse requestResponse;
+        private final CapturePayload payload;
         private final long firstSeenAtMs;
         private final String repeaterTabName;
         private final String repeaterGroupName;
@@ -1346,10 +1318,19 @@ public final class RepeaterTabsIndexReporter {
                 String repeaterGroupName) {
             this.captureKey = captureKey;
             this.fingerprint = fingerprint;
-            this.requestResponse = requestResponse;
+            this.payload = new CapturePayload(requestResponse);
             this.firstSeenAtMs = firstSeenAtMs;
             this.repeaterTabName = normalizeBlank(repeaterTabName);
             this.repeaterGroupName = normalizeBlank(repeaterGroupName);
+        }
+
+        private CapturedRepeaterItem(CapturedRepeaterItem original, String tabName, String groupName) {
+            this.captureKey = original.captureKey;
+            this.fingerprint = original.fingerprint;
+            this.payload = original.payload;
+            this.firstSeenAtMs = original.firstSeenAtMs;
+            this.repeaterTabName = normalizeBlank(tabName);
+            this.repeaterGroupName = normalizeBlank(groupName);
         }
 
         private boolean hasEquivalentOrBetterMetadataThan(RepeaterTabMetadata metadata) {

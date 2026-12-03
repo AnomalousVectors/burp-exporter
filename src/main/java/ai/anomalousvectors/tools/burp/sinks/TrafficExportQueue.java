@@ -586,6 +586,14 @@ public final class TrafficExportQueue {
                 boolean openSearchEnabled = RuntimeConfig.isSearchTrafficEnabled();
                 String baseUrl = openSearchEnabled ? RuntimeConfig.searchBaseUrl() : "";
                 if (IndexingRetryCoordinator.getInstance().isAuthorizationRecoveryPaused()) {
+                    if (RuntimeConfig.isAnyFileExportEnabled()) {
+                        activeDrainBatches.incrementAndGet();
+                        try {
+                            emitPendingFiles(batchController.getCurrentBatchSize(), BulkByteBudget.currentMaxBytes());
+                        } finally {
+                            activeDrainBatches.decrementAndGet();
+                        }
+                    }
                     try {
                         TimeUnit.MILLISECONDS.sleep(POLL_TIMEOUT_MS);
                     } catch (InterruptedException e) {
@@ -794,7 +802,7 @@ public final class TrafficExportQueue {
     private static FileOnlyDrainResult drainToFileOnly(int maxBatch, long maxBytes) {
         int attempted = 0;
         long exportedBytes = 0;
-        List<PreparedExportDocument> batch = new ArrayList<>(Math.max(1, maxBatch));
+        List<TrafficQueueEntry> batch = new ArrayList<>(Math.max(1, maxBatch));
         while (!ExportRunContext.isStale() && attempted < maxBatch && exportedBytes < maxBytes) {
             TrafficQueueEntry entry;
             try {
@@ -819,12 +827,30 @@ public final class TrafficExportQueue {
                 }
                 break;
             }
-            batch.add(prepared);
+            batch.add(entry);
             attempted++;
             exportedBytes += docBytes;
         }
-        FileExportService.emitPreparedChunk(batch);
+        TrafficQueueEntry.emitFiles(batch);
         return new FileOnlyDrainResult(attempted, exportedBytes);
+    }
+
+    /** Makes bounded Files progress while the same queue entries still await database delivery. */
+    static void emitPendingFiles(int maxItems, long maxBytes) {
+        List<TrafficQueueEntry> selected = new ArrayList<>();
+        long selectedBytes = 0L;
+        for (TrafficQueueEntry entry : queue) {
+            if (ExportRunContext.isStale()) return;
+            if (!entry.hasPendingFiles() || !isEntryCurrentlyEnabled(entry)) continue;
+            long bytes = entry.prepared().resolvedBulkBytes();
+            if (selected.size() >= maxItems || (!selected.isEmpty() && selectedBytes + bytes > maxBytes)) break;
+            selected.add(entry);
+            selectedBytes += bytes;
+        }
+        TrafficQueueEntry.emitFiles(selected);
+        if (!ExportRunContext.isStale()) {
+            spillQueue.emitPendingFiles(maxItems, maxBytes, ExportRunContext::allowsRunMutation);
+        }
     }
 
     static boolean isDocumentCurrentlyEnabled(Map<String, Object> document) {

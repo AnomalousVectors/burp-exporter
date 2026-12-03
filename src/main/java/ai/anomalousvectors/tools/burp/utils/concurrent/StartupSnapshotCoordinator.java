@@ -450,7 +450,7 @@ public final class StartupSnapshotCoordinator {
     private static void awaitAuthorizationRecovery(ExportRunToken token) {
         while (RuntimeConfig.isExportRunActive(token)
                 && IndexingRetryCoordinator.getInstance().isAuthorizationRecoveryPaused()
-                && !RuntimeConfig.isSearchRecoveryReplay()) {
+                && !RuntimeConfig.isAnyFileExportEnabled()) {
             try {
                 TimeUnit.MILLISECONDS.sleep(250L);
             } catch (InterruptedException e) {

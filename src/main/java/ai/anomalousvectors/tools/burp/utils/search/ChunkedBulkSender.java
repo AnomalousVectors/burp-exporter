@@ -17,7 +17,6 @@ import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.core5.http.ParseException;
 
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
-import ai.anomalousvectors.tools.burp.sinks.FileExportService;
 import ai.anomalousvectors.tools.burp.sinks.TrafficQueueEntry;
 import ai.anomalousvectors.tools.burp.sinks.TrafficRouteBucket;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
@@ -329,7 +328,7 @@ public final class ChunkedBulkSender {
                     BulkRateLimitBackoff.noteTransportPressure(reason, indexName, "Chunked bulk");
                 }
             } finally {
-                FileExportService.emitPreparedChunk(ndjsonStream.acceptedDocumentsForFileEmit());
+                TrafficQueueEntry.emitFiles(ndjsonStream.acceptedEntriesForFileEmit);
             }
         }
         if (ExportRunContext.allowsRunMutation()) {
@@ -748,6 +747,7 @@ public final class ChunkedBulkSender {
         private final List<TrafficRouteBucket.Route> attemptedTrafficRoutes = new ArrayList<>();
         /** Originals for docs that entered the search NDJSON body (aligned with bulk item indexes). */
         private final List<PreparedExportDocument> acceptedDocumentsForFileEmit = new ArrayList<>();
+        private final List<TrafficQueueEntry> acceptedEntriesForFileEmit = new ArrayList<>();
 
         private byte[] buffer = new byte[0];
         private int pos;
@@ -841,6 +841,7 @@ public final class ChunkedBulkSender {
                 attemptedTrafficRoutes.add(TrafficRouteBucket.fromPrepared(prepared));
                 // Files receive the original prepared source, not the search-only fitted copy.
                 acceptedDocumentsForFileEmit.add(prepared);
+                acceptedEntriesForFileEmit.add(entry);
                 return true;
             }
         }

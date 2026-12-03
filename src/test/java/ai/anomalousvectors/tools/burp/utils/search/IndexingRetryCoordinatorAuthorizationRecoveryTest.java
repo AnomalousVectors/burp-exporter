@@ -4,8 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -21,41 +19,32 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 class IndexingRetryCoordinatorAuthorizationRecoveryTest {
 
     @Test
-    void successfulProbe_revalidatesThenReplaysBeforeResuming() {
+    void successfulProbeRevalidatesAndResumesWithoutReexportingSnapshots() {
         ConfigState.State previous = RuntimeConfig.getState();
         IndexingRetryCoordinator coordinator = new IndexingRetryCoordinator();
         List<String> order = new CopyOnWriteArrayList<>();
-        AtomicBoolean identityChanged = new AtomicBoolean();
         AtomicReference<String> status = new AtomicReference<>();
         try {
             configureRunningOpenSearch();
             ExportRunToken token = RuntimeConfig.currentExportRunToken();
-            coordinator.recordHealthyClusterIdentity("old-cluster");
             coordinator.setAuthorizationRecoveryHooksForTests(
                     ignored -> successfulStatus("new-cluster"),
-                    (baseUrl, changed, runToken) -> {
+                    (baseUrl, runToken) -> {
                         order.add("revalidate");
-                        identityChanged.set(changed);
                         assertThat(runToken).isEqualTo(token);
                         return new SearchRecoveryBootstrap.RecoveryPreparation(
-                                true, true, "ready");
-                    },
-                    runToken -> {
-                        order.add("replay");
-                        assertThat(runToken).isEqualTo(token);
-                        return true;
+                                true, "ready");
                     });
             ControlStatusBridge.register(status::set);
             coordinator.enterAuthorizationRecoveryPauseForTests(failedStatus());
 
             coordinator.probeAuthorizationRecoveryForTests(token);
 
-            assertThat(order).containsExactly("revalidate", "replay");
-            assertThat(identityChanged).isTrue();
+            assertThat(order).containsExactly("revalidate");
             assertThat(coordinator.isAuthorizationRecoveryPaused()).isFalse();
             assertThat(status.get()).isEqualTo("OpenSearch: Running");
         } finally {
-            coordinator.setAuthorizationRecoveryHooksForTests(null, null, null);
+            coordinator.setAuthorizationRecoveryHooksForTests(null, null);
             coordinator.clearPendingWork();
             ControlStatusBridge.clear();
             RuntimeConfig.setExportRunning(false);
@@ -64,30 +53,24 @@ class IndexingRetryCoordinatorAuthorizationRecoveryTest {
     }
 
     @Test
-    void probeWithUnreadyRevalidation_remainsPausedAndDoesNotReplay() {
+    void probeWithUnreadyRevalidationRemainsPaused() {
         ConfigState.State previous = RuntimeConfig.getState();
         IndexingRetryCoordinator coordinator = new IndexingRetryCoordinator();
-        AtomicInteger replays = new AtomicInteger();
         try {
             configureRunningOpenSearch();
             ExportRunToken token = RuntimeConfig.currentExportRunToken();
             coordinator.setAuthorizationRecoveryHooksForTests(
                     ignored -> successfulStatus("cluster"),
-                    (baseUrl, changed, runToken) ->
+                    (baseUrl, runToken) ->
                             new SearchRecoveryBootstrap.RecoveryPreparation(
-                                    false, false, "mapping unavailable"),
-                    runToken -> {
-                        replays.incrementAndGet();
-                        return true;
-                    });
+                                    false, "mapping unavailable"));
             coordinator.enterAuthorizationRecoveryPauseForTests(failedStatus());
 
             coordinator.probeAuthorizationRecoveryForTests(token);
 
             assertThat(coordinator.isAuthorizationRecoveryPaused()).isTrue();
-            assertThat(replays).hasValue(0);
         } finally {
-            coordinator.setAuthorizationRecoveryHooksForTests(null, null, null);
+            coordinator.setAuthorizationRecoveryHooksForTests(null, null);
             coordinator.clearPendingWork();
             RuntimeConfig.setExportRunning(false);
             RuntimeConfig.updateState(previous);

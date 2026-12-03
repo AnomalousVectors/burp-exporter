@@ -42,7 +42,6 @@ public final class RuntimeConfig {
     private static volatile boolean exportStopping = false;
     private static volatile boolean fileExportDisabledForCurrentRun = false;
     private static volatile boolean databaseDisabledForCurrentRun = false;
-    private static volatile boolean searchRecoveryReplay = false;
     private static final AtomicLong exportRunGeneration = new AtomicLong();
     private static final AtomicReference<ExportRunToken> activeExportRun =
             new AtomicReference<>(ExportRunToken.invalid());
@@ -260,7 +259,7 @@ public final class RuntimeConfig {
      * Sets the export-running flag.
      *
      * <p>A stopped-to-running transition creates a new run token and clears run-scoped destination
-     * suppression, recovery replay, retained search visibility, and force-abort state. Setting
+     * suppression, retained search visibility, and force-abort state. Setting
      * {@code false} invalidates the active token and clears run-scoped destination state; Stop
      * worker cleanup retains the frozen index-name snapshot until shutdown completes.</p>
      *
@@ -278,7 +277,6 @@ public final class RuntimeConfig {
                 exportStarting = false;
                 fileExportDisabledForCurrentRun = false;
                 databaseDisabledForCurrentRun = false;
-                searchRecoveryReplay = false;
                 if (!exportStopping) {
                     clearExportStopForceAbort();
                     clearResolvedIndexNamesForCurrentRun();
@@ -288,7 +286,6 @@ public final class RuntimeConfig {
                 exportRunning = true;
                 fileExportDisabledForCurrentRun = false;
                 databaseDisabledForCurrentRun = false;
-                searchRecoveryReplay = false;
                 retainSearchStatsVisibility = false;
                 clearExportStopForceAbort();
             } else {
@@ -309,7 +306,6 @@ public final class RuntimeConfig {
             exportRunning = false;
             exportStarting = false;
             exportStopping = false;
-            searchRecoveryReplay = false;
             activeExportRun.set(ExportRunToken.invalid());
             lastInvalidatedExportRun.set(ExportRunToken.invalid());
             exportRunGeneration.set(0L);
@@ -459,27 +455,6 @@ public final class RuntimeConfig {
     /** True when the search database destination has been suppressed for the active export run. */
     public static boolean isOpenSearchDisabledForCurrentRun() {
         return isDatabaseDisabledForCurrentRun();
-    }
-
-    /**
-     * Marks a database-only snapshot replay after destination recovery.
-     *
-     * <p>While active, snapshot documents are rebuilt for a replaced or emptied search cluster but
-     * are not appended to Files a second time. The flag is run-scoped and cleared by Stop.</p>
-     *
-     * @param active {@code true} while recovery replay owns snapshot production
-     */
-    public static void setSearchRecoveryReplay(boolean active) {
-        searchRecoveryReplay = exportRunning && active;
-    }
-
-    /**
-     * Returns whether a database-only recovery replay is active.
-     *
-     * @return {@code true} while recovered indexes are being reseeded
-     */
-    public static boolean isSearchRecoveryReplay() {
-        return searchRecoveryReplay;
     }
 
     /**

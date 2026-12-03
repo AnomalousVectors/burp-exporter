@@ -15,8 +15,7 @@
  *       held through delivery; the prepared queue also has a count bound. Used by Proxy
  *       History, Sitemap initial, Findings backlog, and Proxy WebSocket historic snapshots.</li>
  *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotMemoryBudget} also admits
- *       periodic Sitemap/Findings batches, Repeater document preparation, search recovery replay
- *       and streaming preparation.
+ *       periodic Sitemap/Findings batches, Repeater document preparation and streaming preparation.
  *       Direct batches hold reservations through delivery; streaming transfers retention to
  *       bounded traffic queue/spill ownership. Observer turns never wait for capacity.</li>
  *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotFlushExecutor} owns the

@@ -50,7 +50,7 @@ public final class FileExportService {
      * Emits one prepared document to all enabled file formats.
      *
      * <p>Safe to call from any thread. Performs synchronous disk I/O and updates file and traffic
-     * counters. No-op when file export, recovery replay, or the originating run disallows the
+     * counters. No-op when file export or the originating run disallows the
      * write; write and integrity failures are recorded and logged rather than thrown.</p>
      *
      * @param document prepared document to append; {@code null} is ignored
@@ -58,7 +58,6 @@ public final class FileExportService {
     public static void emit(PreparedExportDocument document) {
         if (document == null
                 || !RuntimeConfig.isAnyFileExportEnabled()
-                || RuntimeConfig.isSearchRecoveryReplay()
                 || !ExportRunContext.allowsRunMutation()) {
             return;
         }
@@ -133,7 +132,7 @@ public final class FileExportService {
      *
      * <p>Safe to call from any thread. Performs synchronous disk I/O and updates file and traffic
      * counters. All documents must target the same logical index as the first entry. No-op when
-     * file export, recovery replay, or the originating run disallows the write; failures are
+     * file export or the originating run disallows the write; failures are
      * recorded and logged rather than thrown.</p>
      *
      * @param documents non-null prepared documents for one logical index; empty is ignored
@@ -142,7 +141,6 @@ public final class FileExportService {
         if (documents == null
                 || documents.isEmpty()
                 || !RuntimeConfig.isAnyFileExportEnabled()
-                || RuntimeConfig.isSearchRecoveryReplay()
                 || !ExportRunContext.allowsRunMutation()) {
             return;
         }

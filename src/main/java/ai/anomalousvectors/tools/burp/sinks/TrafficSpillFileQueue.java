@@ -13,6 +13,8 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
+import java.util.List;
+import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
@@ -79,7 +81,11 @@ final class TrafficSpillFileQueue {
     private static final TypeReference<Map<String, Object>> DOC_TYPE = new TypeReference<>() { };
 
     // Release the committed reservation, never a length changed by another filesystem actor.
-    private record SpillFile(Path path, long allocatedBytes) { }
+    private record SpillFile(Path path, long allocatedBytes, TrafficQueueEntry.FileReceipt fileReceipt) {
+        private SpillFile(Path path, long allocatedBytes) {
+            this(path, allocatedBytes, new TrafficQueueEntry.FileReceipt());
+        }
+    }
 
     private final Path directory;
     private final String projectId;
@@ -171,7 +177,7 @@ final class TrafficSpillFileQueue {
         if (entry == null || entry.prepared() == null) {
             return OfferResult.FAILED;
         }
-        return offerPayload(buildPayload(buildSpillEnvelope(entry.prepared())), ownerActive);
+        return offerPayload(buildPayload(buildSpillEnvelope(entry.prepared())), ownerActive, entry.fileReceipt());
     }
 
     private OfferResult offerPayload(byte[] payload) {
@@ -179,6 +185,11 @@ final class TrafficSpillFileQueue {
     }
 
     private OfferResult offerPayload(byte[] payload, java.util.function.BooleanSupplier ownerActive) {
+        return offerPayload(payload, ownerActive, new TrafficQueueEntry.FileReceipt());
+    }
+
+    private OfferResult offerPayload(byte[] payload, java.util.function.BooleanSupplier ownerActive,
+            TrafficQueueEntry.FileReceipt fileReceipt) {
         if (payload == null || payload.length == 0) {
             return OfferResult.FAILED;
         }
@@ -236,7 +247,7 @@ final class TrafficSpillFileQueue {
                     throw e;
                 }
             }
-            files.addLast(new SpillFile(target, payload.length));
+            files.addLast(new SpillFile(target, payload.length, fileReceipt));
             totalBytes += payload.length;
             return OfferResult.QUEUED;
         } catch (DiskSpaceGuard.LowDiskSpaceException e) {
@@ -338,12 +349,14 @@ final class TrafficSpillFileQueue {
         lock.lock();
         try {
             while (ownerActive.getAsBoolean() && !files.isEmpty()) {
-                byte[] payload = readAndRemoveSpill(files.removeFirst());
+                SpillFile file = files.removeFirst();
+                byte[] payload = readAndRemoveSpill(file);
                 if (payload == null) {
                     continue;
                 }
                 try {
-                    return extractEntry(payload);
+                    TrafficQueueEntry entry = extractEntry(payload);
+                    return TrafficQueueEntry.fromPrepared(entry.prepared(), file.fileReceipt());
                 } catch (IOException | JacksonException e) {
                     recordReadDrop("spill_parse_failed", "parse_failed", e);
                 }
@@ -352,6 +365,41 @@ final class TrafficSpillFileQueue {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Emits a bounded Files slice without dequeuing or releasing database-pending spill. */
+    int emitPendingFiles(int maxItems, long maxBytes, java.util.function.BooleanSupplier ownerActive) {
+        List<SpillFile> selected = new ArrayList<>();
+        long selectedBytes = 0L;
+        lock.lock();
+        try {
+            for (SpillFile file : files) {
+                if (!ownerActive.getAsBoolean()) break;
+                if (!file.fileReceipt().pending()) continue;
+                if (selected.size() >= maxItems || (!selected.isEmpty()
+                        && selectedBytes + file.allocatedBytes() > maxBytes)) break;
+                selected.add(file);
+                selectedBytes += file.allocatedBytes();
+            }
+        } finally {
+            lock.unlock();
+        }
+        int emitted = 0;
+        for (SpillFile file : selected) {
+            if (!ownerActive.getAsBoolean()) break;
+            try {
+                TrafficQueueEntry entry = extractEntry(Files.readAllBytes(file.path()));
+                if (!ownerActive.getAsBoolean()) break;
+                entry = TrafficQueueEntry.fromPrepared(entry.prepared(), file.fileReceipt());
+                if (TrafficExportQueue.isDocumentCurrentlyEnabled(entry.document())) {
+                    TrafficQueueEntry.emitFiles(List.of(entry));
+                    emitted++;
+                }
+            } catch (IOException | JacksonException failure) {
+                if (ownerActive.getAsBoolean()) logFailure("files_read_failed", failure);
+            }
+        }
+        return emitted;
     }
 
     private byte[] readAndRemoveSpill(SpillFile file) {

@@ -1,89 +1,86 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mockStatic;
 
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
-import ai.anomalousvectors.tools.burp.utils.Logger;
-import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
-import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 
-/** Tests authorization-recovery replay lifetime independently of the production watchdog period. */
+/** Verifies index revalidation preserves startup/source ownership after authorization returns. */
 class SearchRecoveryBootstrapTest {
-
-    private final CountDownLatch releaseReplay = new CountDownLatch(1);
-    private final CountDownLatch watchdogElapsed = new CountDownLatch(1);
-    private final ExecutorService replayExecutor = Executors.newSingleThreadExecutor();
-    private final Logger.LogListener watchdogListener = (level, message) -> {
-        if ("WARN".equals(level) && message.contains("phase=snapshot_replay waitedMs=20 ")) {
-            watchdogElapsed.countDown();
-        }
-    };
-
-    @AfterEach
-    void resetRuntime() throws InterruptedException {
-        releaseReplay.countDown();
-        ExportRunToken token = RuntimeConfig.currentExportRunToken();
-        RuntimeConfig.setExportRunning(false);
-        StartupSnapshotCoordinator.cancelRun(token);
-        replayExecutor.shutdownNow();
-        try {
-            // The outer replay finally block must finish before resetting run-global flags.
-            assertThat(replayExecutor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
-            assertThat(StartupSnapshotCoordinator.awaitIdle(token, 2_000L)).isTrue();
+    @ParameterizedTest
+    @ValueSource(strings = {"CREATED", "EXISTS", "FAILED"})
+    void indexOutcomeDoesNotRestartSourceSnapshots(String status) {
+        var previous = RuntimeConfig.getState();
+        try (var indexes = mockStatic(SearchSink.class);
+                var settings = mockStatic(SettingsIndexReporter.class);
+                var findings = mockStatic(FindingsIndexReporter.class);
+                var sitemap = mockStatic(SitemapIndexReporter.class);
+                var history = mockStatic(ProxyHistoryIndexReporter.class);
+                var sockets = mockStatic(ProxyWebSocketIndexReporter.class);
+                var repeater = mockStatic(RepeaterTabsIndexReporter.class)) {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("proxy_history", "repeater_tabs"));
+            var outcome = SearchSink.IndexResult.Status.valueOf(status);
+            indexes.when(() -> SearchSink.createSelectedIndexes(anyString(), any(),
+                    any(ai.anomalousvectors.tools.burp.utils.search.SearchAuth.class),
+                    any(java.util.function.BooleanSupplier.class)))
+                    .thenReturn(List.of(new SearchSink.IndexResult(
+                            "traffic", "tool-burp-traffic", outcome, "test detail")));
+            var result = SearchRecoveryBootstrap.ensureSelectedIndexes(
+                    "https://opensearch.url:9200", RuntimeConfig.currentExportRunToken());
+            assertThat(result.ready()).isEqualTo(outcome != SearchSink.IndexResult.Status.FAILED);
+            settings.verifyNoInteractions();
+            findings.verifyNoInteractions();
+            sitemap.verifyNoInteractions();
+            history.verifyNoInteractions();
+            sockets.verifyNoInteractions();
+            repeater.verifyNoInteractions();
         } finally {
-            Logger.unregisterListener(watchdogListener);
-            StartupSnapshotCoordinator.resetForTests();
-            RuntimeConfig.resetExportRunForTests();
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previous);
         }
     }
 
     @Test
-    void replayFlagRemainsSetBeyondWatchdogUntilCoordinatorCompletes() throws Exception {
-        RuntimeConfig.setExportRunning(true);
-        ExportRunToken token = RuntimeConfig.currentExportRunToken();
-        CountDownLatch replayStarted = new CountDownLatch(1);
-        Logger.registerListener(watchdogListener);
-
-        Future<Boolean> replay = replayExecutor.submit(() ->
-                SearchRecoveryBootstrap.runReplayWithWatchdog(
-                        token,
-                        20L,
-                        () -> StartupSnapshotCoordinator.submit(
-                                StartupSnapshotCoordinator.Lane.FINDINGS,
-                                token,
-                                "test-replay",
-                                () -> {
-                                    replayStarted.countDown();
-                                    awaitRelease();
-                                }),
-                        () -> true));
-
-        assertThat(replayStarted.await(2, TimeUnit.SECONDS)).isTrue();
-        assertThat(watchdogElapsed.await(2, TimeUnit.SECONDS))
-                .as("The watchdog must actually fire while replay is held").isTrue();
-        assertThat(replay.isDone()).isFalse();
-        assertThat(RuntimeConfig.isSearchRecoveryReplay()).isTrue();
-
-        releaseReplay.countDown();
-
-        assertThat(replay.get(2, TimeUnit.SECONDS)).isTrue();
-        assertThat(RuntimeConfig.isSearchRecoveryReplay()).isFalse();
+    void stoppedRunNeverCreatesIndexes() {
+        var token = RuntimeConfig.currentExportRunToken();
+        RuntimeConfig.setExportRunning(false);
+        try (var indexes = mockStatic(SearchSink.class)) {
+            assertThat(SearchRecoveryBootstrap.ensureSelectedIndexes(
+                    "https://opensearch.url:9200", token).ready()).isFalse();
+            indexes.verifyNoInteractions();
+        }
     }
 
-    private void awaitRelease() {
-        try {
-            releaseReplay.await();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+    @Test
+    void stopDuringRevalidationCannotResumeRetiredWork() {
+        var previous = RuntimeConfig.getState();
+        try (var indexes = mockStatic(SearchSink.class)) {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("proxy"));
+            var token = RuntimeConfig.currentExportRunToken();
+            AtomicInteger calls = new AtomicInteger();
+            indexes.when(() -> SearchSink.createSelectedIndexes(anyString(), any(),
+                    any(ai.anomalousvectors.tools.burp.utils.search.SearchAuth.class),
+                    any(java.util.function.BooleanSupplier.class)))
+                    .thenAnswer(invocation -> {
+                        calls.incrementAndGet();
+                        RuntimeConfig.setExportRunning(false);
+                        return List.of();
+                    });
+            assertThat(SearchRecoveryBootstrap.ensureSelectedIndexes(
+                    "https://opensearch.url:9200", token).ready()).isFalse();
+            assertThat(calls).hasValue(1);
+        } finally {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previous);
         }
     }
 }

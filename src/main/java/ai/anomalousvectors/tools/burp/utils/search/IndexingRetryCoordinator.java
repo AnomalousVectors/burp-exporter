@@ -101,7 +101,6 @@ public final class IndexingRetryCoordinator {
     private volatile long authorizationPausedAtMs;
     private volatile long nextAuthorizationProbeAtMs;
     private volatile String authorizationFailureDetail = "";
-    private volatile String healthyClusterUuid = "";
     private volatile Thread drainThread;
     private volatile String lastDrainBaseUrl = "";
     private final Object drainThreadLock = new Object();
@@ -113,8 +112,6 @@ public final class IndexingRetryCoordinator {
             IndexingRetryCoordinator::testConnectionWithRuntimeConfig;
     private volatile RecoveryPreparer recoveryPreparer =
             SearchRecoveryBootstrap::ensureSelectedIndexes;
-    private volatile SnapshotReplayer snapshotReplayer =
-            SearchRecoveryBootstrap::replaySelectedSnapshots;
 
     @FunctionalInterface
     interface AuthorizationProbe {
@@ -134,25 +131,12 @@ public final class IndexingRetryCoordinator {
          * Revalidates selected indexes after authorization returns.
          *
          * @param baseUrl effective destination URL
-         * @param identityChanged whether the reachable cluster identity differs from preflight
          * @param token export run that owns the recovery attempt
          * @return non-null recovery preparation result
          */
         SearchRecoveryBootstrap.RecoveryPreparation prepare(
                 String baseUrl,
-                boolean identityChanged,
                 ExportRunToken token);
-    }
-
-    @FunctionalInterface
-    interface SnapshotReplayer {
-        /**
-         * Replays selected snapshots for the owning export run.
-         *
-         * @param token export run that owns replay
-         * @return {@code true} when replay reaches its quiescent completion boundary
-         */
-        boolean replay(ExportRunToken token);
     }
 
     /** Captured before failure processing; final discard invalidates all prior admissions. */
@@ -238,7 +222,7 @@ public final class IndexingRetryCoordinator {
             return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
         }
         ensureDrainThreadStarted();
-        if (isAuthorizationRecoveryPaused() && !RuntimeConfig.isSearchRecoveryReplay()) {
+        if (isAuthorizationRecoveryPaused()) {
             offerAllAccountingDrops(ownership, document.indexName(), document.indexKey(), List.of(document));
             if (isRetryOwnershipCurrent(ownership)) postAuthorizationPauseStatus();
             return new SearchClientWrapper.SingleDocPushResult(
@@ -416,7 +400,7 @@ public final class IndexingRetryCoordinator {
             return transientFailureResult(documents.size(), "search_destination_not_ready");
         }
         ensureDrainThreadStarted();
-        if (isAuthorizationRecoveryPaused() && !RuntimeConfig.isSearchRecoveryReplay()) {
+        if (isAuthorizationRecoveryPaused()) {
             offerAllAccountingDrops(ownership, indexName, indexKey, documents);
             if (isRetryOwnershipCurrent(ownership)) postAuthorizationPauseStatus();
             return transientFailureResult(documents.size(), "authorization_recovery_paused");
@@ -566,8 +550,6 @@ public final class IndexingRetryCoordinator {
             authorizationPausedAtMs = 0L;
             nextAuthorizationProbeAtMs = 0L;
             authorizationFailureDetail = "";
-            healthyClusterUuid = "";
-            RuntimeConfig.setSearchRecoveryReplay(false);
             lastOutageLogTime = 0;
             lastDrainBaseUrl = "";
             BulkRateLimitBackoff.clear();
@@ -988,21 +970,6 @@ public final class IndexingRetryCoordinator {
     }
 
     /**
-     * Records the healthy cluster identity observed during Start preflight.
-     *
-     * <p>Blank identities are ignored because Serverless and some proxies do not expose
-     * {@code cluster_uuid}.</p>
-     *
-     * @param clusterUuid root-response cluster UUID
-     */
-    public void recordHealthyClusterIdentity(String clusterUuid) {
-        String normalized = normalizeClusterUuid(clusterUuid);
-        if (!normalized.isBlank()) {
-            healthyClusterUuid = normalized;
-        }
-    }
-
-    /**
      * Contributes a live chunked-bulk 401/403 to the shared authorization-failure threshold.
      *
      * <p>Prepared snapshot paths already flow through this coordinator. Traffic's chunked sender
@@ -1047,21 +1014,16 @@ public final class IndexingRetryCoordinator {
      *
      * @param probe replacement credential probe, or {@code null} for production behavior
      * @param preparer replacement index preparer, or {@code null} for production behavior
-     * @param replayer replacement snapshot replayer, or {@code null} for production behavior
      */
     void setAuthorizationRecoveryHooksForTests(
             AuthorizationProbe probe,
-            RecoveryPreparer preparer,
-            SnapshotReplayer replayer) {
+            RecoveryPreparer preparer) {
         authorizationProbe = probe == null
                 ? IndexingRetryCoordinator::testConnectionWithRuntimeConfig
                 : probe;
         recoveryPreparer = preparer == null
                 ? SearchRecoveryBootstrap::ensureSelectedIndexes
                 : preparer;
-        snapshotReplayer = replayer == null
-                ? SearchRecoveryBootstrap::replaySelectedSnapshots
-                : replayer;
     }
 
     /**
@@ -1152,12 +1114,11 @@ public final class IndexingRetryCoordinator {
             return;
         }
 
-        String currentUuid = normalizeClusterUuid(status.clusterUuid());
-        boolean identityChanged = !healthyClusterUuid.isBlank()
-                && !currentUuid.isBlank()
-                && !healthyClusterUuid.equals(currentUuid);
         SearchRecoveryBootstrap.RecoveryPreparation preparation =
-                recoveryPreparer.prepare(baseUrl, identityChanged, token);
+                recoveryPreparer.prepare(baseUrl, token);
+        if (!RuntimeConfig.isExportRunActive(token) || !authorizationRecoveryPaused.get()) {
+            return;
+        }
         if (!preparation.ready()) {
             authorizationFailureDetail = DiagnosticText.singleLine(preparation.detail(), 180);
             scheduleNextAuthorizationProbe(attempt);
@@ -1169,16 +1130,6 @@ public final class IndexingRetryCoordinator {
             postAuthorizationPauseStatus();
             return;
         }
-        if (preparation.replayRequired() && !snapshotReplayer.replay(token)) {
-            authorizationFailureDetail = "selected snapshot replay did not quiesce";
-            scheduleNextAuthorizationProbe(attempt);
-            postAuthorizationPauseStatus();
-            return;
-        }
-
-        if (!currentUuid.isBlank()) {
-            healthyClusterUuid = currentUuid;
-        }
         long pausedMs = Math.max(0L, System.currentTimeMillis() - authorizationPausedAtMs);
         authorizationRecoveryPaused.set(false);
         authorizationProbeAttempts.set(0);
@@ -1189,8 +1140,6 @@ public final class IndexingRetryCoordinator {
         outageMode.set(false);
         Logger.logInfoPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
                 + " Authorization recovery completed: pausedMs=" + pausedMs
-                + " clusterIdentityChanged=" + identityChanged
-                + " snapshotReplay=" + preparation.replayRequired()
                 + " retainedRetryDocs=" + queue.totalSize() + ".");
         ControlStatusBridge.post(runningDestinationStatus());
     }
@@ -1230,10 +1179,6 @@ public final class IndexingRetryCoordinator {
             return "authorization rejected";
         }
         return DiagnosticText.singleLine(status.message(), 180);
-    }
-
-    private static String normalizeClusterUuid(String clusterUuid) {
-        return clusterUuid == null ? "" : clusterUuid.trim();
     }
 
     private boolean handlePersistentDestinationFailure(

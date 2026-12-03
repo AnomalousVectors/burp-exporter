@@ -2046,8 +2046,7 @@ public final class StatsPanel extends JPanel {
                 "<b>Paused …</b> (yellow) means authorization recovery is active: queued retry and",
                 "live-traffic work is retained while automatic probes use increasing backoff.",
                 "Successful probes revalidate selected indexes before resuming.",
-                "If the cluster identity changed or indexes were recreated, reproducible snapshots",
-                "are replayed to the database without duplicating Files output.",
+                "Pending database writes resume after revalidation.",
                 "<b>No</b> uses the default value style when authorization is healthy."));
         tooltips.put("Database Exported Size", Tooltips.htmlRaw(
                 "Estimated total bulk bytes successfully indexed to the search database this session."));
@@ -2217,7 +2216,7 @@ public final class StatsPanel extends JPanel {
                 "to <b>2</b> after success or soft-outage clear, and may rise to <b>3</b> when a",
                 "healthy success streak shows unused headroom."));
         tooltips.put("Snapshot Build-Ahead", Tooltips.htmlRaw(
-                "Shared estimated memory for startup/periodic snapshots, recovery replay and",
+                "Shared estimated memory for startup/periodic snapshots and",
                 "stream preparation, against a 64 MiB / 1,024-unit admission envelope.",
                 "Direct batches retain reservations through delivery; streaming transfers",
                 "ownership to the separately bounded Traffic Queue or Spill after preparation.",

@@ -9,7 +9,7 @@
  *   <li>Shared HTTP document construction, body decoding and omission policies, parameter
  *       integrity diagnostics, and source-attributed delivery accounting.</li>
  *   <li>Bounded traffic queuing and spill, file append integrity, and database index validation
- *       and snapshot replay through {@link SearchRecoveryBootstrap}.</li>
+ *       and destination revalidation through {@link SearchRecoveryBootstrap}.</li>
  * </ul>
  *
  * <p>Native Proxy callbacks capture live Proxy traffic with its own listener metadata; general HTTP

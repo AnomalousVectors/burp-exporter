@@ -1284,7 +1284,6 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 disableDatabaseForCurrentRun(reason + " Files export will continue.");
                 databaseEnabled = false;
             } else {
-                IndexingRetryCoordinator.getInstance().recordHealthyClusterIdentity(preflight.clusterUuid());
             }
 
             if (databaseEnabled) {

@@ -4,6 +4,7 @@ import static ai.anomalousvectors.tools.burp.testutils.Reflect.callStatic;
 import static ai.anomalousvectors.tools.burp.testutils.Reflect.getStatic;
 
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -173,9 +174,15 @@ class RepeaterTabsIndexReporterTest {
     }
 
     private static HttpRequestResponse capturedStartupFixture() throws Exception {
+        HttpRequestResponse exchange = capturedStartupFixture("slot-preparation");
+        assertThat(RepeaterTabsIndexReporter.capturedItemCount()).isEqualTo(1);
+        return exchange;
+    }
+
+    private static HttpRequestResponse capturedStartupFixture(String slot) throws Exception {
         Field selection = RepeaterTabsIndexReporter.class.getDeclaredField("currentStartupSelectionMetadata");
         selection.setAccessible(true);
-        Object metadata = repeaterTabMetadata("Tab", "Group", "slot-preparation");
+        Object metadata = repeaterTabMetadata("Tab", "Group", slot);
         HttpRequestResponse exchange = repeaterRequestResponseWithResponse(
                 "GET /tab HTTP/1.1\r\nHost: example.test\r\n\r\n",
                 "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx");
@@ -190,8 +197,134 @@ class RepeaterTabsIndexReporterTest {
             }
             RepeaterTabsIndexReporter.captureFromEditorContext(context, exchange, "request_editor", null);
         });
-        assertThat(RepeaterTabsIndexReporter.capturedItemCount()).isEqualTo(1);
         return exchange;
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"accepted", "refused_once", "refused_twice", "uncertain"})
+    void admissionRetriesOnlyDefiniteRefusalsAndReleasesCapturedPayloads(String scenario) throws Exception {
+        ConfigState.State previous = RuntimeConfig.getState();
+        try (var queue = org.mockito.Mockito.mockStatic(TrafficExportQueue.class,
+                org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater_tabs"));
+            capturedStartupFixture();
+            RepeaterTabsIndexReporter.closeCaptureWindowForCurrentRun();
+            List<PreparedExportDocument> attempts = new ArrayList<>();
+            queue.when(() -> TrafficExportQueue.offerPreparedForRun(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                    .thenAnswer(invocation -> {
+                        assertThat(SwingUtilities.isEventDispatchThread()).isFalse();
+                        attempts.add(invocation.getArgument(0));
+                        if ("uncertain".equals(scenario)) throw new IllegalStateException("uncertain admission");
+                        return "accepted".equals(scenario)
+                                || ("refused_once".equals(scenario) && attempts.size() == 2);
+                    });
+            RepeaterTabsIndexReporter.pushSnapshotNow();
+            assertThat(attempts).hasSize(scenario.startsWith("refused") ? 2 : 1);
+            assertThat(attempts.stream().map(document -> document.operationId()).distinct()).hasSize(1);
+            assertThat(attempts).allSatisfy(document ->
+                    assertThat(document.trafficRouteKey()).isEqualTo(TrafficRouteBucket.fromToolType("REPEATER_TABS").key()));
+            Map<?, ?> captures = getStaticMap("captured");
+            Object payload = ai.anomalousvectors.tools.burp.testutils.Reflect.get(
+                    captures.values().iterator().next(), "payload", Object.class);
+            AtomicReference<?> exchange = ai.anomalousvectors.tools.burp.testutils.Reflect.get(
+                    payload, "exchange", AtomicReference.class);
+            assertThat(exchange.get()).isNull();
+            int count = attempts.size();
+            for (int repeat = 0; repeat < 5; repeat++) RepeaterTabsIndexReporter.pushSnapshotNow();
+            assertThat(attempts).hasSize(count);
+        } finally {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previous);
+        }
+    }
+
+    @Test
+    void initialSetFinishesBeforeOneRetryPass() throws Exception {
+        ConfigState.State previous = RuntimeConfig.getState();
+        try (var queue = org.mockito.Mockito.mockStatic(TrafficExportQueue.class,
+                org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater_tabs"));
+            capturedStartupFixture("first");
+            capturedStartupFixture("second");
+            RepeaterTabsIndexReporter.closeCaptureWindowForCurrentRun();
+            List<String> attempts = new ArrayList<>();
+            queue.when(() -> TrafficExportQueue.offerPreparedForRun(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                    .thenAnswer(invocation -> {
+                        PreparedExportDocument document = invocation.getArgument(0);
+                        attempts.add(document.operationId());
+                        return attempts.size() > 2;
+                    });
+            RepeaterTabsIndexReporter.pushSnapshotNow();
+            assertThat(attempts).hasSize(4);
+            assertThat(attempts.subList(0, 2)).doesNotHaveDuplicates();
+            assertThat(attempts.subList(2, 4)).containsExactlyElementsOf(attempts.subList(0, 2));
+        } finally {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previous);
+        }
+    }
+
+    private static Map<?, ?> getStaticMap(String field) {
+        return ai.anomalousvectors.tools.burp.testutils.Reflect.get(captureState(), field, Map.class);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"normal", "coalesced", "cancelled"})
+    void slicedPreparationRetriesAfterInitialSetAndHonorsCancellation(String scenario) throws Exception {
+        ConfigState.State previous = RuntimeConfig.getState();
+        try {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater_tabs"));
+            capturedStartupFixture("first");
+            capturedStartupFixture("second");
+            RepeaterTabsIndexReporter.closeCaptureWindowForCurrentRun();
+            java.util.ArrayDeque<Runnable> slices = new java.util.ArrayDeque<>();
+            List<String> attempts = new ArrayList<>();
+            try (var coordinator = org.mockito.Mockito.mockStatic(StartupSnapshotCoordinator.class,
+                    org.mockito.Mockito.CALLS_REAL_METHODS);
+                    var queue = org.mockito.Mockito.mockStatic(TrafficExportQueue.class,
+                            org.mockito.Mockito.CALLS_REAL_METHODS)) {
+                coordinator.when(() -> StartupSnapshotCoordinator.nextSliceItemCount(
+                        StartupSnapshotCoordinator.Lane.REPEATER_TABS)).thenReturn(1);
+                coordinator.when(() -> StartupSnapshotCoordinator.submit(
+                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any()))
+                        .thenAnswer(invocation -> {
+                            slices.add(invocation.getArgument(3));
+                            return null;
+                        });
+                queue.when(() -> TrafficExportQueue.offerPreparedForRun(
+                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                        .thenAnswer(invocation -> {
+                            PreparedExportDocument document = invocation.getArgument(0);
+                            attempts.add(document.operationId());
+                            if ("coalesced".equals(scenario) && attempts.size() == 1) {
+                                callStatic(RepeaterTabsIndexReporter.class, "requestPreparation");
+                            }
+                            return attempts.size() > 2;
+                        });
+                callStatic(RepeaterTabsIndexReporter.class, "requestPreparation");
+                int count = 0;
+                while (!slices.isEmpty()) {
+                    assertThat(++count).isLessThan(20);
+                    slices.remove().run();
+                    if ("cancelled".equals(scenario) && attempts.size() == 2) {
+                        RuntimeConfig.setExportRunning(false);
+                        RepeaterTabsIndexReporter.clearRunState();
+                    }
+                }
+                assertThat(attempts).hasSize("cancelled".equals(scenario) ? 2 : 4);
+                assertThat(attempts.subList(0, 2)).doesNotHaveDuplicates();
+                if (!"cancelled".equals(scenario)) {
+                    assertThat(attempts.subList(2, 4)).containsExactlyElementsOf(attempts.subList(0, 2));
+                }
+                assertThat(getStatic(RepeaterTabsIndexReporter.class, "preparationPass")).isNull();
+            }
+        } finally {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previous);
+        }
     }
 
     private static EditorCreationContext repeaterEditorContext() {
@@ -331,7 +464,14 @@ class RepeaterTabsIndexReporterTest {
             Set<?> queued = ai.anomalousvectors.tools.burp.testutils.Reflect.get(captureState(), "queued", Set.class);
             assertThat(queued).isEmpty();
 
-            callStatic(RepeaterTabsIndexReporter.class, "queueForCurrentRun", captureState(), item);
+            AtomicReference<?> retiredPayload = ai.anomalousvectors.tools.burp.testutils.Reflect.get(
+                    ai.anomalousvectors.tools.burp.testutils.Reflect.get(item, "payload", Object.class),
+                    "exchange", AtomicReference.class);
+            assertThat(retiredPayload.get()).isNull();
+            Object freshItem = constructor.newInstance("slot-1", "fingerprint",
+                    scopedRepeaterRequestResponse("https://example.test/tab"), 3L, "Tab", null);
+            put.invoke(capturedField.get(captureState()), "slot-1", freshItem);
+            callStatic(RepeaterTabsIndexReporter.class, "queueForCurrentRun", captureState(), freshItem);
             assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
         } finally {
             release.countDown();
