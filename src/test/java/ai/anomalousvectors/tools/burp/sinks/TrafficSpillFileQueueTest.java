@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -29,6 +31,46 @@ import ai.anomalousvectors.tools.burp.utils.export.ExportLineCodec;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
 
 class TrafficSpillFileQueueTest {
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cleanupRetainsFilesWhenOwnershipExpiresDuringRead(boolean malformed) throws IOException {
+        Path dir = TestPathSupport.createDirectory("traffic-spill-stale-cleanup");
+        try {
+            var queue = new TrafficSpillFileQueue(dir, 10, 1_000_000);
+            assertThat(queue.offer(Map.of("id", "retained"))).isTrue();
+            if (malformed) {
+                try (var files = Files.list(dir)) {
+                    Files.writeString(files.findFirst().orElseThrow(), "{broken");
+                }
+            }
+            var checks = new AtomicInteger();
+            assertThat(queue.removeIf(entry -> true, () -> checks.incrementAndGet() == 1)).isZero();
+            assertThat(queue.size()).isEqualTo(1);
+            try (var files = Files.list(dir)) {
+                assertThat(files.count()).isEqualTo(1);
+            }
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    @Test
+    void cleanupRechecksOwnershipAfterPredicateBeforeDeleting() throws IOException {
+        Path dir = TestPathSupport.createDirectory("traffic-spill-cancel-purge");
+        try {
+            var queue = new TrafficSpillFileQueue(dir, 10, 1_000_000);
+            assertThat(queue.offer(Map.of("id", "retained"))).isTrue();
+            var ownerActive = new AtomicBoolean(true);
+            assertThat(queue.removeIf(entry -> {
+                ownerActive.set(false);
+                return true;
+            }, ownerActive::get)).isZero();
+            assertThat(queue.poll()).isEqualTo(Map.of("id", "retained"));
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
 
     @Test
     void missingQueuedFileCountsOneLossAndContinuesWithTheNextRecord() throws IOException {

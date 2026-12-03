@@ -537,6 +537,11 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     private transient boolean scopeGridListenerRegistered;
     private transient boolean buttonStylesNormalized;
     private transient boolean suppressAuthSync;
+    /** Defers publication and credential synchronization while a complete import populates controls. */
+    private transient int configurationApplicationDepth;
+    /** Coalesces acknowledgments only; runtime changes themselves remain immediate. */
+    private transient Timer configurationChangeLogTimer;
+    private transient RuntimeConfig.ExportRunToken configurationChangedRun;
     private transient boolean amazonDeploymentTypePromptShown;
     private transient Border amazonDeploymentTypeDefaultBorder;
 
@@ -1822,17 +1827,22 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      * Applies an imported state to the UI.
      *
      * <p>For custom scope, rows are applied first and then the Custom radio is selected to ensure
-     * enablement is updated on the final state. Safe to call from any thread; background callers
-     * post the update asynchronously to the EDT.</p>
+     * enablement is updated on the final state. Runtime publication and credential synchronization
+     * occur once after all controls are populated. Safe to call from any thread; background callers
+     * post the update asynchronously to the EDT. A population failure releases the application
+     * guard without publishing intermediate control values.</p>
      *
      * @param state imported configuration; must not be {@code null}
      */
     @Override
     public void onImportResult(ConfigState.State state) {
-        Runnable r = () -> {
-            if (closedForUnload.get()) {
-                return;
-            }
+        runOnEdt(() -> applyImportedState(state));
+    }
+
+    private void applyImportedState(ConfigState.State state) {
+        if (closedForUnload.get()) return;
+        configurationApplicationDepth++;
+        try {
             controller().cancelCertificateImports();
             settingsCheckbox.setSelected(state.dataSources().contains(ConfigKeys.SRC_SETTINGS));
             sitemapCheckbox.setSelected(state.dataSources().contains(ConfigKeys.SRC_SITEMAP));
@@ -1947,9 +1957,10 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
             refreshFieldsSectionsEnabled();
             refreshEnabledStates();
             applyEditionRestrictions();
-            syncSelectedAuthStateFromUi(state.uiPreferences());
-        };
-        runOnEdt(r);
+        } finally {
+            configurationApplicationDepth--;
+        }
+        syncSelectedAuthStateFromUi(state.uiPreferences());
     }
 
     /**
@@ -1985,15 +1996,38 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     }
 
     private void updateRuntimeConfig(ConfigState.UiPreferences uiPreferences) {
+        if (configurationApplicationDepth > 0 || closedForUnload.get()) return;
+        ConfigState.State previousState = RuntimeConfig.getState();
         RuntimeConfig.TrafficExportGate previousTrafficGate = RuntimeConfig.trafficExportGate();
         RuntimeConfig.updateState(uiPreferences == null ? buildCurrentState() : buildCurrentState(uiPreferences));
         RuntimeConfig.TrafficExportGate currentTrafficGate = RuntimeConfig.trafficExportGate();
         if (shouldPurgeQueuedTraffic(previousTrafficGate, currentTrafficGate)) {
-            startupExecutor.execute(() -> purgeQueuedTrafficForGate(currentTrafficGate));
+            var token = RuntimeConfig.currentExportRunToken();
+            startupExecutor.execute(() -> purgeQueuedTrafficForRun(token));
         }
         ExporterIndexStatsReporter.refreshScheduleForCurrentState();
         ProxyWebSocketLiveHandler.clearRunState();
+        if (!java.util.Objects.equals(previousState, RuntimeConfig.getState())) {
+            acknowledgeRunningConfigurationChange();
+        }
         refreshControlStatusIfExportRunning();
+    }
+
+    /** Acknowledges completed live changes without delaying application or replaying startup work. */
+    private void acknowledgeRunningConfigurationChange() {
+        if (!RuntimeConfig.isExportReady() || RuntimeConfig.isExportStopping()) return;
+        configurationChangedRun = RuntimeConfig.currentExportRunToken();
+        if (configurationChangeLogTimer == null) {
+            configurationChangeLogTimer = new Timer(300, event -> {
+                if (!closedForUnload.get() && RuntimeConfig.isExportReady()
+                        && !RuntimeConfig.isExportStopping()
+                        && RuntimeConfig.isExportRunActive(configurationChangedRun)) {
+                    Logger.logInfoPanelOnly("[Config] Configuration changes applied to the running export.");
+                }
+            });
+            configurationChangeLogTimer.setRepeats(false);
+        }
+        configurationChangeLogTimer.restart();
     }
 
     /**
@@ -2008,14 +2042,18 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 || RuntimeConfig.isExportStopping()) {
             return;
         }
-        onControlStatus(buildRunningStatusMessage(
+        String message = buildRunningStatusMessage(
                 List.of(),
                 fileSinkCheckbox.isSelected(),
-                isOpenSearchExportSelected()));
+                isOpenSearchExportSelected());
+        if (RuntimeConfig.isExportRunActive(configurationChangedRun)) {
+            message += "\nConfiguration changes applied.";
+        }
+        onControlStatus(message);
     }
 
-    private static void purgeQueuedTrafficForGate(RuntimeConfig.TrafficExportGate currentTrafficGate) {
-        int purged = TrafficExportQueue.purgeDisabledTraffic(currentTrafficGate);
+    private static void purgeQueuedTrafficForRun(RuntimeConfig.ExportRunToken token) {
+        int purged = TrafficExportQueue.purgeDisabledTraffic(token);
         if (purged > 0) {
             Logger.logInfoPanelOnly("[TrafficExportQueue] Cleared " + purged
                     + " queued document(s) after traffic export deselection.");
@@ -2038,11 +2076,13 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     }
 
     private void syncSelectedAuthStateFromUi() {
+        if (configurationApplicationDepth > 0) return;
         persistSelectedAuthSecrets();
         updateRuntimeConfig();
     }
 
     private void syncSelectedAuthStateFromUi(ConfigState.UiPreferences uiPreferences) {
+        if (configurationApplicationDepth > 0) return;
         persistSelectedAuthSecrets();
         updateRuntimeConfig(uiPreferences);
     }
@@ -4060,6 +4100,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 return;
             }
         }
+        if (configurationChangeLogTimer != null) configurationChangeLogTimer.stop();
         ConfigController current = controller;
         controller = null;
         if (current != null) {
@@ -4077,6 +4118,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      */
     @Override
     public void removeNotify() {
+        if (configurationChangeLogTimer != null) configurationChangeLogTimer.stop();
         ConfigController current = controller;
         controller = null;
         if (current != null) {

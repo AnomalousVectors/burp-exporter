@@ -70,7 +70,7 @@ class WorkerShutdownTest {
             Map.entry("sinks/SitemapIndexReporter.java", 1),
             Map.entry("sinks/TrafficExportQueue.java", 1),
             Map.entry("sinks/TrafficHttpHandlerSupport.java", 1),
-            Map.entry("ui/ConfigPanel.java", 4),
+            Map.entry("ui/ConfigPanel.java", 5),
             Map.entry("ui/controller/ConfigController.java", 2),
             Map.entry("ui/LogPanel.java", 1),
             Map.entry("ui/StatsPanel.java", 1),
@@ -106,8 +106,10 @@ class WorkerShutdownTest {
      * run-token owned, cancelled on Stop/unload, bounded by the shared Stop/unload budget, and
      * recreated for later runs. The short-lived connection-reclaim and Repeater-summary threads
      * are generation fenced; reclaim is boundedly awaited and the summary cannot publish across a
-     * cleared run. Repeater walk timers are EDT-owned and generation fenced. Config hint, Log
-     * debounce, and Stats refresh timers are EDT-owned, non-blocking, and stopped or rendered
+     * cleared run. Repeater walk timers are EDT-owned and generation fenced. Config acknowledgment
+     * timers are run-fenced and stopped on panel removal/unload; ConfigPanelConfigurationApplicationTest
+     * covers delayed callbacks after Stop, restart and unload. Config hint, Log debounce, and
+     * Stats refresh timers are EDT-owned, non-blocking, and stopped or rendered
      * harmless by panel lifecycle. EdtMonitor is snapshot-reference-counted and terminates when
      * the last snapshot exits.</p>
      *

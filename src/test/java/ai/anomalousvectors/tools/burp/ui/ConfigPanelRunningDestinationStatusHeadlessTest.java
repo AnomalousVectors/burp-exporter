@@ -28,7 +28,8 @@ class ConfigPanelRunningDestinationStatusHeadlessTest {
     private final ConfigPanel panel = createPanel();
 
     @AfterEach
-    public void tearDown() {
+    public void tearDown() throws Exception {
+        SwingUtilities.invokeAndWait(panel::closeForUnload);
         ExportReporterLifecycle.resetForTests();
     }
 

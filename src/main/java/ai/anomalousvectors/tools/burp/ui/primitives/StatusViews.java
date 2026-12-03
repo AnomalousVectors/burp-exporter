@@ -3,6 +3,7 @@ package ai.anomalousvectors.tools.burp.ui.primitives;
 import javax.swing.BorderFactory;
 import javax.swing.JPanel;
 import javax.swing.JTextArea;
+import javax.swing.text.DefaultCaret;
 import java.awt.Color;
 import java.awt.Font;
 import java.util.Objects;
@@ -21,6 +22,11 @@ public final class StatusViews {
 
     /**
      * Configures a status {@link JTextArea} for compact, monospaced, non-editable output.
+     *
+     * <p>Disables automatic caret navigation so status updates preserve the enclosing viewport.
+     * Caller must invoke on the EDT.</p>
+     *
+     * @param area status area to configure
      */
     public static void configureTextArea(JTextArea area) {
         area.setEditable(false);
@@ -30,6 +36,8 @@ public final class StatusViews {
         area.setFont(new Font("Monospaced", Font.PLAIN, 12));
         area.setRows(1);
         area.setColumns(1);
+        // Status changes must not scroll an enclosing Config viewport away from the user's controls.
+        if (area.getCaret() instanceof DefaultCaret caret) caret.setUpdatePolicy(DefaultCaret.NEVER_UPDATE);
     }
 
     /**

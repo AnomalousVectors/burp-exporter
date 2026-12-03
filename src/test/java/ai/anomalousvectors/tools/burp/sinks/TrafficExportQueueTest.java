@@ -9,6 +9,8 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
@@ -117,7 +119,7 @@ class TrafficExportQueueTest {
             TrafficExportQueue.offer(trafficDoc("Repeater"));
             TrafficExportQueueTestSupport.updateTrafficTools(List.of("proxy"));
 
-            int purged = TrafficExportQueue.purgeDisabledTraffic(RuntimeConfig.trafficExportGate());
+            int purged = TrafficExportQueue.purgeDisabledTraffic(RuntimeConfig.currentExportRunToken());
 
             assertThat(purged).isEqualTo(1);
             assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
@@ -133,6 +135,49 @@ class TrafficExportQueueTest {
 
         assertThat(accepted).isFalse();
         assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void delayedDeselectionCleanupUsesLatestSelectionForMemoryAndSpill(boolean restart)
+            throws Exception {
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("proxy"));
+            var cleanupRun = RuntimeConfig.currentExportRunToken();
+            TrafficExportQueueTestSupport.updateTrafficTools(List.of());
+            if (restart) {
+                RuntimeConfig.setExportRunning(false);
+                RuntimeConfig.setExportRunning(true);
+            }
+            TrafficExportQueueTestSupport.updateTrafficTools(List.of("proxy"));
+            assertThat(TrafficExportQueue.offerAccepted(trafficDoc("Proxy"))).isTrue();
+            ExportAdmissionController.setMemBudgetOverrideForTests(1L);
+            ExportAdmissionController.setSpillBudgetOverrideForTests(1_000_000L);
+            assertThat(TrafficExportQueue.offerAccepted(trafficDoc("Proxy"))).isTrue();
+            assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
+            assertThat(TrafficExportQueue.getCurrentSpillSize()).isEqualTo(1);
+
+            assertThat(TrafficExportQueue.purgeDisabledTraffic(cleanupRun)).isZero();
+            assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
+            assertThat(TrafficExportQueue.getCurrentSpillSize()).isEqualTo(1);
+        });
+    }
+
+    @Test
+    void deselectionCleanupStillRemovesAllDisabledMemoryAndSpillRoutes() throws Exception {
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("proxy"));
+            assertThat(TrafficExportQueue.offerAccepted(trafficDoc("Proxy"))).isTrue();
+            ExportAdmissionController.setMemBudgetOverrideForTests(1L);
+            ExportAdmissionController.setSpillBudgetOverrideForTests(1_000_000L);
+            assertThat(TrafficExportQueue.offerAccepted(trafficDoc("Proxy"))).isTrue();
+            TrafficExportQueueTestSupport.updateTrafficTools(List.of());
+
+            assertThat(TrafficExportQueue.purgeDisabledTraffic(RuntimeConfig.currentExportRunToken()))
+                    .isEqualTo(2);
+            assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+            assertThat(TrafficExportQueue.getCurrentSpillSize()).isZero();
+        });
     }
 
     @Test

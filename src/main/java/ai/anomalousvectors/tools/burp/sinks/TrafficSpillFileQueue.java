@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.function.BooleanSupplier;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.core.json.JsonFactory;
@@ -520,6 +521,11 @@ final class TrafficSpillFileQueue {
      * unreadable spill files are removed because they cannot be routed safely.</p>
      */
     int removeIf(Predicate<TrafficQueueEntry> predicate) {
+        return removeIf(predicate, () -> true);
+    }
+
+    /** Rechecks cleanup ownership after a potentially slow read, before even malformed-file removal. */
+    int removeIf(Predicate<TrafficQueueEntry> predicate, BooleanSupplier ownerActive) {
         if (predicate == null) {
             return 0;
         }
@@ -528,9 +534,13 @@ final class TrafficSpillFileQueue {
             int removed = 0;
             Iterator<SpillFile> iterator = files.iterator();
             while (iterator.hasNext()) {
+                if (!ownerActive.getAsBoolean()) break;
                 SpillFile file = iterator.next();
                 TrafficQueueEntry entry = readEntryForPurge(file.path());
-                if (entry == null || predicate.test(entry)) {
+                if (!ownerActive.getAsBoolean()) break;
+                boolean remove = entry == null || predicate.test(entry);
+                if (!ownerActive.getAsBoolean()) break;
+                if (remove) {
                     deleteSpillFile(file);
                     iterator.remove();
                     removed++;

@@ -422,32 +422,33 @@ public final class TrafficExportQueue {
     }
 
     /**
-     * Removes queued traffic whose route is no longer enabled by the current traffic gate.
+     * Removes deselected queued traffic only while its originating export run remains active.
      *
      * <p>Used for live config deselection. Stop still calls {@link #clearPendingWork()} because
-     * all queued traffic is stale after the run ends.</p>
+     * all queued traffic is stale after the run ends. Resolves the latest selection under each
+     * storage owner's lock, so delayed cleanup cannot discard newly admitted work after reselection
+     * or restart. Performs spill-file I/O; caller must invoke off the EDT.</p>
      *
-     * @param gate current runtime traffic gate
+     * @param token run captured before scheduling cleanup
      * @return number of queued or spilled documents removed
      */
-    public static int purgeDisabledTraffic(RuntimeConfig.TrafficExportGate gate) {
-        if (gate == null || !gate.anyTrafficExportEnabled()) {
-            int purged = queue.size() + spillQueue.size();
-            clearPendingWork();
-            return purged;
-        }
+    public static int purgeDisabledTraffic(RuntimeConfig.ExportRunToken token) {
         AtomicInteger purged = new AtomicInteger();
-        queue.removeIf(entry -> {
-            boolean remove = !TrafficRouteBucket.isRouteEnabled(
-                    TrafficRouteBucket.fromPrepared(entry.prepared()), gate);
-            if (remove) {
-                purged.incrementAndGet();
-            }
-            return remove;
-        });
-        purged.addAndGet(spillQueue.removeIf(entry -> !TrafficRouteBucket.isRouteEnabled(
-                TrafficRouteBucket.fromPrepared(entry.prepared()), gate)));
+        synchronized (RUN_ADMISSION) {
+            queue.removeIf(entry -> {
+                boolean remove = shouldPurgeEntry(entry, token);
+                if (remove) purged.incrementAndGet();
+                return remove;
+            });
+        }
+        purged.addAndGet(spillQueue.removeIf(entry -> shouldPurgeEntry(entry, token),
+                () -> RuntimeConfig.isExportRunActive(token)));
         return purged.get();
+    }
+
+    private static boolean shouldPurgeEntry(TrafficQueueEntry entry, RuntimeConfig.ExportRunToken token) {
+        return RuntimeConfig.isExportRunActive(token) && !TrafficRouteBucket.isRouteEnabled(
+                TrafficRouteBucket.fromPrepared(entry.prepared()), RuntimeConfig.trafficExportGate());
     }
 
     private static void startWorkerIfNeeded() {

@@ -344,6 +344,14 @@ public final class ConfigController implements AutoCloseable {
 
     private void publishImportResult(Path in, ConfigParseResult result) {
         ConfigState.State state = result.state();
+        try {
+            ui.onImportResult(state);
+        } catch (RuntimeException e) {
+            String failure = formatImportFailureStatus(e);
+            ui.onControlStatus(failure);
+            Logger.logErrorPanelOnly("[Config] " + failure);
+            return;
+        }
         String status = result.report().formatControlStatusSummary(in);
         ui.onControlStatus(status);
         for (String line : result.report().formatLogLines(20)) {
@@ -352,7 +360,6 @@ public final class ConfigController implements AutoCloseable {
         if (result.report().isEmpty()) {
             Logger.logInfoPanelOnly("[Config] Imported configuration from " + DiagnosticText.value(in.toString()) + ".");
         }
-        ui.onImportResult(state);
     }
 
     /**

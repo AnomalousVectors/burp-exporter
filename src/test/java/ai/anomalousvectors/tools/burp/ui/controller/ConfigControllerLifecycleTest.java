@@ -217,6 +217,40 @@ class ConfigControllerLifecycleTest {
     }
 
     @Test
+    void importPopulationFailureReportsFailureWithoutLoggingSuccess() throws Exception {
+        var status = new java.util.concurrent.atomic.AtomicReference<String>();
+        ConfigController.Ui ui = new ConfigController.Ui() {
+            @Override public void onFileStatus(String message) { }
+            @Override public void onDatabaseStatus(String message) { }
+            @Override public void onControlStatus(String message) { status.set(message); }
+            @Override public void onImportResult(ConfigState.State state) {
+                throw new IllegalStateException("Population fixture");
+            }
+        };
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        var controller = new ConfigController(ui, executor,
+                path -> emptyImport(mock(ConfigState.State.class)),
+                (path, json, replacement) -> {},
+                (destination, url) -> connectionStatus("unused"));
+        List<String> messages = new CopyOnWriteArrayList<>();
+        Logger.LogListener listener = (level, message) -> {
+            if (message.startsWith("[Config]")) messages.add(level + ":" + message);
+        };
+        Logger.registerListener(listener);
+        try {
+            controller.importConfigAsync(Path.of("population-failure.json"));
+            awaitWorkerCompletions(executor);
+            assertThat(status.get()).contains("Population fixture");
+            assertThat(messages).noneMatch(message -> message.contains("Imported"));
+            assertThat(messages).anyMatch(message ->
+                    message.startsWith("ERROR:") && message.contains("Population fixture"));
+        } finally {
+            controller.close();
+            Logger.unregisterListener(listener);
+        }
+    }
+
+    @Test
     void close_fencesCompletionFromTransportThatIgnoresInterruption() throws Exception {
         TestUi ui = new TestUi();
         CountDownLatch probeStarted = new CountDownLatch(1);
@@ -273,6 +307,8 @@ class ConfigControllerLifecycleTest {
 
             controller.importConfigAsync(Path.of("newer.json"));
             assertThat(ui.importApplied.await(2, TimeUnit.SECONDS)).isTrue();
+            // Application now precedes success reporting; await the rest of that EDT callback.
+            SwingUtilities.invokeAndWait(() -> {});
             assertThat(ui.controlStatus).contains("newer.json");
 
             releaseExport.countDown();
