@@ -16,11 +16,13 @@ import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.WholeFileSave;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigImportReport;
+import ai.anomalousvectors.tools.burp.utils.config.ConfigJsonMapper;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigParseResult;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionStatus;
@@ -247,6 +249,50 @@ class ConfigControllerLifecycleTest {
         } finally {
             controller.close();
             Logger.unregisterListener(listener);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"sinks\":{\"files\":{\"limits\":{\"totalGb\":1e309}}}}",
+            "{\"sinks\":{\"database\":{\"openSearch\":{\"auth\":{\"type\":\"unexpected\"}}}}}",
+            "{\"sinks\":{\"database\":{\"openSearchAmazon\":{\"auth\":{\"type\":\"None\",\"username\":\"lab\"}}}}}",
+            "{\"sinks\":{\"database\":{\"elasticsearch\":{\"auth\":{\"type\":\"unexpected\"}}}}}"
+    })
+    void invalidSinkValueKeepsItsSpecificErrorWithoutAnUnrelatedNestingHint(String json) throws Exception {
+        TestUi ui = new TestUi();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        var controller = new ConfigController(ui, executor,
+                path -> ConfigJsonMapper.parse(json),
+                (path, value, replacement) -> {},
+                (destination, url) -> connectionStatus("unused"));
+        try {
+            controller.importConfigAsync(Path.of("invalid-config.json"));
+            awaitWorkerCompletions(executor);
+            assertThat(ui.controlStatus).startsWith("Import failed:").contains("Invalid config:")
+                    .doesNotContain("Sink settings must use nested");
+            assertThat(ui.importedStates).isEmpty();
+        } finally {
+            controller.close();
+        }
+    }
+
+    @Test
+    void legacyFlatSinkErrorRetainsTheParsersSpecificNestingGuidance() throws Exception {
+        TestUi ui = new TestUi();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        var controller = new ConfigController(ui, executor,
+                path -> ConfigJsonMapper.parse("{\"sinks\":{\"openSearchEnabled\":true}}"),
+                (path, value, replacement) -> {},
+                (destination, url) -> connectionStatus("unused"));
+        try {
+            controller.importConfigAsync(Path.of("legacy-config.json"));
+            awaitWorkerCompletions(executor);
+            assertThat(ui.controlStatus).startsWith("Import failed:")
+                    .contains("must live under nested 'sinks.database'");
+            assertThat(ui.importedStates).isEmpty();
+        } finally {
+            controller.close();
         }
     }
 

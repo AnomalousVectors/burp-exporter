@@ -525,11 +525,6 @@ public final class ConfigController implements AutoCloseable {
     }
 
     private static String formatImportFailureStatus(Throwable throwable) {
-        String detail = userFacingMessage(throwable);
-        if (detail.contains("sinks.files") || detail.contains("sinks.database")) {
-            return "Import failed: Sink settings must use nested 'sinks.files' and 'sinks.database' objects "
-                    + "(for example 'sinks.database.openSearch.url'). Details: " + detail;
-        }
-        return "Import failed: " + detail;
+        return "Import failed: " + userFacingMessage(throwable);
     }
 }

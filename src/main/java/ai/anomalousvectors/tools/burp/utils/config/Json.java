@@ -971,8 +971,13 @@ public final class Json {
         if (fileLimitsNode.isObject()) {
             fileTotalCapEnabled = fileLimitsNode.path("totalEnabled").asBoolean(true);
             JsonNode totalGbNode = fileLimitsNode.get("totalGb");
-            if (totalGbNode != null && totalGbNode.isNumber()) {
-                fileTotalCapGb = totalGbNode.asDouble(ConfigState.DEFAULT_FILE_TOTAL_CAP_GB);
+            if (totalGbNode != null) {
+                if (!totalGbNode.isNumber()
+                        || !ConfigState.isValidFileTotalCapGb(totalGbNode.asDouble())) {
+                    throw new IOException("Invalid config: 'sinks.files.limits.totalGb'. "
+                            + ConfigState.FILE_TOTAL_CAP_VALIDATION_MESSAGE);
+                }
+                fileTotalCapGb = totalGbNode.asDouble();
             }
             fileDiskUsagePercentEnabled = fileLimitsNode.path("diskUsedPercentEnabled").asBoolean(true);
             JsonNode diskPercentNode = fileLimitsNode.get("maxDiskUsedPercent");

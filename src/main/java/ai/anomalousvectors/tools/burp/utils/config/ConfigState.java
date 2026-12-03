@@ -61,6 +61,13 @@ public final class ConfigState {
     /** Default total cap across exporter files under the selected root, stored as human-friendly GB. */
     public static final double DEFAULT_FILE_TOTAL_CAP_GB = 5d;
 
+    /** Smallest supported GiB cap: one byte. */
+    public static final double MIN_FILE_TOTAL_CAP_GB = 1d / 1_073_741_824d;
+
+    /** Shared validation feedback for imported and interactively entered file caps. */
+    public static final String FILE_TOTAL_CAP_VALIDATION_MESSAGE =
+            "Enter a finite positive GiB limit representing at least one byte.";
+
     /** Default advanced disk-used threshold for file export. */
     public static final int DEFAULT_FILE_MAX_DISK_USED_PERCENT = 95;
     /** Default Stats panel chart style (2 = Smooth). */
@@ -683,7 +690,12 @@ public final class ConfigState {
                 OPEN_SEARCH_TLS_VERIFY, "", "", "");
     }
 
-    /** Converts a human-friendly GB value to runtime bytes using half-up rounding. */
+    /**
+     * Converts a GiB cap to runtime bytes using half-up rounding.
+     *
+     * @param gb cap in GiB; unusable values use the default cap
+     * @return positive byte limit, saturated at {@link Long#MAX_VALUE} for larger finite caps
+     */
     public static long gbToBytes(double gb) {
         BigDecimal normalized = BigDecimal.valueOf(normalizeFileTotalCapGb(gb));
         BigDecimal bytes = normalized.multiply(GB_BYTES_DECIMAL).setScale(0, RoundingMode.HALF_UP);
@@ -693,13 +705,18 @@ public final class ConfigState {
         return bytes.longValueExact();
     }
 
-    /** Converts runtime bytes to the human-friendly GB value used in config state/export. */
+    /**
+     * Converts runtime bytes to GiB without truncating small caps to a fixed decimal scale.
+     *
+     * @param bytes positive byte limit; non-positive values use the default cap
+     * @return corresponding GiB value for configuration state and export
+     */
     public static double bytesToGb(long bytes) {
         if (bytes <= 0) {
             return DEFAULT_FILE_TOTAL_CAP_GB;
         }
         return BigDecimal.valueOf(bytes)
-                .divide(GB_BYTES_DECIMAL, 12, RoundingMode.HALF_UP)
+                .divide(GB_BYTES_DECIMAL)
                 .doubleValue();
     }
 
@@ -794,9 +811,50 @@ public final class ConfigState {
         };
     }
 
-    /** Normalizes stored file-cap GB values and falls back to the default when unset or invalid. */
+    /**
+     * Parses a decimal GiB cap without reducing its precision for display.
+     *
+     * <p>Scientific notation is accepted. Conversion never rescales the supplied exponent, and
+     * non-finite or sub-byte values are rejected before they reach runtime enforcement.</p>
+     *
+     * @param raw decimal input, optionally surrounded by whitespace
+     * @return finite GiB limit representing at least one byte
+     * @throws IllegalArgumentException when input is absent, malformed, non-finite or below one byte
+     */
+    public static double parseFileTotalCapGb(String raw) {
+        double value;
+        try {
+            value = new BigDecimal(raw == null ? "" : raw.trim()).doubleValue();
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(FILE_TOTAL_CAP_VALIDATION_MESSAGE, e);
+        }
+        if (!isValidFileTotalCapGb(value)) {
+            throw new IllegalArgumentException(FILE_TOTAL_CAP_VALIDATION_MESSAGE);
+        }
+        return value;
+    }
+
+    /**
+     * Returns whether a GiB cap is finite and represents at least one byte.
+     *
+     * @param value candidate cap in GiB
+     * @return whether byte conversion can enforce a positive limit
+     */
+    public static boolean isValidFileTotalCapGb(double value) {
+        return Double.isFinite(value) && value >= MIN_FILE_TOTAL_CAP_GB;
+    }
+
+    /**
+     * Normalizes stored caps defensively, retaining only finite values of at least one byte.
+     *
+     * <p>Import and UI boundaries validate before constructing state, so invalid external input
+     * receives feedback rather than silently selecting this defensive fallback.</p>
+     *
+     * @param raw candidate cap in GiB
+     * @return valid cap, or {@link #DEFAULT_FILE_TOTAL_CAP_GB} when unusable
+     */
     public static double normalizeFileTotalCapGb(double raw) {
-        return raw > 0d ? raw : DEFAULT_FILE_TOTAL_CAP_GB;
+        return isValidFileTotalCapGb(raw) ? raw : DEFAULT_FILE_TOTAL_CAP_GB;
     }
 
     /** Normalizes config data-source ids to lowercase. */

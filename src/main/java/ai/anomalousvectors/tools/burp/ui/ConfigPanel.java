@@ -14,7 +14,6 @@ import java.io.ObjectInputStream;
 import java.io.Serial;
 import java.lang.reflect.InvocationTargetException;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -238,6 +237,9 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     private final ButtonGroup fileFormatGroup = new ButtonGroup();
     private final JCheckBox fileTotalCapCheckbox = new Tooltips.HtmlCheckBox("", true);
     private final JTextField fileTotalCapField = new AutoSizingTextField("10");
+    private final JLabel fileTotalCapValidationIndicator = new Tooltips.HtmlLabel("");
+    /** Last valid UI cap, retained while incomplete or invalid edits remain visible. EDT-owned. */
+    private double lastValidFileTotalCapGb = ConfigState.DEFAULT_FILE_TOTAL_CAP_GB;
     private final JCheckBox fileDiskUsagePercentCheckbox = new Tooltips.HtmlCheckBox("", true);
     private final JTextField fileDiskUsagePercentField = new AutoSizingTextField("95");
 
@@ -730,6 +732,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         refreshEnabledStates();
         applyEditionRestrictions();
         refreshIndexNameBaseValidationState();
+        refreshFileTotalCapValidationState();
     }
 
     /**
@@ -1093,6 +1096,11 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         }
         RuntimeConfig.ExportRunToken runToken = RuntimeConfig.currentExportRunToken();
         boolean filesSelected = fileSinkCheckbox.isSelected();
+        if (filesSelected && fileTotalCapCheckbox.isSelected() && !isFileTotalCapInputValid()) {
+            abortStartOnEdt("fix the total file cap: "
+                    + ConfigState.FILE_TOTAL_CAP_VALIDATION_MESSAGE, uiCallbacks);
+            return;
+        }
         DestinationValidation destinationValidation = validateSelectedDestinationConfiguration();
         SearchEndpoint selectedEndpoint = destinationValidation.searchEndpoint();
         if (selectedEndpoint != null) {
@@ -2323,6 +2331,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         elasticSearchCertKeyPathField.getDocument().addDocumentListener(relayout);
         elasticSearchCertPassphraseField.getDocument().addDocumentListener(relayout);
         fileTotalCapField.getDocument().addDocumentListener(relayout);
+        fileTotalCapField.getDocument().addDocumentListener(
+                Doc.onChange(this::refreshFileTotalCapValidationState));
         fileDiskUsagePercentField.getDocument().addDocumentListener(relayout);
         exporterStatsIntervalField.getDocument().addDocumentListener(relayout);
         indexNameBaseTemplateField.getDocument().addDocumentListener(relayout);
@@ -3374,11 +3384,12 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private JPanel buildFileLimitsPanel() {
         JPanel panel = new JPanel(new MigLayout("insets 0, gapx 8, gapy 0, novisualpadding",
-                "[left][40!][left][left][40!][left]", "[]"));
+                "[left][40!][pref!][left][left][40!][left]", "[]"));
         panel.setOpaque(false);
         panel.setAlignmentX(Component.LEFT_ALIGNMENT);
         panel.add(fileTotalCapCheckbox);
         panel.add(fileTotalCapField, "w 40!");
+        panel.add(fileTotalCapValidationIndicator, "hidemode 3");
         panel.add(new JLabel("GiB"), "gapright 12");
         panel.add(fileDiskUsagePercentCheckbox);
         panel.add(fileDiskUsagePercentField, "w 40!");
@@ -3613,8 +3624,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 custom,
                 new ConfigState.Sinks(filesEnabled, filesRoot, fileJsonlCheckbox.isSelected(),
                         fileBulkNdjsonCheckbox.isSelected(),
-                        fileTotalCapCheckbox.isSelected(), parseGiBLimit(fileTotalCapField.getText(),
-                                ConfigState.DEFAULT_FILE_TOTAL_CAP_GB),
+                        fileTotalCapCheckbox.isSelected(), currentFileTotalCapGb(),
                         fileDiskUsagePercentCheckbox.isSelected(), parsePercentLimit(fileDiskUsagePercentField.getText(),
                                 ConfigState.DEFAULT_FILE_MAX_DISK_USED_PERCENT),
                         databaseEnabled, osUrl,
@@ -3698,31 +3708,45 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     }
 
     /**
-     * Parses a GiB limit from the UI, accepting decimal values such as {@code 0.5}.
-     *
-     * <p>Invalid, blank, or non-positive input falls back to {@code defaultGb}. Values are rounded
-     * to three decimals so import/export remains stable for user-entered values such as
-     * {@code 1.25}.</p>
+     * Reads the cap on the EDT, retaining the last valid value during incomplete or invalid edits.
      */
-    private static double parseGiBLimit(String raw, double defaultGb) {
+    private double currentFileTotalCapGb() {
         try {
-            BigDecimal gib = new BigDecimal(nonBlankOr(raw, "").trim());
-            if (gib.compareTo(BigDecimal.ZERO) <= 0) {
-                return defaultGb;
-            }
-            return gib.setScale(3, RoundingMode.HALF_UP).stripTrailingZeros().doubleValue();
-        } catch (RuntimeException e) {
-            return defaultGb;
+            lastValidFileTotalCapGb = ConfigState.parseFileTotalCapGb(fileTotalCapField.getText());
+        } catch (IllegalArgumentException e) {
+            // The field shows validation feedback; unrelated live changes still apply immediately.
+        }
+        return lastValidFileTotalCapGb;
+    }
+
+    private boolean isFileTotalCapInputValid() {
+        try {
+            ConfigState.parseFileTotalCapGb(fileTotalCapField.getText());
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /** Updates shared inline validation feedback on the EDT without changing the entered text. */
+    private void refreshFileTotalCapValidationState() {
+        if (isFileTotalCapInputValid()) {
+            ValidationIndicator.hide(fileTotalCapValidationIndicator, fileTotalCapField.getFont());
+        } else {
+            ValidationIndicator.bad(fileTotalCapValidationIndicator, fileTotalCapField.getFont(),
+                    Tooltips.htmlRaw("<b>Invalid total file cap</b>",
+                            ConfigState.FILE_TOTAL_CAP_VALIDATION_MESSAGE,
+                            "The last valid limit remains in effect while editing."));
+        }
+        if (fileTotalCapValidationIndicator.getParent() != null) {
+            fileTotalCapValidationIndicator.getParent().revalidate();
+            fileTotalCapValidationIndicator.getParent().repaint();
         }
     }
 
     /** Formats a GB limit back to a trimmed string suitable for the UI text fields. */
     private static String formatGiBLimit(double gb) {
-        if (gb <= 0) {
-            return "1";
-        }
         return BigDecimal.valueOf(gb)
-                .setScale(3, RoundingMode.HALF_UP)
                 .stripTrailingZeros()
                 .toPlainString();
     }
@@ -3753,6 +3777,11 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      * ai.anomalousvectors.tools.burp.utils.WholeFileSave.Replacement)}.</p>
      */
     private void exportConfig() {
+        if (!isFileTotalCapInputValid()) {
+            onControlStatus("Fix the total file cap before exporting configuration: "
+                    + ConfigState.FILE_TOTAL_CAP_VALIDATION_MESSAGE);
+            return;
+        }
         ConfigState.State currentState = buildCurrentState();
         ai.anomalousvectors.tools.burp.utils.IndexNaming.ResolutionResult indexNamingResolution =
                 ai.anomalousvectors.tools.burp.utils.IndexNaming.resolveAllConfiguredNames(
@@ -3835,6 +3864,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         fileBulkNdjsonCheckbox.setName("files.format.bulkNdjson");
         fileTotalCapCheckbox.setName("files.limit.total.enable");
         fileTotalCapField.setName("files.limit.total.gib");
+        fileTotalCapValidationIndicator.setName("files.limit.total.validation");
         fileDiskUsagePercentCheckbox.setName("files.limit.diskPercent.enable");
         fileDiskUsagePercentField.setName("files.limit.diskPercent.value");
 
@@ -3974,6 +4004,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         Tooltips.apply(fileTotalCapField, Tooltips.htmlRaw(
                 "<b>Total file cap (GiB)</b>",
                 "Combined GiB limit across exporter-managed files in the selected root.",
+                "Decimal limits must represent at least one byte. Invalid edits keep the last valid limit active.",
                 "Database export can continue after this cap is hit when Database remains enabled."
         ));
         Tooltips.apply(fileDiskUsagePercentCheckbox, Tooltips.htmlRaw(
@@ -4131,6 +4162,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     @Serial
     private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
         in.defaultReadObject();
+        lastValidFileTotalCapGb = ConfigState.normalizeFileTotalCapGb(lastValidFileTotalCapGb);
         this.closedForUnload = new AtomicBoolean();
         this.unloadLock = new Object();
         this.controller = new ConfigController(this);
