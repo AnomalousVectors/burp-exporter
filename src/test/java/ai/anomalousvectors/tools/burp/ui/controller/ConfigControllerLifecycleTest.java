@@ -10,12 +10,15 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import javax.swing.SwingUtilities;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -294,6 +297,54 @@ class ConfigControllerLifecycleTest {
         } finally {
             controller.close();
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidAuthenticationImports")
+    void invalidAuthenticationImportPreservesAppliedStateAndReportsOneSafeFailure(String destination, String value)
+            throws Exception {
+        TestUi ui = new TestUi();
+        ConfigState.State current = ConfigJsonMapper.parseState("{\"indexNameBaseTemplate\":\"retained\"}");
+        String marker = "untrusted-auth-fixture-".repeat(100);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        var controller = new ConfigController(ui, executor,
+                path -> path.getFileName().toString().equals("before.json")
+                        ? emptyImport(current)
+                        : ConfigJsonMapper.parse("""
+                                {"indexNameBaseTemplate":"must-not-apply","sinks":{"database":{
+                                 "%s":{"auth":{"type":%s}}}}}
+                                """.formatted(destination, value)),
+                (path, json, replacement) -> {},
+                (selected, url) -> connectionStatus("unused"));
+        List<String> failures = new CopyOnWriteArrayList<>();
+        Logger.LogListener listener = (level, message) -> {
+            if (message.startsWith("[Config] Import failed:")) failures.add(level + ":" + message);
+        };
+        Logger.registerListener(listener);
+        try {
+            controller.importConfigAsync(Path.of("before.json"));
+            assertThat(ui.importApplied.await(2, TimeUnit.SECONDS)).isTrue();
+            SwingUtilities.invokeAndWait(() -> {});
+            controller.importConfigAsync(Path.of("invalid-auth.json"));
+            awaitWorkerCompletions(executor);
+
+            assertThat(ui.importedStates).containsExactly(current);
+            assertThat(ui.controlStatus).startsWith("Import failed:")
+                    .contains("sinks.database." + destination + ".auth.type")
+                    .doesNotContain(marker, "[truncated");
+            assertThat(failures).containsExactly("ERROR:[Config] " + ui.controlStatus);
+        } finally {
+            controller.close();
+            Logger.unregisterListener(listener);
+        }
+    }
+
+    private static Stream<Arguments> invalidAuthenticationImports() {
+        return Stream.of("openSearch", "openSearchAmazon", "elasticsearch").flatMap(destination ->
+                Stream.of("true", "false", "123", "1.5", "{}", "[]",
+                                "{\"secret\":\"untrusted-auth-fixture\"}",
+                                "\"" + "untrusted-auth-fixture-".repeat(100) + "\"")
+                        .map(value -> Arguments.of(destination, value)));
     }
 
     @Test

@@ -1177,29 +1177,41 @@ public final class Json {
     }
 
     private static String validateAndResolveSearchAuthType(JsonNode authNode, String path) throws IOException {
-        String rawAuthType = textOrNull(authNode.get("type"));
+        String rawAuthType = readAuthType(authNode, path);
         if (rawAuthType == null || rawAuthType.isBlank()) {
             return ConfigState.DEFAULT_OPEN_SEARCH_AUTH_TYPE;
         }
         if (!ALLOWED_OPEN_SEARCH_AUTH_TYPES.contains(rawAuthType)) {
-            throw new IOException("Invalid config: unsupported value '" + rawAuthType + "' at '" + path + "'. "
+            throw new IOException("Invalid config: unsupported authentication type at '" + path + "'. "
                     + "Allowed values: " + String.join(", ", ALLOWED_OPEN_SEARCH_AUTH_TYPES) + ".");
         }
         return rawAuthType;
     }
 
     private static String validateAndResolveOpenSearchAmazonAuthType(JsonNode authNode) throws IOException {
-        String rawAuthType = textOrNull(authNode.get("type"));
+        String rawAuthType = readAuthType(authNode, "sinks.database.openSearchAmazon.auth.type");
         if (rawAuthType == null || rawAuthType.isBlank()) {
             return ConfigState.DEFAULT_OPEN_SEARCH_AMAZON_AUTH_TYPE;
         }
-        String normalizedAuthType = ConfigState.normalizeOpenSearchAmazonAuthType(rawAuthType);
-        if (!ALLOWED_OPEN_SEARCH_AMAZON_AUTH_TYPES.contains(normalizedAuthType)) {
-            throw new IOException("Invalid config: unsupported value '" + rawAuthType
-                    + "' at 'sinks.database.openSearchAmazon.auth.type'. Allowed values: "
+        String normalizedAuthType = ConfigState.recognizedOpenSearchAmazonAuthType(rawAuthType);
+        if (normalizedAuthType == null) {
+            throw new IOException("Invalid config: unsupported authentication type"
+                    + " at 'sinks.database.openSearchAmazon.auth.type'. Allowed values: "
                     + String.join(", ", ALLOWED_OPEN_SEARCH_AMAZON_AUTH_TYPES) + ".");
         }
         return normalizedAuthType;
+    }
+
+    /** Validates supplied types before optional-value handling can select an authentication default. */
+    private static String readAuthType(JsonNode authNode, String path) throws IOException {
+        JsonNode type = authNode.get("type");
+        if (type == null || type.isNull()) {
+            return null;
+        }
+        if (!type.isString()) {
+            throw new IOException("Invalid config: '" + path + "' must be a string or null.");
+        }
+        return type.asString();
     }
 
     private static void validateSearchAuthFieldCombination(

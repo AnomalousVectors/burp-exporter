@@ -761,10 +761,21 @@ public final class ConfigState {
         };
     }
 
-    /** Returns a normalized Amazon OpenSearch Service auth type. */
+    /**
+     * Returns a normalized Amazon OpenSearch Service auth type.
+     *
+     * @param authType canonical label or legacy alias; null, blank or unknown selects the default
+     * @return supported canonical authentication label
+     */
     public static String normalizeOpenSearchAmazonAuthType(String authType) {
-        if (authType == null || authType.isBlank()) {
-            return DEFAULT_OPEN_SEARCH_AMAZON_AUTH_TYPE;
+        String recognized = recognizedOpenSearchAmazonAuthType(authType);
+        return recognized == null ? DEFAULT_OPEN_SEARCH_AMAZON_AUTH_TYPE : recognized;
+    }
+
+    /** Resolves known labels without hiding an invalid imported value behind a default. */
+    static String recognizedOpenSearchAmazonAuthType(String authType) {
+        if (authType == null) {
+            return null;
         }
         return switch (authType.trim().toLowerCase(Locale.ROOT)) {
             case "iam sigv4 - static credentials", "iam sigv4 static credentials",
@@ -773,7 +784,7 @@ public final class ConfigState {
             case "iam sigv4 - profile", "iam sigv4 profile", "profile" -> OPEN_SEARCH_AMAZON_AUTH_PROFILE;
             case "basic" -> "Basic";
             case "none" -> "None";
-            default -> DEFAULT_OPEN_SEARCH_AMAZON_AUTH_TYPE;
+            default -> null;
         };
     }
 
