@@ -70,6 +70,12 @@ public final class ConfigState {
 
     /** Default advanced disk-used threshold for file export. */
     public static final int DEFAULT_FILE_MAX_DISK_USED_PERCENT = 95;
+    /** Shared validation feedback for the file-export disk-used threshold. */
+    public static final String FILE_DISK_USED_PERCENT_VALIDATION_MESSAGE =
+            "Enter a whole-number percentage from 1 to 100.";
+    /** Shared validation feedback for the Exporter Stats interval. */
+    public static final String EXPORTER_STATS_INTERVAL_VALIDATION_MESSAGE =
+            "Enter a whole number of seconds from 1 to 2147483647.";
     /** Default Stats panel chart style (2 = Smooth). */
     public static final int DEFAULT_STATS_CHART_STYLE = 2;
     /** Default minimum visible level in LogPanel. */
@@ -843,6 +849,38 @@ public final class ConfigState {
             throw new IllegalArgumentException(FILE_TOTAL_CAP_VALIDATION_MESSAGE);
         }
         return value;
+    }
+
+    /**
+     * Parses an entered file-export disk-used threshold without clamping or defaulting.
+     *
+     * @param raw integer text; surrounding whitespace is ignored
+     * @return percentage from 1 to 100
+     * @throws IllegalArgumentException when text is missing, malformed or outside the range
+     */
+    public static int parseFileDiskUsagePercent(String raw) {
+        return parseIntegerSetting(raw, 100, FILE_DISK_USED_PERCENT_VALIDATION_MESSAGE);
+    }
+
+    /**
+     * Parses an entered Exporter Stats interval without defaulting invalid values.
+     *
+     * @param raw integer text; surrounding whitespace is ignored
+     * @return positive interval in seconds, at most {@link Integer#MAX_VALUE}
+     * @throws IllegalArgumentException when text is missing, malformed or outside the range
+     */
+    public static int parseExporterStatsIntervalSeconds(String raw) {
+        return parseIntegerSetting(raw, Integer.MAX_VALUE, EXPORTER_STATS_INTERVAL_VALIDATION_MESSAGE);
+    }
+
+    private static int parseIntegerSetting(String raw, int maximum, String message) {
+        try {
+            int value = Integer.parseInt(raw == null ? "" : raw.strip());
+            if (value >= 1 && value <= maximum) return value;
+        } catch (NumberFormatException ignored) {
+            // Invalid input receives fixed feedback without repeating the supplied text.
+        }
+        throw new IllegalArgumentException(message);
     }
 
     /**

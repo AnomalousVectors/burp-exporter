@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.ToIntFunction;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadConstraints;
@@ -772,7 +773,7 @@ public final class Json {
     private static DataSourceOptionsParts parseDataSourceOptions(
             JsonNode root,
             ConfigImportReport report,
-            boolean communityEdition) {
+            boolean communityEdition) throws IOException {
         JsonNode opts = root.path("dataSourceOptions");
         if (!opts.isObject()) {
             return new DataSourceOptionsParts(
@@ -829,9 +830,9 @@ public final class Json {
                     report);
         }
         boolean exporterOptionsPresent = opts.has("exporter") || opts.has("exporterStatsIntervalSeconds");
-        int statsInterval = opts.has("exporterStatsIntervalSeconds")
-                ? intOr(opts.get("exporterStatsIntervalSeconds"), ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS)
-                : ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS;
+        int statsInterval = readOptionalIntegerSetting(opts.get("exporterStatsIntervalSeconds"),
+                "dataSourceOptions.exporterStatsIntervalSeconds",
+                ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, ConfigState::parseExporterStatsIntervalSeconds);
         return new DataSourceOptionsParts(
                 settings,
                 traffic,
@@ -980,10 +981,9 @@ public final class Json {
                 fileTotalCapGb = totalGbNode.asDouble();
             }
             fileDiskUsagePercentEnabled = fileLimitsNode.path("diskUsedPercentEnabled").asBoolean(true);
-            JsonNode diskPercentNode = fileLimitsNode.get("maxDiskUsedPercent");
-            if (diskPercentNode != null && diskPercentNode.canConvertToInt()) {
-                fileDiskUsagePercent = diskPercentNode.asInt(ConfigState.DEFAULT_FILE_MAX_DISK_USED_PERCENT);
-            }
+            fileDiskUsagePercent = readOptionalIntegerSetting(fileLimitsNode.get("maxDiskUsedPercent"),
+                    "sinks.files.limits.maxDiskUsedPercent",
+                    ConfigState.DEFAULT_FILE_MAX_DISK_USED_PERCENT, ConfigState::parseFileDiskUsagePercent);
         }
 
         boolean databaseEnabled = bool(databaseNode.get("enabled"), false);
@@ -1359,6 +1359,20 @@ public final class Json {
 
     private static boolean bool(JsonNode node, boolean fallback) {
         return node != null && node.isBoolean() ? node.asBoolean() : fallback;
+    }
+
+    /** Keeps optional defaults distinct from explicitly malformed operational limits. */
+    private static int readOptionalIntegerSetting(JsonNode node, String path, int fallback,
+            ToIntFunction<String> parser) throws IOException {
+        if (node == null || node.isNull()) return fallback;
+        if (!node.isIntegralNumber()) {
+            throw new IOException("Invalid config: '" + path + "' must be a whole number or null.");
+        }
+        try {
+            return parser.applyAsInt(node.toString());
+        } catch (IllegalArgumentException failure) {
+            throw new IOException("Invalid config: '" + path + "'. " + failure.getMessage());
+        }
     }
 
     private static int intOr(JsonNode node, int fallback) {

@@ -258,6 +258,8 @@ class ConfigControllerLifecycleTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "{\"sinks\":{\"files\":{\"limits\":{\"totalGb\":1e309}}}}",
+            "{\"sinks\":{\"files\":{\"limits\":{\"maxDiskUsedPercent\":0}}}}",
+            "{\"dataSourceOptions\":{\"exporterStatsIntervalSeconds\":0}}",
             "{\"sinks\":{\"database\":{\"openSearch\":{\"auth\":{\"type\":\"unexpected\"}}}}}",
             "{\"sinks\":{\"database\":{\"openSearchAmazon\":{\"auth\":{\"type\":\"None\",\"username\":\"lab\"}}}}}",
             "{\"sinks\":{\"database\":{\"elasticsearch\":{\"auth\":{\"type\":\"unexpected\"}}}}}"

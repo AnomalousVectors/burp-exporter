@@ -69,7 +69,7 @@ class ConfigPanelFileCapValidationTest {
             assertThat(RuntimeConfig.getState().sinks().fileTotalCapGb()).isEqualTo(0.0001d);
             JLabel indicator = get(panel, "fileTotalCapValidationIndicator", JLabel.class);
             assertThat(indicator.isVisible()).isTrue();
-            assertThat(indicator.getToolTipText()).contains("last valid limit");
+            assertThat(indicator.getToolTipText()).contains("last valid value");
             JTextField path = get(panel, "filePathField", JTextField.class);
             path.setText("/path/to/directory/changed");
             assertThat(RuntimeConfig.getState().sinks().filesPath()).isEqualTo(path.getText());

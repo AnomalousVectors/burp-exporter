@@ -24,6 +24,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
@@ -197,6 +198,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     private final JCheckBox exporterConfigCheckbox = new Tooltips.HtmlCheckBox("Config", true);
     private final JTextField exporterStatsIntervalField = new AutoSizingTextField(
             String.valueOf(ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS));
+    private final JLabel exporterStatsIntervalValidationIndicator = new Tooltips.HtmlLabel("");
+    private int lastValidExporterStatsIntervalSeconds = ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS;
     private final JTextField indexNameBaseTemplateField = new AutoSizingTextField(
             ConfigState.DEFAULT_INDEX_NAME_BASE_TEMPLATE);
     private final JLabel indexNameBaseValidationIndicator = new Tooltips.HtmlLabel("");
@@ -242,6 +245,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     private double lastValidFileTotalCapGb = ConfigState.DEFAULT_FILE_TOTAL_CAP_GB;
     private final JCheckBox fileDiskUsagePercentCheckbox = new Tooltips.HtmlCheckBox("", true);
     private final JTextField fileDiskUsagePercentField = new AutoSizingTextField("95");
+    private final JLabel fileDiskUsagePercentValidationIndicator = new Tooltips.HtmlLabel("");
+    private int lastValidFileDiskUsagePercent = ConfigState.DEFAULT_FILE_MAX_DISK_USED_PERCENT;
 
     private static final String DESTINATION_OPENSEARCH = "OpenSearch";
     private static final String DESTINATION_OPENSEARCH_AMAZON = "Amazon OpenSearch";
@@ -732,7 +737,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         refreshEnabledStates();
         applyEditionRestrictions();
         refreshIndexNameBaseValidationState();
-        refreshFileTotalCapValidationState();
+        refreshNumericValidationState();
     }
 
     /**
@@ -1096,9 +1101,9 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         }
         RuntimeConfig.ExportRunToken runToken = RuntimeConfig.currentExportRunToken();
         boolean filesSelected = fileSinkCheckbox.isSelected();
-        if (filesSelected && fileTotalCapCheckbox.isSelected() && !isFileTotalCapInputValid()) {
-            abortStartOnEdt("fix the total file cap: "
-                    + ConfigState.FILE_TOTAL_CAP_VALIDATION_MESSAGE, uiCallbacks);
+        NumericInputIssue numericIssue = numericInputIssue(true);
+        if (numericIssue != null) {
+            abortStartOnEdt("fix " + numericIssue.label() + ": " + numericIssue.detail(), uiCallbacks);
             return;
         }
         DestinationValidation destinationValidation = validateSelectedDestinationConfiguration();
@@ -2014,8 +2019,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
             startupExecutor.execute(() -> purgeQueuedTrafficForRun(token));
         }
         ExporterIndexStatsReporter.refreshScheduleForCurrentState();
-        ProxyWebSocketLiveHandler.clearRunState();
         if (!java.util.Objects.equals(previousState, RuntimeConfig.getState())) {
+            ProxyWebSocketLiveHandler.clearRunState();
             acknowledgeRunningConfigurationChange();
         }
         refreshControlStatusIfExportRunning();
@@ -2332,9 +2337,13 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         elasticSearchCertPassphraseField.getDocument().addDocumentListener(relayout);
         fileTotalCapField.getDocument().addDocumentListener(relayout);
         fileTotalCapField.getDocument().addDocumentListener(
-                Doc.onChange(this::refreshFileTotalCapValidationState));
+                Doc.onChange(this::refreshNumericValidationState));
         fileDiskUsagePercentField.getDocument().addDocumentListener(relayout);
+        fileDiskUsagePercentField.getDocument().addDocumentListener(
+                Doc.onChange(this::refreshNumericValidationState));
         exporterStatsIntervalField.getDocument().addDocumentListener(relayout);
+        exporterStatsIntervalField.getDocument().addDocumentListener(
+                Doc.onChange(this::refreshNumericValidationState));
         indexNameBaseTemplateField.getDocument().addDocumentListener(relayout);
 
         DocumentListener authUpdater = Doc.onChange(() -> {
@@ -2404,6 +2413,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                         "This controls how often the Exporter index receives stats documents."
                 )));
         row.add(exporterStatsIntervalField, "w 40!");
+        row.add(exporterStatsIntervalValidationIndicator, "hidemode 3");
         row.add(new JLabel("sec"));
         return row;
     }
@@ -3384,7 +3394,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private JPanel buildFileLimitsPanel() {
         JPanel panel = new JPanel(new MigLayout("insets 0, gapx 8, gapy 0, novisualpadding",
-                "[left][40!][pref!][left][left][40!][left]", "[]"));
+                "[left][40!][pref!][left][left][40!][pref!][left]", "[]"));
         panel.setOpaque(false);
         panel.setAlignmentX(Component.LEFT_ALIGNMENT);
         panel.add(fileTotalCapCheckbox);
@@ -3393,6 +3403,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         panel.add(new JLabel("GiB"), "gapright 12");
         panel.add(fileDiskUsagePercentCheckbox);
         panel.add(fileDiskUsagePercentField, "w 40!");
+        panel.add(fileDiskUsagePercentValidationIndicator, "hidemode 3");
         panel.add(new JLabel("%"));
         return panel;
     }
@@ -3625,8 +3636,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 new ConfigState.Sinks(filesEnabled, filesRoot, fileJsonlCheckbox.isSelected(),
                         fileBulkNdjsonCheckbox.isSelected(),
                         fileTotalCapCheckbox.isSelected(), currentFileTotalCapGb(),
-                        fileDiskUsagePercentCheckbox.isSelected(), parsePercentLimit(fileDiskUsagePercentField.getText(),
-                                ConfigState.DEFAULT_FILE_MAX_DISK_USED_PERCENT),
+                        fileDiskUsagePercentCheckbox.isSelected(), currentFileDiskUsagePercent(),
                         databaseEnabled, osUrl,
                         osUser,
                         osPass,
@@ -3668,8 +3678,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 trafficToolTypes,
                 findingsSeverities,
                 exporterSubOptions,
-                parsePositiveSeconds(exporterStatsIntervalField.getText(),
-                        ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS),
+                currentExporterStatsIntervalSeconds(),
                 nonBlankOr(indexNameBaseTemplateField.getText(), ConfigState.DEFAULT_INDEX_NAME_BASE_TEMPLATE),
                 buildEnabledExportFieldsByIndex(),
                 uiPreferences
@@ -3711,36 +3720,83 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      * Reads the cap on the EDT, retaining the last valid value during incomplete or invalid edits.
      */
     private double currentFileTotalCapGb() {
-        try {
-            lastValidFileTotalCapGb = ConfigState.parseFileTotalCapGb(fileTotalCapField.getText());
-        } catch (IllegalArgumentException e) {
-            // The field shows validation feedback; unrelated live changes still apply immediately.
-        }
+        lastValidFileTotalCapGb = validatedNumberOrLast(fileTotalCapField,
+                ConfigState::parseFileTotalCapGb, lastValidFileTotalCapGb);
         return lastValidFileTotalCapGb;
     }
 
-    private boolean isFileTotalCapInputValid() {
+    private int currentFileDiskUsagePercent() {
+        lastValidFileDiskUsagePercent = validatedNumberOrLast(fileDiskUsagePercentField,
+                ConfigState::parseFileDiskUsagePercent, lastValidFileDiskUsagePercent);
+        return lastValidFileDiskUsagePercent;
+    }
+
+    private int currentExporterStatsIntervalSeconds() {
+        lastValidExporterStatsIntervalSeconds = validatedNumberOrLast(exporterStatsIntervalField,
+                ConfigState::parseExporterStatsIntervalSeconds, lastValidExporterStatsIntervalSeconds);
+        return lastValidExporterStatsIntervalSeconds;
+    }
+
+    /** Keeps incomplete live edits visible while unrelated changes use the last valid value. */
+    private static <N extends Number> N validatedNumberOrLast(JTextField field, Function<String, N> parser, N last) {
         try {
-            ConfigState.parseFileTotalCapGb(fileTotalCapField.getText());
+            return parser.apply(field.getText());
+        } catch (IllegalArgumentException ignored) {
+            return last;
+        }
+    }
+
+    private static boolean isNumberInputValid(JTextField field, Function<String, ? extends Number> parser) {
+        try {
+            parser.apply(field.getText());
             return true;
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException ignored) {
             return false;
         }
     }
 
-    /** Updates shared inline validation feedback on the EDT without changing the entered text. */
-    private void refreshFileTotalCapValidationState() {
-        if (isFileTotalCapInputValid()) {
-            ValidationIndicator.hide(fileTotalCapValidationIndicator, fileTotalCapField.getFont());
-        } else {
-            ValidationIndicator.bad(fileTotalCapValidationIndicator, fileTotalCapField.getFont(),
-                    Tooltips.htmlRaw("<b>Invalid total file cap</b>",
-                            ConfigState.FILE_TOTAL_CAP_VALIDATION_MESSAGE,
-                            "The last valid limit remains in effect while editing."));
+    private record NumericInputIssue(String label, String detail) { }
+
+    /** Start checks only selected controls; config export must not silently serialize invalid text. */
+    private NumericInputIssue numericInputIssue(boolean selectedOnly) {
+        if ((!selectedOnly || (fileSinkCheckbox.isSelected() && fileTotalCapCheckbox.isSelected()))
+                && !isNumberInputValid(fileTotalCapField, ConfigState::parseFileTotalCapGb)) {
+            return new NumericInputIssue("the total file cap", ConfigState.FILE_TOTAL_CAP_VALIDATION_MESSAGE);
         }
-        if (fileTotalCapValidationIndicator.getParent() != null) {
-            fileTotalCapValidationIndicator.getParent().revalidate();
-            fileTotalCapValidationIndicator.getParent().repaint();
+        if ((!selectedOnly || (fileSinkCheckbox.isSelected() && fileDiskUsagePercentCheckbox.isSelected()))
+                && !isNumberInputValid(fileDiskUsagePercentField, ConfigState::parseFileDiskUsagePercent)) {
+            return new NumericInputIssue("the disk-used percentage", ConfigState.FILE_DISK_USED_PERCENT_VALIDATION_MESSAGE);
+        }
+        if ((!selectedOnly || (exporterCheckbox.isSelected() && exporterStatsCheckbox.isSelected()))
+                && !isNumberInputValid(exporterStatsIntervalField, ConfigState::parseExporterStatsIntervalSeconds)) {
+            return new NumericInputIssue("the Exporter Stats interval", ConfigState.EXPORTER_STATS_INTERVAL_VALIDATION_MESSAGE);
+        }
+        return null;
+    }
+
+    /** Updates shared inline validation feedback on the EDT without changing entered text. */
+    private void refreshNumericValidationState() {
+        refreshNumberValidation(fileTotalCapField, fileTotalCapValidationIndicator,
+                ConfigState::parseFileTotalCapGb, "Invalid total file cap", ConfigState.FILE_TOTAL_CAP_VALIDATION_MESSAGE);
+        refreshNumberValidation(fileDiskUsagePercentField, fileDiskUsagePercentValidationIndicator,
+                ConfigState::parseFileDiskUsagePercent, "Invalid disk-used percentage",
+                ConfigState.FILE_DISK_USED_PERCENT_VALIDATION_MESSAGE);
+        refreshNumberValidation(exporterStatsIntervalField, exporterStatsIntervalValidationIndicator,
+                ConfigState::parseExporterStatsIntervalSeconds, "Invalid Exporter Stats interval",
+                ConfigState.EXPORTER_STATS_INTERVAL_VALIDATION_MESSAGE);
+    }
+
+    private static void refreshNumberValidation(JTextField field, JLabel indicator,
+            Function<String, ? extends Number> parser, String title, String detail) {
+        if (isNumberInputValid(field, parser)) {
+            ValidationIndicator.hide(indicator, field.getFont());
+        } else {
+            ValidationIndicator.bad(indicator, field.getFont(), Tooltips.htmlRaw("<b>" + title + "</b>", detail,
+                    "The last valid value remains in effect while editing."));
+        }
+        if (indicator.getParent() != null) {
+            indicator.getParent().revalidate();
+            indicator.getParent().repaint();
         }
     }
 
@@ -3749,23 +3805,6 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         return BigDecimal.valueOf(gb)
                 .stripTrailingZeros()
                 .toPlainString();
-    }
-
-    private static int parsePercentLimit(String raw, int defaultPercent) {
-        try {
-            return Math.clamp(Integer.parseInt(nonBlankOr(raw, "")), 1, 100);
-        } catch (NumberFormatException e) {
-            return defaultPercent;
-        }
-    }
-
-    private static int parsePositiveSeconds(String raw, int defaultSeconds) {
-        try {
-            int seconds = Integer.parseInt(nonBlankOr(raw, ""));
-            return seconds > 0 ? seconds : defaultSeconds;
-        } catch (NumberFormatException e) {
-            return defaultSeconds;
-        }
     }
 
     /**
@@ -3777,9 +3816,9 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      * ai.anomalousvectors.tools.burp.utils.WholeFileSave.Replacement)}.</p>
      */
     private void exportConfig() {
-        if (!isFileTotalCapInputValid()) {
-            onControlStatus("Fix the total file cap before exporting configuration: "
-                    + ConfigState.FILE_TOTAL_CAP_VALIDATION_MESSAGE);
+        NumericInputIssue numericIssue = numericInputIssue(false);
+        if (numericIssue != null) {
+            onControlStatus("Fix " + numericIssue.label() + " before exporting configuration: " + numericIssue.detail());
             return;
         }
         ConfigState.State currentState = buildCurrentState();
@@ -3960,7 +3999,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         ));
         Tooltips.apply(exporterStatsIntervalField, Tooltips.html(
                 "Stats snapshot interval in seconds.",
-                "Default: 30 seconds."
+                "Default: 30 seconds.",
+                "Enter a positive whole number. Invalid edits keep the last valid interval active."
         ));
         Tooltips.apply(exporterConfigCheckbox, Tooltips.html(
                 "Exporter config snapshots when Start completes.",
@@ -4015,6 +4055,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         Tooltips.apply(fileDiskUsagePercentField, Tooltips.htmlRaw(
                 "<b>Volume used-percent threshold</b>",
                 "Stop file export when the destination volume is at or above this used-percent threshold.",
+                "Enter a whole-number percentage from 1 to 100. Invalid edits keep the last valid threshold active.",
                 "This does not replace the built-in low-disk free-space reserve."
         ));
 
@@ -4163,6 +4204,11 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
         in.defaultReadObject();
         lastValidFileTotalCapGb = ConfigState.normalizeFileTotalCapGb(lastValidFileTotalCapGb);
+        if (lastValidFileDiskUsagePercent < 1 || lastValidFileDiskUsagePercent > 100) {
+            lastValidFileDiskUsagePercent = ConfigState.DEFAULT_FILE_MAX_DISK_USED_PERCENT;
+        }
+        lastValidExporterStatsIntervalSeconds = ConfigState.normalizeExporterStatsIntervalSeconds(
+                lastValidExporterStatsIntervalSeconds);
         this.closedForUnload = new AtomicBoolean();
         this.unloadLock = new Object();
         this.controller = new ConfigController(this);
