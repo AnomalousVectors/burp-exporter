@@ -28,8 +28,9 @@ import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionTester;
  *
  * <p>Configuration, certificate, and connection work runs on a controller-owned daemon executor.
  * Imports and Test Connection use latest-request-wins cancellation and generation fencing.
- * Certificate imports are fenced independently per destination. Export operations
- * may finish independently, but only the newest control operation may update control status.
+ * Connection-setting changes also fence pending test results. Certificate imports are fenced
+ * independently per destination; only the selected destination may publish their status. Export
+ * operations may finish independently, but only the newest control operation may update control status.
  * {@link #close()} cancels queued/running work and prevents later UI or log callbacks.</p>
  */
 public final class ConfigController implements AutoCloseable {
@@ -121,6 +122,8 @@ public final class ConfigController implements AutoCloseable {
     private long connectionGeneration;
     private long controlGeneration;
     private boolean closed;
+    private boolean hasDatabaseStatus;
+    private ConfigState.SearchDestination selectedConnectionDestination;
     private Future<?> activeConnection;
     private Future<?> activeImport;
 
@@ -160,9 +163,11 @@ public final class ConfigController implements AutoCloseable {
     /**
      * Reads and parses a destination's pinned certificate off the EDT.
      *
-     * <p>Only the newest import for that destination may save session material or publish status.
+     * <p>Only the newest import for that destination may save session material. Status is published
+     * only for the selected destination; applying a new pin invalidates tests of its previous trust.
      * Safe to call from any thread; accepted results are applied on the EDT. Failure preserves the
-     * existing pin and reports a status message. Closing the controller fences completion even when
+     * existing pin and is logged; its status cannot replace a newer test result. Closing the controller
+     * fences completion even when
      * file I/O ignores interruption; submissions after close are ignored.</p>
      *
      * @param destination destination whose pin is replaced; must not be {@code null}
@@ -177,16 +182,18 @@ public final class ConfigController implements AutoCloseable {
                 return;
             }
             long generation = nextCertificateGeneration(destination);
+            long statusGeneration = connectionGeneration;
             Future<?> previous = activeCertificates.remove(destination);
             if (previous != null) {
                 previous.cancel(true);
             }
             activeCertificates.put(destination,
-                    executor.submit(() -> runCertificateImport(destination, path, generation)));
+                    executor.submit(() -> runCertificateImport(destination, path, generation, statusGeneration)));
         }
     }
 
-    private void runCertificateImport(ConfigState.SearchDestination destination, Path path, long generation) {
+    private void runCertificateImport(
+            ConfigState.SearchDestination destination, Path path, long generation, long statusGeneration) {
         try {
             SecureCredentialStore.PinnedTlsCertificate certificate = certificateImporter.importCertificate(path);
             postCertificateResult(destination, generation, () -> {
@@ -195,15 +202,23 @@ public final class ConfigController implements AutoCloseable {
                 Logger.logInfoPanelOnly("[ConfigPanel] Imported " + destination.displayName()
                         + " pinned TLS certificate: fingerprint=" + certificate.fingerprintSha256()
                         + ", source=" + DiagnosticText.value(certificate.sourcePath()));
-                ui.onDatabaseStatus("Pinned TLS certificate imported\nTrust: " + certificate.fingerprintSha256()
-                        + "\nSource: " + DiagnosticText.value(certificate.sourcePath()));
+                if (isSelectedConnectionDestination(destination)) {
+                    // A newly applied pin also supersedes tests that started during its file read.
+                    invalidateConnection();
+                    hasDatabaseStatus = true;
+                    ui.onDatabaseStatus("Pinned TLS certificate imported\nTrust: " + certificate.fingerprintSha256()
+                            + "\nSource: " + DiagnosticText.value(certificate.sourcePath()));
+                }
             });
         } catch (Exception e) {
             String detail = userFacingMessage(e);
             postCertificateResult(destination, generation, () -> {
                 Logger.logErrorPanelOnly("[ConfigPanel] " + destination.displayName()
                         + " pinned TLS certificate import failed for " + DiagnosticText.value(path.toString()) + ": " + detail);
-                ui.onDatabaseStatus("Pinned TLS certificate import failed\nDetails: " + detail);
+                if (isSelectedConnectionDestination(destination) && statusGeneration == connectionGeneration) {
+                    hasDatabaseStatus = true;
+                    ui.onDatabaseStatus("Pinned TLS certificate import failed\nDetails: " + detail);
+                }
             });
         }
     }
@@ -238,6 +253,42 @@ public final class ConfigController implements AutoCloseable {
         long next = previous == null ? 1L : previous.longValue() + 1L;
         certificateGenerations.put(destination, next);
         return next;
+    }
+
+    /**
+     * Invalidates connection status after the selected destination's connection settings change.
+     *
+     * <p>Caller must invoke on the EDT before publishing changed settings. Pending tests are
+     * cancelled without waiting and their late completions are fenced. An existing test/import
+     * status becomes a retest hint; an untouched status area stays empty. Certificate imports
+     * remain owned by their destination and may still save their selected pin.</p>
+     *
+     * @param destination currently selected database product; must not be {@code null}
+     * @throws NullPointerException when {@code destination} is {@code null}
+     */
+    public void connectionSettingsChanged(ConfigState.SearchDestination destination) {
+        Objects.requireNonNull(destination, "destination");
+        synchronized (lifecycleLock) {
+            if (closed) return;
+            selectedConnectionDestination = destination;
+            invalidateConnection();
+            if (hasDatabaseStatus) {
+                ui.onDatabaseStatus("Settings changed; test again.");
+            }
+        }
+    }
+
+    /** Requires lifecycleLock; never waits for a transport that ignores cancellation. */
+    private void invalidateConnection() {
+        connectionGeneration++;
+        if (activeConnection != null) {
+            activeConnection.cancel(true);
+            activeConnection = null;
+        }
+    }
+
+    private boolean isSelectedConnectionDestination(ConfigState.SearchDestination destination) {
+        return selectedConnectionDestination == null || selectedConnectionDestination == destination;
     }
 
     private static ExecutorService newExecutor() {
@@ -391,6 +442,8 @@ public final class ConfigController implements AutoCloseable {
                 return;
             }
             generation = ++connectionGeneration;
+            selectedConnectionDestination = selected;
+            hasDatabaseStatus = true;
             if (activeConnection != null) {
                 activeConnection.cancel(true);
             }
@@ -403,6 +456,9 @@ public final class ConfigController implements AutoCloseable {
             long generation,
             ConfigState.SearchDestination destination,
             String url) {
+        synchronized (lifecycleLock) {
+            if (closed || generation != connectionGeneration) return;
+        }
         String status;
         try {
             SearchConnectionStatus result = connectionProbe.test(destination, url);

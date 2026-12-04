@@ -1854,6 +1854,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private void applyImportedState(ConfigState.State state) {
         if (closedForUnload.get()) return;
+        List<?> previousConnection = connectionConfiguration(buildCurrentState());
         configurationApplicationDepth++;
         try {
             controller().cancelCertificateImports();
@@ -1973,7 +1974,24 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         } finally {
             configurationApplicationDepth--;
         }
+        if (!previousConnection.equals(connectionConfiguration(buildCurrentState()))) {
+            connectionSettingsChanged();
+        }
         syncSelectedAuthStateFromUi(state.uiPreferences());
+    }
+
+    /** Compares only the selected connection's non-secret, importable settings. */
+    private static List<?> connectionConfiguration(ConfigState.State state) {
+        ConfigState.Sinks sinks = state.sinks();
+        ConfigState.SearchDestination destination = sinks.searchDestinationKind();
+        return switch (destination) {
+            case OPEN_SEARCH -> List.of(sinks.databaseEnabled(), destination, sinks.openSearchUrl(),
+                    sinks.openSearchUser(), sinks.openSearchTlsMode(), sinks.openSearchOptions());
+            case OPEN_SEARCH_AMAZON -> List.of(sinks.databaseEnabled(), destination,
+                    sinks.openSearchAmazonUrl(), sinks.openSearchAmazonOptions());
+            case ELASTICSEARCH -> List.of(sinks.databaseEnabled(), destination,
+                    sinks.elasticSearchUrl(), sinks.elasticSearchOptions());
+        };
     }
 
     /**
@@ -2371,6 +2389,57 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         elasticSearchCertPathField.getDocument().addDocumentListener(authUpdater);
         elasticSearchCertKeyPathField.getDocument().addDocumentListener(authUpdater);
         elasticSearchCertPassphraseField.getDocument().addDocumentListener(authUpdater);
+        wireConnectionSettingChanges();
+    }
+
+    /** Fences stale results before existing listeners publish connection edits. */
+    private void wireConnectionSettingChanges() {
+        wireConnectionSettingChanges(ConfigState.SearchDestination.OPEN_SEARCH,
+                List.of(openSearchUrlField, openSearchUserField, openSearchPasswordField,
+                        openSearchApiKeyTokenField, openSearchJwtTokenField, openSearchCertPathField,
+                        openSearchCertKeyPathField, openSearchCertPassphraseField),
+                List.of(openSearchAuthTypeCombo, openSearchTlsModeCombo));
+        wireConnectionSettingChanges(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON,
+                List.of(openSearchAmazonUrlField, openSearchAmazonUserField, openSearchAmazonPasswordField,
+                        openSearchAmazonRegionField, openSearchAmazonProfileField,
+                        openSearchAmazonCredentialsFileField, openSearchAmazonConfigFileField,
+                        openSearchAmazonAccessKeyIdField, openSearchAmazonSecretAccessKeyField,
+                        openSearchAmazonSessionTokenField),
+                List.of(openSearchAmazonAuthTypeCombo, openSearchAmazonTlsModeCombo,
+                        openSearchAmazonDeploymentTypeCombo));
+        wireConnectionSettingChanges(ConfigState.SearchDestination.ELASTICSEARCH,
+                List.of(elasticSearchUrlField, elasticSearchUserField, elasticSearchPasswordField,
+                        elasticSearchApiKeyTokenField, elasticSearchBearerTokenField,
+                        elasticSearchCertPathField, elasticSearchCertKeyPathField,
+                        elasticSearchCertPassphraseField),
+                List.of(elasticSearchAuthTypeCombo, elasticSearchTlsModeCombo));
+        databaseSinkCheckbox.addItemListener(event -> connectionSettingsChanged());
+        java.awt.event.ItemListener selectedDestinationChanged = event -> {
+            if (event.getStateChange() == java.awt.event.ItemEvent.SELECTED) connectionSettingsChanged();
+        };
+        openSearchSinkCheckbox.addItemListener(selectedDestinationChanged);
+        openSearchAmazonDestinationRadio.addItemListener(selectedDestinationChanged);
+        elasticSearchDestinationRadio.addItemListener(selectedDestinationChanged);
+    }
+
+    private void wireConnectionSettingChanges(ConfigState.SearchDestination destination,
+            List<? extends JTextField> fields, List<? extends JComboBox<?>> selectors) {
+        Runnable changed = () -> {
+            if (selectedSearchDestinationKind() == destination) connectionSettingsChanged();
+        };
+        for (JTextField field : fields) {
+            field.getDocument().addDocumentListener(Doc.onChange(changed));
+        }
+        for (JComboBox<?> selector : selectors) {
+            selector.addItemListener(event -> {
+                if (event.getStateChange() == java.awt.event.ItemEvent.SELECTED) changed.run();
+            });
+        }
+    }
+
+    private void connectionSettingsChanged() {
+        if (configurationApplicationDepth > 0 || closedForUnload.get() || controller == null) return;
+        controller.connectionSettingsChanged(selectedSearchDestinationKind());
     }
 
     private JPanel buildSettingsSubPanel() {
@@ -2842,6 +2911,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 : destination;
         Logger.logDebug("[ConfigPanel] Importing " + selectedDestination.displayName()
                 + " pinned TLS certificate from " + selectedPath);
+        connectionSettingsChanged();
         controller().importPinnedCertificateAsync(selectedDestination, selectedPath);
     }
 

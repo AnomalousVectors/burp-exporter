@@ -139,6 +139,80 @@ class ConfigControllerCertificateImportTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(ConfigState.SearchDestination.class)
+    void destinationChangePreservesImportedPinWithoutReplacingSelectedDestinationStatus(
+            ConfigState.SearchDestination destination) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ConfigController.Ui ui = mock(ConfigController.Ui.class);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ConfigController controller = controller(ui, executor, path -> {
+            started.countDown();
+            awaitIgnoringInterrupt(release);
+            return certificate("owned-pin");
+        });
+        try {
+            clearPins();
+            controller.importPinnedCertificateAsync(destination, Path.of("owned-pin"));
+            assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+            SwingUtilities.invokeAndWait(() -> controller.connectionSettingsChanged(
+                    destination == ConfigState.SearchDestination.ELASTICSEARCH
+                            ? ConfigState.SearchDestination.OPEN_SEARCH : ConfigState.SearchDestination.ELASTICSEARCH));
+            release.countDown();
+            executor.shutdown();
+            assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+            SwingUtilities.invokeAndWait(() -> {});
+            assertThat(SecureCredentialStore.loadPinnedTlsCertificate(destination.configKey()).fingerprintSha256())
+                    .isEqualTo("owned-pin");
+            org.mockito.Mockito.verifyNoInteractions(ui);
+        } finally {
+            release.countDown();
+            finish(controller, executor);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void pinCompletionAfterNewerTestAppliesTrustChangeButDoesNotPublishOldFailure(boolean success)
+            throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ConfigController.Ui ui = mock(ConfigController.Ui.class);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ConfigController controller = new ConfigController(ui, executor, path -> null,
+                (path, json, replacement) -> {},
+                (destination, url) -> new ai.anomalousvectors.tools.burp.utils.search.SearchConnectionStatus(
+                        "OpenSearch", true, "", "1", "newer-test", "Success", "Successful", "Verified"),
+                path -> {
+                    started.countDown();
+                    awaitIgnoringInterrupt(release);
+                    if (!success) throw new java.io.IOException("old-import-failure");
+                    return certificate("new-pin");
+                });
+        try {
+            clearPins();
+            controller.importPinnedCertificateAsync(ConfigState.SearchDestination.OPEN_SEARCH, Path.of("new-pin"));
+            assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+            controller.testConnectionAsync(ConfigState.SearchDestination.OPEN_SEARCH, "https://fixture.example");
+            verify(ui, timeout(2000)).onDatabaseStatus(org.mockito.ArgumentMatchers.contains("newer-test"));
+            release.countDown();
+            executor.shutdown();
+            assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+            SwingUtilities.invokeAndWait(() -> {});
+            if (success) {
+                verify(ui).onDatabaseStatus("Pinned TLS certificate imported\nTrust: new-pin\nSource: new-pin");
+                assertThat(SecureCredentialStore.loadPinnedTlsCertificate().fingerprintSha256()).isEqualTo("new-pin");
+            } else {
+                assertThat(SecureCredentialStore.loadPinnedTlsCertificate().encodedBytes()).isEmpty();
+            }
+            org.mockito.Mockito.verifyNoMoreInteractions(ui);
+        } finally {
+            release.countDown();
+            finish(controller, executor);
+        }
+    }
+
     private static ConfigController controller(ConfigController.Ui ui, ExecutorService executor,
             ConfigController.CertificateImporter importer) {
         return new ConfigController(ui, executor, path -> null, (path, json, replacement) -> { },
