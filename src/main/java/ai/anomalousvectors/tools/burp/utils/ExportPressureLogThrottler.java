@@ -9,6 +9,11 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.function.BooleanSupplier;
+
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 
 /**
  * Aggregates high-volume export pressure events into throttled operator log summaries.
@@ -33,6 +38,8 @@ public final class ExportPressureLogThrottler {
     private final AtomicLong lastEmissionMs = new AtomicLong(Long.MIN_VALUE);
     private final Object emissionLock = new Object();
     private Map<String, Long> lastReportedTotals = Map.of();
+    private long emissionVersion;
+    private long lastReportedVersion;
 
     /**
      * Creates a throttler that writes warning-level panel logs using the system clock.
@@ -92,12 +99,13 @@ public final class ExportPressureLogThrottler {
      * @param contextSupplier optional context appended to emitted summaries
      */
     public void record(String reason, long count, Supplier<String> contextSupplier) {
-        if (count <= 0) {
-            return;
-        }
-        String key = normalizeReason(reason);
-        totals.computeIfAbsent(key, ignored -> new LongAdder()).add(count);
+        if (count <= 0) return;
+        add(reason, count);
         maybeEmit(contextSupplier);
+    }
+
+    private void add(String reason, long count) {
+        totals.computeIfAbsent(normalizeReason(reason), ignored -> new LongAdder()).add(count);
     }
 
     /**
@@ -110,14 +118,18 @@ public final class ExportPressureLogThrottler {
      * @param contextSupplier optional completion context appended to the summary
      */
     public void flush(Supplier<String> contextSupplier) {
-        emit(contextSupplier, true);
+        emit(contextSupplier, () -> true);
     }
 
     private void maybeEmit(Supplier<String> contextSupplier) {
+        maybeEmit(contextSupplier, () -> true);
+    }
+
+    private void maybeEmit(Supplier<String> contextSupplier, BooleanSupplier allowed) {
         long now = clockMs.getAsLong();
         if (firstEmissionDone.compareAndSet(false, true)) {
             lastEmissionMs.set(now);
-            emit(contextSupplier, false);
+            emit(contextSupplier, allowed);
             return;
         }
         long previous = lastEmissionMs.get();
@@ -125,16 +137,17 @@ public final class ExportPressureLogThrottler {
             return;
         }
         if (lastEmissionMs.compareAndSet(previous, now)) {
-            emit(contextSupplier, false);
+            emit(contextSupplier, allowed);
         }
     }
 
-    private void emit(Supplier<String> contextSupplier, boolean changedOnly) {
+    private void emit(Supplier<String> contextSupplier, BooleanSupplier allowed) {
         Map<String, Long> snapshot;
+        long version;
         synchronized (emissionLock) {
             snapshot = snapshotTotals();
-            if (snapshot.isEmpty() || (changedOnly && snapshot.equals(lastReportedTotals))) return;
-            lastReportedTotals = snapshot;
+            if (snapshot.isEmpty() || snapshot.equals(lastReportedTotals)) return;
+            version = ++emissionVersion;
         }
         StringBuilder message = new StringBuilder(160);
         message.append('[').append(component).append("] ").append(summaryLabel).append(": ");
@@ -150,6 +163,13 @@ public final class ExportPressureLogThrottler {
         if (context != null && !context.isBlank()) {
             message.append("; ").append(context.trim());
         }
+        if (!allowed.getAsBoolean()) return;
+        synchronized (emissionLock) {
+            // Context acquisition can overlap completion; never publish an older snapshot afterward.
+            if (version <= lastReportedVersion || snapshot.equals(lastReportedTotals)) return;
+            lastReportedVersion = version;
+            lastReportedTotals = snapshot;
+        }
         logSink.accept(message.toString());
     }
 
@@ -157,6 +177,118 @@ public final class ExportPressureLogThrottler {
         Map<String, Long> snapshot = new TreeMap<>();
         totals.forEach((key, value) -> snapshot.put(key, value.sum()));
         return snapshot;
+    }
+
+    /**
+     * Owns replaceable pressure summaries for the originating export run.
+     *
+     * <p>Admission and completion serialize only counter ownership, never context suppliers or
+     * log listeners. Accepted events are counted before a final flush detaches their holder.
+     * Delayed scoped producers cannot attach to a later run or recreate a retired holder.
+     * Unscoped storage diagnostics while stopped retain ordinary throttling until completion.</p>
+     */
+    public static final class RunScoped {
+        private final Supplier<ExportPressureLogThrottler> factory;
+        private Owner owner;
+        private ExportRunToken retired;
+
+        private record Owner(ExportRunToken token, ExportPressureLogThrottler log) { }
+
+        /**
+         * Creates a run owner with the existing default warning-level pressure format.
+         *
+         * @param component stable component prefix
+         */
+        public RunScoped(String component) {
+            this(() -> new ExportPressureLogThrottler(component));
+        }
+
+        /**
+         * Creates a run owner using a fresh throttler for each run.
+         *
+         * @param factory creates independent counters; must be non-blocking and non-null
+         */
+        public RunScoped(Supplier<ExportPressureLogThrottler> factory) {
+            this.factory = java.util.Objects.requireNonNull(factory);
+        }
+
+        /**
+         * Records events for the caller's captured run, preserving its throttle and exact totals.
+         *
+         * <p>Stale scoped calls and non-positive counts are ignored. Unscoped Stop work belongs
+         * to the last invalidated run. Suppliers and the non-blocking log sink run outside the
+         * ownership lock; no destination I/O is performed by this owner.</p>
+         *
+         * @param reason stable event reason
+         * @param count positive event count
+         * @param contextSupplier optional context evaluated only for an emitted summary
+         */
+        public void record(String reason, long count, Supplier<String> contextSupplier) {
+            if (count <= 0) return;
+            ExportRunToken token = ExportRunContext.captureToken();
+            if (!token.isValid() && ExportRunContext.currentToken() == null
+                    && RuntimeConfig.isExportStopping()) {
+                token = RuntimeConfig.lastInvalidatedExportRunToken();
+            }
+            Owner selected;
+            synchronized (this) {
+                if (!mayRecord(token) || (token.isValid() && token.equals(retired))) return;
+                if (owner == null || !owner.token().equals(token)) {
+                    owner = new Owner(token, factory.get());
+                }
+                selected = owner;
+                selected.log().add(reason, count);
+            }
+            ExportRunContext.call(token.isValid() ? token : null, () -> {
+                selected.log().maybeEmit(contextSupplier, () -> isCurrent(selected));
+                return null;
+            });
+        }
+
+        private synchronized boolean isCurrent(Owner selected) {
+            return owner == selected && mayRecord(selected.token());
+        }
+
+        private static boolean mayRecord(ExportRunToken token) {
+            if (RuntimeConfig.isExportRunActive(token)) return true;
+            if (RuntimeConfig.currentExportRunToken().isValid()) return false;
+            if (!token.isValid()) return ExportRunContext.currentToken() == null;
+            return RuntimeConfig.isExportStopping()
+                    && token.equals(RuntimeConfig.lastInvalidatedExportRunToken());
+        }
+
+        /**
+         * Retires one run and publishes changed totals once, without retaining its counters.
+         *
+         * <p>Call after bounded drain/discard, outside producer locks. Repeated or stale cleanup
+         * cannot flush another run. Completion uses fixed run context rather than reading queues
+         * that might already belong to a new Start.</p>
+         *
+         * @param token run whose accepted pressure events have finished
+         */
+        public void finish(ExportRunToken token) {
+            if (token == null) return;
+            Owner completed;
+            synchronized (this) {
+                if (owner != null && !owner.token().equals(token)) return;
+                if (retired != null && retired.generation() > token.generation()) return;
+                if (token.isValid()) retired = token;
+                completed = owner;
+                owner = null;
+            }
+            if (completed != null) {
+                ExportRunContext.call(token, () -> {
+                    completed.log().flush(() -> "run=" + token.generation() + "; pressure summary complete");
+                    return null;
+                });
+            }
+        }
+
+        /** Clears diagnostic ownership when tests explicitly reset the runtime generation counter. */
+        public synchronized void resetForTests() {
+            owner = null;
+            retired = null;
+        }
     }
 
     private static String normalizeReason(String reason) {

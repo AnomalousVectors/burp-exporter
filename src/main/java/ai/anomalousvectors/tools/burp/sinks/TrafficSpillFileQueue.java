@@ -41,6 +41,7 @@ import ai.anomalousvectors.tools.burp.utils.ManagedStorageQuota;
 import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
 import ai.anomalousvectors.tools.burp.utils.export.SearchDocumentRevision;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 
 /**
  * File-backed FIFO queue used when in-memory traffic queue is full.
@@ -53,9 +54,10 @@ final class TrafficSpillFileQueue {
 
     private static final JsonMapper JSON = JsonMapper.builderWithJackson2Defaults().build();
     private static final String SCHEMA_VERSION = "1";
-    private final ExportPressureLogThrottler failures = new ExportPressureLogThrottler(
+    private final ExportPressureLogThrottler.RunScoped failures = new ExportPressureLogThrottler.RunScoped(
+            () -> new ExportPressureLogThrottler(
             "TrafficSpill", ExportPressureLogThrottler.DEFAULT_INTERVAL_MS,
-            System::currentTimeMillis, Logger::logErrorPanelOnly);
+            System::currentTimeMillis, Logger::logErrorPanelOnly));
     /**
      * Outcome of attempting to spill one traffic document.
      *
@@ -314,6 +316,16 @@ final class TrafficSpillFileQueue {
         if (ExportRunContext.isStale()) return;
         failures.record(reason, 1, () -> "error=" + failure.getClass().getSimpleName()
                 + "; affected traffic could not be retained in spill storage.");
+    }
+
+    /** Publishes this run's final storage-error totals outside the spill queue lock. */
+    void finishPressureLogs(ExportRunToken token) {
+        failures.finish(token);
+    }
+
+    /** Clears diagnostic ownership when deterministic tests reset runtime generations. */
+    void resetPressureLogsForTests() {
+        failures.resetForTests();
     }
 
     /**

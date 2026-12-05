@@ -79,8 +79,8 @@ public final class IndexingRetryCoordinator {
      */
     public static final long STOP_RETRY_DRAIN_TIMEOUT_MS = 20_000L;
 
-    private static final ExportPressureLogThrottler RETRY_PRESSURE_LOGS =
-            new ExportPressureLogThrottler("SearchRetry");
+    private static final ExportPressureLogThrottler.RunScoped RETRY_PRESSURE_LOGS =
+            new ExportPressureLogThrottler.RunScoped("SearchRetry");
 
     /**
      * Outcome of a Stop-time retry drain attempt.
@@ -521,6 +521,23 @@ public final class IndexingRetryCoordinator {
      */
     public void clearPendingWork() {
         clearPendingWork(captureRetryOwnership().token());
+    }
+
+    /**
+     * Publishes changed retry-pressure totals after the run's final drain/discard.
+     *
+     * <p>Caller must invoke outside retry ownership locks. Repeated completion is silent and
+     * cannot retire summaries belonging to a replacement run.</p>
+     *
+     * @param token completed run
+     */
+    public static void finishPressureLogs(ExportRunToken token) {
+        RETRY_PRESSURE_LOGS.finish(token);
+    }
+
+    /** Clears diagnostic ownership when deterministic tests reset runtime generations. */
+    public static void resetPressureLogsForTests() {
+        RETRY_PRESSURE_LOGS.resetForTests();
     }
 
     /**

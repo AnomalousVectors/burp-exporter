@@ -28,7 +28,12 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
  */
 final class LiveTrafficPreparation {
     private static final Object LIFECYCLE = new Object();
-    private static FailureLogs failureLogs;
+    private static final ExportPressureLogThrottler.RunScoped PRESSURE_LOGS =
+            new ExportPressureLogThrottler.RunScoped("LiveTrafficPreparation");
+    private static final ExportPressureLogThrottler.RunScoped ERROR_LOGS =
+            new ExportPressureLogThrottler.RunScoped(() -> new ExportPressureLogThrottler(
+                    "LiveTrafficPreparation", ExportPressureLogThrottler.DEFAULT_INTERVAL_MS,
+                    System::currentTimeMillis, Logger::logErrorPanelOnly));
     private static ThreadPoolExecutor executor;
     private static AtomicInteger outstanding = new AtomicInteger();
     private static RuntimeConfig.ExportRunToken executorToken;
@@ -36,27 +41,15 @@ final class LiveTrafficPreparation {
 
     private LiveTrafficPreparation() { }
 
-    private record FailureLogs(RuntimeConfig.ExportRunToken token,
-            ExportPressureLogThrottler pressure, ExportPressureLogThrottler errors) { }
-
-    // Active failure reports share run-local totals and fresh first-event notices after Start.
-    private static ExportPressureLogThrottler failureLog(RuntimeConfig.ExportRunToken token, boolean error) {
-        synchronized (LIFECYCLE) {
-            if (failureLogs == null || !token.equals(failureLogs.token())) {
-                failureLogs = new FailureLogs(token, new ExportPressureLogThrottler("LiveTrafficPreparation"),
-                        new ExportPressureLogThrottler("LiveTrafficPreparation",
-                                ExportPressureLogThrottler.DEFAULT_INTERVAL_MS,
-                                System::currentTimeMillis, Logger::logErrorPanelOnly));
-            }
-            return error ? failureLogs.errors() : failureLogs.pressure();
-        }
+    private static ExportPressureLogThrottler.RunScoped failureLog(boolean error) {
+        return error ? ERROR_LOGS : PRESSURE_LOGS;
     }
 
     static void comparisonUnavailable(RuntimeConfig.ExportRunToken token, RuntimeException failure) {
         ExportRunContext.run(token, () -> {
             if (!RuntimeConfig.isExportRunActive(token)) return;
             ExportStats.recordSkipReason("websocket_comparison_unavailable", 1);
-            failureLog(token, failure != null).record("websocket_comparison_unavailable", 1,
+            failureLog(failure != null).record("websocket_comparison_unavailable", 1,
                     () -> "Received-stage comparison unavailable; final WebSocket frame export remains enabled.");
         });
     }
@@ -159,6 +152,18 @@ final class LiveTrafficPreparation {
         if (owner != null) Workers.awaitExecutorShutdown(owner, waitMs);
     }
 
+    /** Publishes final preparation totals after accepted work has drained or been discarded. */
+    static void finishPressureLogs(RuntimeConfig.ExportRunToken token) {
+        PRESSURE_LOGS.finish(token);
+        ERROR_LOGS.finish(token);
+    }
+
+    /** Clears diagnostic ownership when deterministic tests reset runtime generations. */
+    static void resetPressureLogsForTests() {
+        PRESSURE_LOGS.resetForTests();
+        ERROR_LOGS.resetForTests();
+    }
+
     private static void cancelQueued(ThreadPoolExecutor owner) {
         for (Runnable task : owner.shutdownNow()) {
             if (task instanceof Capture capture) capture.close();
@@ -199,7 +204,7 @@ final class LiveTrafficPreparation {
                 FileExportStats.recordFailure("traffic", 1);
                 TrafficRouteBucket.recordFileFailure(route, 1);
             }
-            var logs = failureLog(token, failure != null);
+            var logs = failureLog(failure != null);
             logs.record(reason, 1, () -> "liveBytes=" + ExportAdmissionController.liveBytesHeld()
                     + "; stage=" + stage + "; error=" + boundedType
                     + "; Burp traffic continued without waiting; this capture was not exported.");

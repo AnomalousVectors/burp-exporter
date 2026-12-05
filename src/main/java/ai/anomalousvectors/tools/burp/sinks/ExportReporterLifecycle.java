@@ -131,6 +131,9 @@ public final class ExportReporterLifecycle {
         IndexingRetryCoordinator retryCoordinator = IndexingRetryCoordinator.getInstance();
         boolean retryStopped = retryCoordinator.stopDrainThread(remainingMillis(deadline));
         retryCoordinator.clearPendingWork(retryRun);
+        TrafficExportQueue.finishPressureLogs(retryRun);
+        IndexingRetryCoordinator.finishPressureLogs(retryRun);
+        LiveTrafficPreparation.finishPressureLogs(retryRun);
         SearchBodyTruncationLog.flushAndClear();
         ParameterIntegritySessionLog.flushFormDecodingSummary();
         ParameterIntegritySessionLog.startForCurrentRun();
@@ -270,6 +273,9 @@ public final class ExportReporterLifecycle {
         FileExportService.resetForTests();
         StartupSnapshotCoordinator.resetForTests();
         RuntimeConfig.resetExportRunForTests();
+        TrafficExportQueue.resetPressureLogsForTests();
+        IndexingRetryCoordinator.resetPressureLogsForTests();
+        LiveTrafficPreparation.resetPressureLogsForTests();
         ParameterIntegrityDetailReporter.resetForTests();
     }
 }

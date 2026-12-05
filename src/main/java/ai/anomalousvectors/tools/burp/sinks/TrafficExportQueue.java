@@ -64,8 +64,8 @@ public final class TrafficExportQueue {
     private static final AtomicLong stopThroughGeneration = new AtomicLong();
     private static final AtomicInteger activeDrainBatches = new AtomicInteger();
     private static final AtomicLong queueBytesHeld = new AtomicLong();
-    private static final ExportPressureLogThrottler OVERFLOW_LOGS =
-            new ExportPressureLogThrottler("TrafficExportQueue");
+    private static final ExportPressureLogThrottler.RunScoped OVERFLOW_LOGS =
+            new ExportPressureLogThrottler.RunScoped("TrafficExportQueue");
 
     /**
      * Reference to the drain worker so shutdown can interrupt and join it deterministically.
@@ -420,6 +420,18 @@ public final class TrafficExportQueue {
                     + discarded.failures() + ". Abandoned files will not be replayed.");
         }
         return discarded.complete();
+    }
+
+    /** Flushes and releases pressure totals after this run's final queue/spill discard. */
+    static void finishPressureLogs(RuntimeConfig.ExportRunToken token) {
+        OVERFLOW_LOGS.finish(token);
+        spillQueue.finishPressureLogs(token);
+    }
+
+    /** Clears diagnostic ownership when deterministic tests reset runtime generations. */
+    static void resetPressureLogsForTests() {
+        OVERFLOW_LOGS.resetForTests();
+        spillQueue.resetPressureLogsForTests();
     }
 
     /**
