@@ -19,6 +19,44 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 /** Tests throttled aggregation for high-volume export pressure logs. */
 class ExportPressureLogThrottlerTest {
 
+    @Test
+    void deferredPublicationCountsBeforeCompletionAndCannotReappearInTheNextRun() {
+        List<String> logs = new ArrayList<>();
+        var scoped = new ExportPressureLogThrottler.RunScoped(() ->
+                new ExportPressureLogThrottler("Deferred", 30_000L, () -> 1_000L, logs::add));
+        RuntimeConfig.setExportRunning(true);
+        var old = RuntimeConfig.currentExportRunToken();
+        Runnable pending = scoped.recordDeferred("read_failed", 3L,
+                () -> { throw new AssertionError("Retired context must not be evaluated"); });
+        assertThat(logs).isEmpty();
+        RuntimeConfig.setExportRunning(false);
+        scoped.finish(old);
+        assertThat(logs).singleElement().asString().contains("read_failed=3", "run=" + old.generation());
+        RuntimeConfig.setExportRunning(true);
+        scoped.record("read_failed", 1L, null);
+        pending.run();
+        pending.run();
+        assertThat(logs).hasSize(2);
+        assertThat(logs.getLast()).contains("read_failed=1");
+    }
+
+    @Test
+    void deferredPublicationRetainsImmediateFirstNoticeAndThrottle() {
+        List<String> logs = new ArrayList<>();
+        var scoped = new ExportPressureLogThrottler.RunScoped(() ->
+                new ExportPressureLogThrottler("Deferred", 30_000L, () -> 1_000L, logs::add));
+        RuntimeConfig.setExportRunning(true);
+        Runnable first = scoped.recordDeferred("write_failed", 1L, () -> "first context");
+        assertThat(logs).isEmpty();
+        first.run();
+        scoped.recordDeferred("write_failed", 4L, null).run();
+        first.run();
+        assertThat(logs).singleElement().asString().contains("write_failed=1", "first context");
+        scoped.finish(RuntimeConfig.currentExportRunToken());
+        assertThat(logs).hasSize(2);
+        assertThat(logs.getLast()).contains("write_failed=5");
+    }
+
     @AfterEach
     void stopRun() {
         RuntimeConfig.setExportRunning(false);

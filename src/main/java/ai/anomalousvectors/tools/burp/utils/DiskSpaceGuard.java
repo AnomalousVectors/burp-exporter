@@ -12,6 +12,8 @@ import java.util.function.Function;
 import ai.anomalousvectors.tools.burp.sinks.ExportReporterLifecycle;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 
 /**
  * Enforces exporter disk-space safety rules.
@@ -97,6 +99,28 @@ public final class DiskSpaceGuard {
      * @throws RuntimeException if a test override fails while serving a write check
      */
     public static void ensureWritable(Path target, long bytesToWrite, String context) throws IOException {
+        try {
+            checkWritable(target, bytesToWrite, context);
+        } catch (LowDiskSpaceException refusal) {
+            reportWriteRefused(target, refusal);
+            throw refusal;
+        }
+    }
+
+    /**
+     * Checks the write reserve without publishing logs, status or shutdown callbacks.
+     *
+     * <p>Uses the same fresh filesystem probe as {@link #ensureWritable}. Callers that hold a
+     * storage lock must refuse the write and invoke {@link #reportWriteRefused} after releasing
+     * that lock. This method does not reserve disk space.</p>
+     *
+     * @param target path being written, its containing directory, or {@code null}
+     * @param bytesToWrite estimated write size in bytes
+     * @param context short diagnostic context
+     * @throws IOException when the disk cannot be checked or the write should be refused
+     * @throws RuntimeException if a test override fails while serving the probe
+     */
+    public static void checkWritable(Path target, long bytesToWrite, String context) throws IOException {
         Path directory = resolveDirectory(target);
         long requiredBytes = Math.max(0L, bytesToWrite);
         long usableBytes = usableSpace(directory);
@@ -110,8 +134,22 @@ public final class DiskSpaceGuard {
                 + " (usable=" + formatBytes(usableBytes)
                 + ", requested=" + formatBytes(requiredBytes)
                 + ", reserve=" + formatBytes(MIN_FREE_BYTES) + ")";
-        notifyLowDisk(directory, detail, userMessage);
         throw new LowDiskSpaceException(detail, userMessage);
+    }
+
+    /**
+     * Publishes a previously detected low-disk refusal using the shared throttling and stop policy.
+     *
+     * <p>Caller must hold no storage or lifecycle lock. Logs and control callbacks execute
+     * synchronously and may stop export. Invoke promptly on the originating operation's thread,
+     * after its refused write has released ownership; do not replay into a later export run.</p>
+     *
+     * @param target same target used for the write check
+     * @param refusal low-disk result returned by {@link #checkWritable}
+     */
+    public static void reportWriteRefused(Path target, LowDiskSpaceException refusal) {
+        notifyLowDisk(resolveDirectory(target), refusal.getMessage(), refusal.userMessage(),
+                ExportRunContext.captureToken());
     }
 
     /**
@@ -195,7 +233,7 @@ public final class DiskSpaceGuard {
         }
     }
 
-    private static void notifyLowDisk(Path directory, String detail, String userMessage) {
+    private static void notifyLowDisk(Path directory, String detail, String userMessage, ExportRunToken origin) {
         String key = directory.toAbsolutePath().toString();
         long now = System.currentTimeMillis();
         long last = LAST_LOW_DISK_NOTIFICATION_MS.getOrDefault(key, 0L);
@@ -205,8 +243,12 @@ public final class DiskSpaceGuard {
         LAST_LOW_DISK_NOTIFICATION_MS.put(key, now);
         Logger.logError(detail);
 
+        // Recheck ownership after listeners, before applying run-scoped controls.
+        if (!ownsNotification(origin)) return;
+
         if (RuntimeConfig.isExportRunning() && shouldStopAllExportForLowDisk()) {
             ExportReporterLifecycle.stopAndClearPendingExportWork();
+            if (RuntimeConfig.currentExportRunToken().isValid()) return;
             ControlStatusBridge.post("Stopped due to low disk space");
             Logger.logInfoPanelOnly("[Export] Forced stop due to low disk space; syncing Start/Stop controls.");
             ExportControlBridge.notifyForcedStopped();
@@ -214,6 +256,11 @@ public final class DiskSpaceGuard {
         }
 
         ControlStatusBridge.post(userMessage);
+    }
+
+    private static boolean ownsNotification(ExportRunToken origin) {
+        return origin.isValid() ? RuntimeConfig.isExportRunActive(origin)
+                : !RuntimeConfig.currentExportRunToken().isValid();
     }
 
     private static boolean shouldStopAllExportForLowDisk() {

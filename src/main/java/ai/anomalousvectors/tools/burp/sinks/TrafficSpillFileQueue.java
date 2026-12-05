@@ -7,10 +7,8 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.HashMap;
-import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.List;
@@ -48,7 +46,8 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
  *
  * <p>Each document is written as one JSON file in a dedicated spill directory under the managed
  * exporter temp root. This queue is process-local and best-effort: files are cleaned as they are
- * drained; malformed spill files are skipped with an error log. Thread-safe.</p>
+ * drained; malformed spill files are skipped with an error log. Diagnostics are published after
+ * each completed mutation, outside the queue lock. Thread-safe.</p>
  */
 final class TrafficSpillFileQueue {
 
@@ -96,11 +95,39 @@ final class TrafficSpillFileQueue {
     private final long maxBytes;
     private final long maxAgeMs;
     private final ReentrantLock lock = new ReentrantLock();
-    private final Deque<SpillFile> files = new ArrayDeque<>();
+    // Ordered lookup preserves FIFO and lets cleanup revalidate snapshots after log callbacks.
+    private final LinkedHashMap<Path, SpillFile> files = new LinkedHashMap<>();
     private long totalBytes = 0;
     private long nextSequence = 1;
     private long startupDiscardedCount = 0;
     private long startupDiscardedBytes = 0;
+
+    /** Holds at most one file mutation's diagnostics, never a pass-sized error backlog. */
+    private static final class SpillDiagnostics {
+        private final ExportRunToken origin = ExportRunContext.captureToken();
+        private Runnable pressure;
+        private String quotaError;
+        private String purgeError;
+        private Runnable lowDisk;
+
+        private void publish() {
+            if (lowDisk != null) ExportRunContext.call(origin, () -> {
+                lowDisk.run();
+                return null;
+            });
+            if (purgeError != null) Logger.logError("[TrafficSpill] Purge read failed: " + purgeError);
+            if (quotaError != null) {
+                Logger.logWarnPanelOnly("[TrafficSpill] Unable to update project quota after deletion: error="
+                        + quotaError + ".");
+            }
+            if (pressure != null) pressure.run();
+        }
+    }
+
+    @FunctionalInterface
+    private interface SpillDecoder<T> {
+        T decode(byte[] payload, SpillFile file) throws IOException;
+    }
 
     /**
      * Creates a queue with default limits under the managed exporter temp root.
@@ -196,16 +223,17 @@ final class TrafficSpillFileQueue {
         if (payload == null || payload.length == 0) {
             return OfferResult.FAILED;
         }
+        pruneExpired(System.currentTimeMillis(), ownerActive);
+        SpillDiagnostics diagnostics = new SpillDiagnostics();
         lock.lock();
         try {
             if (!ownerActive.getAsBoolean()) return OfferResult.REJECTED_STALE;
-            pruneExpiredLocked(System.currentTimeMillis());
             long effectiveMax = effectiveMaxBytesLocked();
             if (files.size() >= maxFiles || (totalBytes + payload.length) > effectiveMax) {
                 return OfferResult.REJECTED_LIMIT;
             }
             ensureDirectoryExists();
-            DiskSpaceGuard.ensureWritable(directory, payload.length, "traffic spill");
+            DiskSpaceGuard.checkWritable(directory, payload.length, "traffic spill");
             if (!ownerActive.getAsBoolean()) return OfferResult.REJECTED_STALE;
             String name = String.format(Locale.ROOT, "%s-%020d.json", projectId, nextSequence++);
             Path target = directory.resolve(name);
@@ -250,16 +278,18 @@ final class TrafficSpillFileQueue {
                     throw e;
                 }
             }
-            files.addLast(new SpillFile(target, payload.length, fileReceipt));
+            files.put(target, new SpillFile(target, payload.length, fileReceipt));
             totalBytes += payload.length;
             return OfferResult.QUEUED;
         } catch (DiskSpaceGuard.LowDiskSpaceException e) {
+            diagnostics.lowDisk = () -> DiskSpaceGuard.reportWriteRefused(directory, e);
             return OfferResult.REJECTED_LOW_DISK;
         } catch (IOException e) {
-            logFailure("write_failed", e);
+            diagnostics.pressure = deferFailure("write_failed", e);
             return OfferResult.FAILED;
         } finally {
             lock.unlock();
+            diagnostics.publish();
         }
     }
 
@@ -270,9 +300,9 @@ final class TrafficSpillFileQueue {
      * document that would be rejected.</p>
      */
     boolean canAcceptBytes(long payloadBytes) {
+        pruneExpired(System.currentTimeMillis(), () -> true);
         lock.lock();
         try {
-            pruneExpiredLocked(System.currentTimeMillis());
             long need = Math.max(1L, payloadBytes);
             if (files.size() >= maxFiles || (totalBytes + need) > effectiveMaxBytesLocked()) {
                 return false;
@@ -313,8 +343,13 @@ final class TrafficSpillFileQueue {
 
     // Keep repeated storage failures visible without emitting captured JSON or one log per item.
     private void logFailure(String reason, Exception failure) {
-        if (ExportRunContext.isStale()) return;
-        failures.record(reason, 1, () -> "error=" + failure.getClass().getSimpleName()
+        deferFailure(reason, failure).run();
+    }
+
+    private Runnable deferFailure(String reason, Exception failure) {
+        if (ExportRunContext.isStale()) return () -> { };
+        String error = failure.getClass().getSimpleName();
+        return failures.recordDeferred(reason, 1, () -> "error=" + error
                 + "; affected traffic could not be retained in spill storage.");
     }
 
@@ -334,23 +369,7 @@ final class TrafficSpillFileQueue {
      * @return oldest spilled document, or {@code null} when empty
      */
     Map<String, Object> poll() {
-        lock.lock();
-        try {
-            while (!files.isEmpty()) {
-                byte[] payload = readAndRemoveSpill(files.removeFirst());
-                if (payload == null) {
-                    continue;
-                }
-                try {
-                    return extractDocument(payload);
-                } catch (IOException | JacksonException e) {
-                    recordReadDrop("spill_parse_failed", "parse_failed", e);
-                }
-            }
-            return null;
-        } finally {
-            lock.unlock();
-        }
+        return pollDecoded((payload, file) -> extractDocument(payload), () -> true);
     }
 
     TrafficQueueEntry pollEntry() {
@@ -359,24 +378,31 @@ final class TrafficSpillFileQueue {
 
     /** Checks the caller's run under the spill lock before removing any queued file. */
     TrafficQueueEntry pollEntry(java.util.function.BooleanSupplier ownerActive) {
-        lock.lock();
-        try {
-            while (ownerActive.getAsBoolean() && !files.isEmpty()) {
-                SpillFile file = files.removeFirst();
-                byte[] payload = readAndRemoveSpill(file);
-                if (payload == null) {
-                    continue;
-                }
+        return pollDecoded((payload, file) -> {
+            TrafficQueueEntry entry = extractEntry(payload);
+            return TrafficQueueEntry.fromPrepared(entry.prepared(), file.fileReceipt());
+        }, ownerActive);
+    }
+
+    /** Completes one FIFO mutation before publishing its errors and trying the next file. */
+    private <T> T pollDecoded(SpillDecoder<T> decoder, BooleanSupplier ownerActive) {
+        while (true) {
+            SpillDiagnostics diagnostics = new SpillDiagnostics();
+            lock.lock();
+            try {
+                if (!ownerActive.getAsBoolean() || files.isEmpty()) return null;
+                SpillFile file = files.pollFirstEntry().getValue();
+                byte[] payload = readAndRemoveSpill(file, diagnostics);
+                if (payload == null) continue;
                 try {
-                    TrafficQueueEntry entry = extractEntry(payload);
-                    return TrafficQueueEntry.fromPrepared(entry.prepared(), file.fileReceipt());
+                    return decoder.decode(payload, file);
                 } catch (IOException | JacksonException e) {
-                    recordReadDrop("spill_parse_failed", "parse_failed", e);
+                    recordReadDrop("spill_parse_failed", "parse_failed", e, diagnostics);
                 }
+            } finally {
+                lock.unlock();
+                diagnostics.publish();
             }
-            return null;
-        } finally {
-            lock.unlock();
         }
     }
 
@@ -386,7 +412,7 @@ final class TrafficSpillFileQueue {
         long selectedBytes = 0L;
         lock.lock();
         try {
-            for (SpillFile file : files) {
+            for (SpillFile file : files.values()) {
                 if (!ownerActive.getAsBoolean()) break;
                 if (!file.fileReceipt().pending()) continue;
                 if (selected.size() >= maxItems || (!selected.isEmpty()
@@ -415,18 +441,18 @@ final class TrafficSpillFileQueue {
         return emitted;
     }
 
-    private byte[] readAndRemoveSpill(SpillFile file) {
+    private byte[] readAndRemoveSpill(SpillFile file, SpillDiagnostics diagnostics) {
         try {
             byte[] payload = Files.readAllBytes(file.path());
             Files.deleteIfExists(file.path());
-            releaseAllocation(file);
+            releaseAllocation(file, diagnostics);
             return payload;
         } catch (IOException e) {
             // A failed read is not proof of deletion, including a dangling symbolic link.
             if (Files.notExists(file.path(), LinkOption.NOFOLLOW_LINKS)) {
-                releaseAllocation(file);
+                releaseAllocation(file, diagnostics);
             }
-            recordReadDrop("spill_read_failed", "read_delete_failed", e);
+            recordReadDrop("spill_read_failed", "read_delete_failed", e, diagnostics);
             return null;
         }
     }
@@ -455,11 +481,11 @@ final class TrafficSpillFileQueue {
     long oldestAgeMs() {
         lock.lock();
         try {
-            SpillFile oldest = files.peekFirst();
-            if (oldest == null) {
+            Map.Entry<Path, SpillFile> first = files.firstEntry();
+            if (first == null) {
                 return 0;
             }
-            long lastModified = Files.getLastModifiedTime(oldest.path()).toMillis();
+            long lastModified = Files.getLastModifiedTime(first.getValue().path()).toMillis();
             return Math.max(0, System.currentTimeMillis() - lastModified);
         } catch (IOException ignored) {
             return 0;
@@ -497,13 +523,14 @@ final class TrafficSpillFileQueue {
      * Clears all currently queued spill files owned by this queue instance.
      */
     DiscardResult clear() {
+        SpillDiagnostics diagnostics = new SpillDiagnostics();
         lock.lock();
         try {
             long filesDeleted = 0L;
             long bytesDeleted = 0L;
             long allocationReleased = 0L;
             long failures = 0L;
-            for (SpillFile file : files) {
+            for (SpillFile file : files.values()) {
                 Path path = file.path();
                 try {
                     long bytes = Files.exists(path) ? Files.size(path) : 0L;
@@ -519,10 +546,11 @@ final class TrafficSpillFileQueue {
             files.clear();
             totalBytes = 0;
             // Actual deleted lengths describe cleanup; original allocations own the quota.
-            releaseQuota(allocationReleased);
+            releaseQuota(allocationReleased, diagnostics);
             return new DiscardResult(filesDeleted, bytesDeleted, failures);
         } finally {
             lock.unlock();
+            diagnostics.publish();
         }
     }
 
@@ -541,31 +569,42 @@ final class TrafficSpillFileQueue {
         if (predicate == null) {
             return 0;
         }
-        lock.lock();
-        try {
-            int removed = 0;
-            Iterator<SpillFile> iterator = files.iterator();
-            while (iterator.hasNext()) {
+        int removed = 0;
+        for (SpillFile file : snapshotFiles()) {
+            SpillDiagnostics diagnostics = new SpillDiagnostics();
+            lock.lock();
+            try {
                 if (!ownerActive.getAsBoolean()) break;
-                SpillFile file = iterator.next();
-                TrafficQueueEntry entry = readEntryForPurge(file.path());
+                if (files.get(file.path()) != file) continue;
+                TrafficQueueEntry entry = readEntryForPurge(file.path(), diagnostics);
                 if (!ownerActive.getAsBoolean()) break;
                 boolean remove = entry == null || predicate.test(entry);
                 if (!ownerActive.getAsBoolean()) break;
                 if (remove) {
-                    deleteSpillFile(file);
-                    iterator.remove();
+                    deleteSpillFile(file, diagnostics);
+                    files.remove(file.path());
                     removed++;
                 }
+            } finally {
+                lock.unlock();
+                diagnostics.publish();
             }
-            return removed;
+        }
+        return removed;
+    }
+
+    /** Captures metadata only; each later mutation revalidates the same queued file identity. */
+    private List<SpillFile> snapshotFiles() {
+        lock.lock();
+        try {
+            return List.copyOf(files.values());
         } finally {
             lock.unlock();
         }
     }
 
+    /** Initializes this unpublished instance; no queue lock is needed during construction. */
     private void initializeFromDisk() {
-        lock.lock();
         try {
             files.clear();
             totalBytes = 0;
@@ -575,7 +614,7 @@ final class TrafficSpillFileQueue {
             if (!Files.isDirectory(directory)) {
                 return;
             }
-            cleanupTempFilesLocked();
+            cleanupTempFiles();
             try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory, "*.json")) {
                 for (Path path : stream) {
                     if (isOwnedSpillFile(path)) {
@@ -598,15 +637,13 @@ final class TrafficSpillFileQueue {
                 }
             }
             if (startupDiscardedCount > 0L) {
-                releaseQuota(startupDiscardedBytes);
+                releaseQuotaAndPublish(startupDiscardedBytes);
                 Logger.logInfoPanelOnly("[TrafficSpill] Discarded " + startupDiscardedCount
                         + " abandoned spill documents (" + startupDiscardedBytes + " bytes) from "
                         + directoryPath() + ".");
             }
         } catch (IOException e) {
             Logger.logError("[TrafficSpill] Init failed: " + DiagnosticText.exceptionMessage(e));
-        } finally {
-            lock.unlock();
         }
     }
 
@@ -618,11 +655,11 @@ final class TrafficSpillFileQueue {
         }
     }
 
-    private TrafficQueueEntry readEntryForPurge(Path file) {
+    private TrafficQueueEntry readEntryForPurge(Path file, SpillDiagnostics diagnostics) {
         try {
             return extractEntry(Files.readAllBytes(file));
         } catch (IOException | JacksonException e) {
-            Logger.logError("[TrafficSpill] Purge read failed: " + DiagnosticText.exceptionMessage(e));
+            diagnostics.purgeError = DiagnosticText.exceptionMessage(e);
             return null;
         }
     }
@@ -789,11 +826,12 @@ final class TrafficSpillFileQueue {
         return root;
     }
 
-    private void recordReadDrop(String reason, String logReason, Exception failure) {
+    private void recordReadDrop(String reason, String logReason, Exception failure,
+            SpillDiagnostics diagnostics) {
         if (ExportRunContext.isStale()) return;
         ExportStats.recordTrafficSpillDrop(1);
         ExportStats.recordTrafficDropReason(reason, 1);
-        logFailure(logReason, failure);
+        diagnostics.pressure = deferFailure(logReason, failure);
     }
 
     private Map<String, Object> extractDocument(JsonNode root) {
@@ -804,26 +842,26 @@ final class TrafficSpillFileQueue {
         return JSON.convertValue(root, DOC_TYPE);
     }
 
-    private void pruneExpiredLocked(long nowMs) {
+    /** Publishes each retention warning after its file mutation, without buffering a pass. */
+    private void pruneExpired(long nowMs, BooleanSupplier ownerActive) {
         long cutoffMs = nowMs - maxAgeMs;
         if (cutoffMs <= 0) {
             return;
         }
-        long prunedCount = 0;
-        Deque<SpillFile> survivors = new ArrayDeque<>(files.size());
-        for (SpillFile file : files) {
-            if (isExpired(file.path(), cutoffMs)) {
-                deleteSpillFile(file);
-                prunedCount++;
-            } else {
-                survivors.addLast(file);
+        for (SpillFile file : snapshotFiles()) {
+            SpillDiagnostics diagnostics = new SpillDiagnostics();
+            lock.lock();
+            try {
+                if (!ownerActive.getAsBoolean()) break;
+                if (files.get(file.path()) != file || !isExpired(file.path(), cutoffMs)) continue;
+                deleteSpillFile(file, diagnostics);
+                files.remove(file.path());
+                ExportStats.recordTrafficSpillExpiredPruned(1L);
+                ExportStats.recordTrafficDropReason("spill_retention_prune", 1L);
+            } finally {
+                lock.unlock();
+                diagnostics.publish();
             }
-        }
-        files.clear();
-        files.addAll(survivors);
-        if (prunedCount > 0) {
-            ExportStats.recordTrafficSpillExpiredPruned(prunedCount);
-            ExportStats.recordTrafficDropReason("spill_retention_prune", prunedCount);
         }
     }
 
@@ -835,22 +873,22 @@ final class TrafficSpillFileQueue {
         }
     }
 
-    private void deleteSpillFile(SpillFile file) {
+    private void deleteSpillFile(SpillFile file, SpillDiagnostics diagnostics) {
         try {
             Files.deleteIfExists(file.path());
-            releaseAllocation(file);
+            releaseAllocation(file, diagnostics);
         } catch (IOException ignored) {
             // Keep best-effort retention cleanup non-fatal.
         }
     }
 
     /** Caller holds the queue lock and has deleted the file or confirmed its absence. */
-    private void releaseAllocation(SpillFile file) {
+    private void releaseAllocation(SpillFile file, SpillDiagnostics diagnostics) {
         totalBytes = Math.max(0, totalBytes - file.allocatedBytes());
-        releaseQuota(file.allocatedBytes());
+        releaseQuota(file.allocatedBytes(), diagnostics);
     }
 
-    private void cleanupTempFilesLocked() {
+    private void cleanupTempFiles() {
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory, "*.tmp")) {
             for (Path tmp : stream) {
                 Path fileName = tmp.getFileName();
@@ -862,7 +900,7 @@ final class TrafficSpillFileQueue {
                 if (isOwnedSpillFile(tmp.resolveSibling(targetName))) {
                     long bytes = sizeOf(tmp);
                     if (Files.deleteIfExists(tmp)) {
-                        releaseQuota(bytes);
+                        releaseQuotaAndPublish(bytes);
                     }
                 }
             }
@@ -893,7 +931,14 @@ final class TrafficSpillFileQueue {
         return true;
     }
 
-    private void releaseQuota(long bytes) {
+    /** Used only while constructing an unpublished queue, where no queue lock is held. */
+    private void releaseQuotaAndPublish(long bytes) {
+        SpillDiagnostics diagnostics = new SpillDiagnostics();
+        releaseQuota(bytes, diagnostics);
+        diagnostics.publish();
+    }
+
+    private void releaseQuota(long bytes, SpillDiagnostics diagnostics) {
         try {
             ManagedStorageQuota.release(
                     directory,
@@ -901,8 +946,7 @@ final class TrafficSpillFileQueue {
                     projectId,
                     bytes);
         } catch (IOException e) {
-            Logger.logWarnPanelOnly("[TrafficSpill] Unable to update project quota after deletion: error="
-                    + e.getClass().getSimpleName() + ".");
+            diagnostics.quotaError = e.getClass().getSimpleName();
         }
     }
 }

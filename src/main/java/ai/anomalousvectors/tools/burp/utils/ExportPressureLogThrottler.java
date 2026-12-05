@@ -224,7 +224,24 @@ public final class ExportPressureLogThrottler {
          * @param contextSupplier optional context evaluated only for an emitted summary
          */
         public void record(String reason, long count, Supplier<String> contextSupplier) {
-            if (count <= 0) return;
+            recordDeferred(reason, count, contextSupplier).run();
+        }
+
+        /**
+         * Counts events now and returns their run-fenced publication for use outside caller locks.
+         *
+         * <p>Counting uses the same admission rules as {@link #record}. Neither the context
+         * supplier nor the log sink runs until the returned action is invoked. Invoke it promptly
+         * after releasing producer locks; completion can flush accepted totals first, in which
+         * case the delayed action is silent. No task is scheduled or retained by this owner.</p>
+         *
+         * @param reason stable event reason
+         * @param count positive event count
+         * @param contextSupplier optional context evaluated only for an emitted summary
+         * @return publication action; a no-op when the events are not admissible
+         */
+        public Runnable recordDeferred(String reason, long count, Supplier<String> contextSupplier) {
+            if (count <= 0) return () -> { };
             ExportRunToken token = ExportRunContext.captureToken();
             if (!token.isValid() && ExportRunContext.currentToken() == null
                     && RuntimeConfig.isExportStopping()) {
@@ -232,15 +249,18 @@ public final class ExportPressureLogThrottler {
             }
             Owner selected;
             synchronized (this) {
-                if (!mayRecord(token) || (token.isValid() && token.equals(retired))) return;
+                if (!mayRecord(token) || (token.isValid() && token.equals(retired))) return () -> { };
                 if (owner == null || !owner.token().equals(token)) {
                     owner = new Owner(token, factory.get());
                 }
                 selected = owner;
                 selected.log().add(reason, count);
             }
-            ExportRunContext.call(token.isValid() ? token : null, () -> {
-                selected.log().maybeEmit(contextSupplier, () -> isCurrent(selected));
+            ExportRunToken origin = token;
+            return () -> ExportRunContext.call(origin.isValid() ? origin : null, () -> {
+                if (isCurrent(selected)) {
+                    selected.log().maybeEmit(contextSupplier, () -> isCurrent(selected));
+                }
                 return null;
             });
         }
