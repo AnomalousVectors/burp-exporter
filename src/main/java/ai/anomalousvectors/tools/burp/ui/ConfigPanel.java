@@ -1109,7 +1109,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         DestinationValidation destinationValidation = validateSelectedDestinationConfiguration();
         SearchEndpoint selectedEndpoint = destinationValidation.searchEndpoint();
         if (selectedEndpoint != null) {
-            selectedSearchUrlField().setText(selectedEndpoint.baseUrl());
+            normalizeSelectedSearchUrl(selectedEndpoint);
         }
         syncSelectedAuthStateFromUi();
         ai.anomalousvectors.tools.burp.utils.IndexNaming.ResolutionResult indexNamingResolution =
@@ -2272,7 +2272,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
             SearchEndpoint endpoint;
             try {
                 endpoint = SearchEndpoint.parse(configuredUrl);
-                selectedSearchUrlField().setText(endpoint.baseUrl());
+                normalizeSelectedSearchUrl(endpoint);
             } catch (IllegalArgumentException ex) {
                 syncSelectedAuthStateFromUi();
                 onDatabaseStatus("Testing ...");
@@ -2439,6 +2439,14 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     private void connectionSettingsChanged() {
         if (configurationApplicationDepth > 0 || closedForUnload.get() || controller == null) return;
         controller.connectionSettingsChanged(selectedSearchDestinationKind());
+    }
+
+    /** Avoids document-change events that would retire a test of an unchanged endpoint. */
+    private void normalizeSelectedSearchUrl(SearchEndpoint endpoint) {
+        JTextField field = selectedSearchUrlField();
+        if (!endpoint.baseUrl().equals(field.getText())) {
+            field.setText(endpoint.baseUrl());
+        }
     }
 
     private JPanel buildSettingsSubPanel() {
