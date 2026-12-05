@@ -30,8 +30,9 @@ import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
  * <p>Documents are prepared once at {@link #offer(Map)} into {@link TrafficQueueEntry}. A
  * dedicated worker drains bounded batches; {@link ChunkedBulkSender} materializes each database
  * NDJSON request body before transport. Callback threads do not wait for destination HTTP
- * completion. Live HTTP offers come from its preparation worker; other producers prepare and
- * admit spill on their offering thread. Spill I/O never holds the memory/run admission lock.</p>
+ * completion. Live HTTP and WebSocket offers come from their shared preparation worker; other
+ * producers prepare and admit spill on their offering thread. Spill I/O never holds the memory/run
+ * admission lock.</p>
  *
  * <p>In-memory capacity is heap-headroom byte-based ({@link ExportAdmissionController}). Memory
  * pressure, Soft Outage, or cooldown routes admitted work to the managed file-backed spill queue,

@@ -1301,7 +1301,6 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 recordStartIssue(runtimeStartIssues, databaseName + " failed during start: " + reason);
                 disableDatabaseForCurrentRun(reason + " Files export will continue.");
                 databaseEnabled = false;
-            } else {
             }
 
             if (databaseEnabled) {

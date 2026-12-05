@@ -31,6 +31,8 @@ public final class ExportPressureLogThrottler {
     private final ConcurrentHashMap<String, LongAdder> totals = new ConcurrentHashMap<>();
     private final AtomicBoolean firstEmissionDone = new AtomicBoolean();
     private final AtomicLong lastEmissionMs = new AtomicLong(Long.MIN_VALUE);
+    private final Object emissionLock = new Object();
+    private Map<String, Long> lastReportedTotals = Map.of();
 
     /**
      * Creates a throttler that writes warning-level panel logs using the system clock.
@@ -98,11 +100,24 @@ public final class ExportPressureLogThrottler {
         maybeEmit(contextSupplier);
     }
 
+    /**
+     * Emits changed cumulative totals without waiting for the next event or throttle interval.
+     *
+     * <p>Call after the producer's bounded pass or graceful drain. Repeated flushes without new
+     * events are silent. Concurrent records remain counted; a record after the snapshot belongs
+     * to a later emission. No listener runs while the emission-state lock is held.</p>
+     *
+     * @param contextSupplier optional completion context appended to the summary
+     */
+    public void flush(Supplier<String> contextSupplier) {
+        emit(contextSupplier, true);
+    }
+
     private void maybeEmit(Supplier<String> contextSupplier) {
         long now = clockMs.getAsLong();
         if (firstEmissionDone.compareAndSet(false, true)) {
             lastEmissionMs.set(now);
-            emit(contextSupplier);
+            emit(contextSupplier, false);
             return;
         }
         long previous = lastEmissionMs.get();
@@ -110,15 +125,21 @@ public final class ExportPressureLogThrottler {
             return;
         }
         if (lastEmissionMs.compareAndSet(previous, now)) {
-            emit(contextSupplier);
+            emit(contextSupplier, false);
         }
     }
 
-    private void emit(Supplier<String> contextSupplier) {
+    private void emit(Supplier<String> contextSupplier, boolean changedOnly) {
+        Map<String, Long> snapshot;
+        synchronized (emissionLock) {
+            snapshot = snapshotTotals();
+            if (snapshot.isEmpty() || (changedOnly && snapshot.equals(lastReportedTotals))) return;
+            lastReportedTotals = snapshot;
+        }
         StringBuilder message = new StringBuilder(160);
         message.append('[').append(component).append("] ").append(summaryLabel).append(": ");
         boolean first = true;
-        for (Map.Entry<String, Long> entry : snapshotTotals().entrySet()) {
+        for (Map.Entry<String, Long> entry : snapshot.entrySet()) {
             if (!first) {
                 message.append(", ");
             }

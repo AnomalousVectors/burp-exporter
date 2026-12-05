@@ -95,7 +95,7 @@ public final class SearchRawGet {
             if ("https".equals(endpoint.scheme())
                     && SearchTlsSupport.isPinnedMode()
                     && !SearchTlsSupport.hasPinnedCertificate()) {
-                Logger.logErrorPanelOnly("[OpenSearch] TLS mode requires a pinned certificate, but none is imported.");
+                Logger.logDebug("[OpenSearch] TLS mode requires a pinned certificate, but none is imported.");
                 String reqLog = SearchLogFormat.formatRequestForLog("GET", "/", requestUri, null, authForLog);
                 return new RawGetResult(0, null, "Pinned TLS certificate not imported.", "", reqLog, java.util.List.of());
             }

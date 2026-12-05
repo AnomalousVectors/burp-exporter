@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.concurrent.LazyScheduler;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import burp.api.montoya.http.HttpService;
@@ -30,27 +31,35 @@ public final class BodyEnumerationSkippedLog {
     private static final LazyScheduler SCHEDULER =
             new LazyScheduler("burp-exporter-body-enum-skipped-log");
 
-    private static final Map<String, Integer> STARTUP_SUSPECT_URLS = new LinkedHashMap<>();
-    private static int startupSuspectDocCount;
-    private static final Map<String, Integer> LIVE_PENDING_URLS = new LinkedHashMap<>();
-    private static int livePendingDocCount;
-    private static int gateBugDocCount;
+    private static volatile State state = new State();
 
-    private static boolean startupSummaryEmitted;
-    private static boolean startupAccumulationActive;
+    /** Retains only this run's exact URL buckets and first-seen keys. */
+    private static final class State {
+        private Map<String, Integer> startupSuspectUrls = new LinkedHashMap<>();
+        private int startupSuspectDocCount;
+        private Map<String, Integer> livePendingUrls = new LinkedHashMap<>();
+        private int livePendingDocCount;
+        private int gateBugDocCount;
+
+        private boolean startupSummaryEmitted;
+        private boolean startupAccumulationActive;
+
+    }
 
     private BodyEnumerationSkippedLog() {}
+
+    /** Releases old containers even when a paused producer still holds the old state object. */
+    private static void replaceStateLocked() {
+        state.startupSuspectUrls = Map.of();
+        state.livePendingUrls = Map.of();
+        state = new State();
+    }
 
     /** Clears per-run aggregation state without logging. */
     public static void startForCurrentRun() {
         synchronized (LOCK) {
-            STARTUP_SUSPECT_URLS.clear();
-            startupSuspectDocCount = 0;
-            LIVE_PENDING_URLS.clear();
-            livePendingDocCount = 0;
-            gateBugDocCount = 0;
-            startupSummaryEmitted = false;
-            startupAccumulationActive = true;
+            replaceStateLocked();
+            state.startupAccumulationActive = true;
         }
     }
 
@@ -60,19 +69,9 @@ public final class BodyEnumerationSkippedLog {
      * <p>Safe to call from any thread. No-op when already started.</p>
      */
     public static void startPeriodicFlusher() {
-        if (SCHEDULER.isStarted()) {
-            return;
-        }
-        synchronized (BodyEnumerationSkippedLog.class) {
-            if (SCHEDULER.isStarted()) {
-                return;
-            }
-            SCHEDULER.getOrStart().scheduleAtFixedRate(
-                    BodyEnumerationSkippedLog::flushPeriodicSummary,
-                    PERIODIC_INTERVAL_SECONDS,
-                    PERIODIC_INTERVAL_SECONDS,
-                    TimeUnit.SECONDS);
-        }
+        var token = ExportRunContext.captureToken();
+        SCHEDULER.startRecurringForRun(token, BodyEnumerationSkippedLog::flushPeriodicSummary,
+                PERIODIC_INTERVAL_SECONDS, PERIODIC_INTERVAL_SECONDS, TimeUnit.SECONDS);
     }
 
     /**
@@ -83,6 +82,9 @@ public final class BodyEnumerationSkippedLog {
     public static void stopPeriodicFlusher() {
         flushStopSummary();
         SCHEDULER.stop();
+        synchronized (LOCK) {
+            replaceStateLocked();
+        }
     }
 
     /** Clears state without emitting; used during test and lifecycle resets. */
@@ -112,16 +114,18 @@ public final class BodyEnumerationSkippedLog {
             String inferredContentType,
             byte[] bodyBytes,
             boolean bodyEnumerationSkipped) {
+        State observed = state;
+        if (ExportRunContext.isStale()) return;
         if (!isMisgateSuspect(
                 contentType, headers, inferredContentType, bodyBytes, bodyEnumerationSkipped)) {
             if (isGateBugSuspect(
                     contentType, headers, inferredContentType, bodyBytes, bodyEnumerationSkipped)) {
-                recordGateBug();
+                recordGateBug(observed);
             }
             return;
         }
         String dedupeUrl = dedupeUrl(request, service, requestDoc);
-        recordMisgateSuspect(dedupeUrl);
+        recordMisgateSuspect(observed, dedupeUrl);
     }
 
     /**
@@ -200,22 +204,23 @@ public final class BodyEnumerationSkippedLog {
         int misgateCount;
         Map<String, Integer> misgateUrlSnapshot;
         synchronized (LOCK) {
-            startupAccumulationActive = false;
+            if (ExportRunContext.isStale()) return;
+            state.startupAccumulationActive = false;
             misgateLine = null;
             gateBugLine = null;
             misgateCount = 0;
             misgateUrlSnapshot = Map.of();
-            if (!startupSummaryEmitted && !STARTUP_SUSPECT_URLS.isEmpty()) {
-                startupSummaryEmitted = true;
-                misgateCount = startupSuspectDocCount;
-                misgateUrlSnapshot = new LinkedHashMap<>(STARTUP_SUSPECT_URLS);
+            if (!state.startupSummaryEmitted && !state.startupSuspectUrls.isEmpty()) {
+                state.startupSummaryEmitted = true;
+                misgateCount = state.startupSuspectDocCount;
+                misgateUrlSnapshot = new LinkedHashMap<>(state.startupSuspectUrls);
                 misgateLine = formatMisgateSummaryLocked("startup/backlog", misgateCount, misgateUrlSnapshot);
-                STARTUP_SUSPECT_URLS.clear();
-                startupSuspectDocCount = 0;
+                state.startupSuspectUrls.clear();
+                state.startupSuspectDocCount = 0;
             }
-            if (gateBugDocCount > 0) {
-                int count = gateBugDocCount;
-                gateBugDocCount = 0;
+            if (state.gateBugDocCount > 0) {
+                int count = state.gateBugDocCount;
+                state.gateBugDocCount = 0;
                 gateBugLine = formatGateBugWarning("startup/backlog", count);
             }
         }
@@ -249,14 +254,15 @@ public final class BodyEnumerationSkippedLog {
         int docCount;
         Map<String, Integer> urlSnapshot;
         synchronized (LOCK) {
-            if (livePendingDocCount <= 0) {
+            if (ExportRunContext.isStale()) return;
+            if (state.livePendingDocCount <= 0) {
                 return;
             }
-            docCount = livePendingDocCount;
-            urlSnapshot = new LinkedHashMap<>(LIVE_PENDING_URLS);
+            docCount = state.livePendingDocCount;
+            urlSnapshot = new LinkedHashMap<>(state.livePendingUrls);
             line = formatMisgateSummaryLocked("periodic/live", docCount, urlSnapshot);
-            LIVE_PENDING_URLS.clear();
-            livePendingDocCount = 0;
+            state.livePendingUrls.clear();
+            state.livePendingDocCount = 0;
         }
         if (line != null) {
             ParameterIntegrityDetailReporter.report(
@@ -274,7 +280,8 @@ public final class BodyEnumerationSkippedLog {
     /**
      * Emits a final DEBUG summary for any live suspects not yet flushed by the periodic scheduler.
      *
-     * <p>Session totals are INFO from {@link ParameterIntegritySessionLog}; this path keeps
+     * <p>Session totals are INFO from
+     * {@link ai.anomalousvectors.tools.burp.ui.StatsClipboardSnapshot}; this path keeps
      * pending summaries and gate-bug warnings only.</p>
      */
     public static void flushStopSummary() {
@@ -290,20 +297,21 @@ public final class BodyEnumerationSkippedLog {
         int misgateCount;
         Map<String, Integer> misgateUrlSnapshot;
         synchronized (LOCK) {
+            if (ExportRunContext.isStale()) return;
             misgateLine = null;
             gateBugLine = null;
             misgateCount = 0;
             misgateUrlSnapshot = Map.of();
-            if (livePendingDocCount > 0) {
-                misgateCount = livePendingDocCount;
-                misgateUrlSnapshot = new LinkedHashMap<>(LIVE_PENDING_URLS);
+            if (state.livePendingDocCount > 0) {
+                misgateCount = state.livePendingDocCount;
+                misgateUrlSnapshot = new LinkedHashMap<>(state.livePendingUrls);
                 misgateLine = formatMisgateSummaryLocked("stop", misgateCount, misgateUrlSnapshot);
-                LIVE_PENDING_URLS.clear();
-                livePendingDocCount = 0;
+                state.livePendingUrls.clear();
+                state.livePendingDocCount = 0;
             }
-            if (gateBugDocCount > 0) {
-                int count = gateBugDocCount;
-                gateBugDocCount = 0;
+            if (state.gateBugDocCount > 0) {
+                int count = state.gateBugDocCount;
+                state.gateBugDocCount = 0;
                 gateBugLine = formatGateBugWarning("stop", count);
             }
         }
@@ -329,21 +337,23 @@ public final class BodyEnumerationSkippedLog {
         }
     }
 
-    private static void recordMisgateSuspect(String url) {
+    private static void recordMisgateSuspect(State observed, String url) {
         synchronized (LOCK) {
-            if (startupAccumulationActive) {
-                STARTUP_SUSPECT_URLS.compute(url, (k, v) -> v == null ? 1 : v + 1);
-                startupSuspectDocCount++;
+            if (observed != state || ExportRunContext.isStale()) return;
+            if (state.startupAccumulationActive) {
+                state.startupSuspectUrls.compute(url, (k, v) -> v == null ? 1 : v + 1);
+                state.startupSuspectDocCount++;
             } else {
-                LIVE_PENDING_URLS.compute(url, (k, v) -> v == null ? 1 : v + 1);
-                livePendingDocCount++;
+                state.livePendingUrls.compute(url, (k, v) -> v == null ? 1 : v + 1);
+                state.livePendingDocCount++;
             }
         }
     }
 
-    private static void recordGateBug() {
+    private static void recordGateBug(State observed) {
         synchronized (LOCK) {
-            gateBugDocCount++;
+            if (observed != state || ExportRunContext.isStale()) return;
+            state.gateBugDocCount++;
         }
     }
 

@@ -12,6 +12,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -43,6 +44,45 @@ class TrafficParamIntegrityExportOpenSearchIT {
         RuntimeConfig.updateState(previous);
         RuntimeConfig.setExportRunning(false);
         deleteIndex("traffic");
+    }
+
+    @Test
+    void originalUrlIndexesIndependentlyOfTheStructuredParameterCap() throws Exception {
+        Assumptions.assumeTrue(OpenSearchReachable.isReachable(), "OpenSearch dev cluster not reachable");
+        String query = String.join("&", Collections.nCopies(1_001, "p=one%26two"));
+        String url = "https://example.test/param-integrity-it?" + query;
+        ParsedHttpParameter parameter = mock(ParsedHttpParameter.class);
+        when(parameter.type()).thenReturn(HttpParameterType.URL);
+        when(parameter.name()).thenReturn("p");
+        when(parameter.value()).thenReturn("one%26two");
+        HttpRequest request = mock(HttpRequest.class);
+        when(request.method()).thenReturn("GET");
+        when(request.url()).thenReturn(url);
+        when(request.path()).thenReturn("/param-integrity-it?" + query);
+        when(request.pathWithoutQuery()).thenReturn("/param-integrity-it");
+        when(request.query()).thenReturn(query);
+        when(request.contentType()).thenReturn(ContentType.JSON);
+        when(request.parameters(HttpParameterType.URL)).thenReturn(Collections.nCopies(1_001, parameter));
+        PreparedTrafficRequest prepared = PreparedTrafficRequest.capture(request, null, "URL integrity");
+        prepared.message().complete();
+        Map<String, Object> doc = Map.of("request", prepared.document(), "meta", ExportMetaFields.meta("it"));
+
+        ConfigState.State state = new ConfigState.State(
+                List.of(ConfigKeys.SRC_TRAFFIC), ConfigKeys.SCOPE_ALL, List.of(), openSearchSinks(),
+                ConfigState.DEFAULT_SETTINGS_SUB, List.of(), ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
+                ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, null);
+        deleteIndex("traffic");
+        createIndex("traffic");
+        pushOneDocument("traffic", doc, state);
+        Map<String, Object> stored = awaitSingleIndexedDocument("traffic");
+        Map<?, ?> storedRequest = nestedMap(stored, "request");
+        Map<?, ?> storedUrl = nestedMap(storedRequest, "url");
+        assertThat(storedUrl.get("raw")).isEqualTo(url);
+        assertThat(storedUrl.get("text")).isEqualTo(url);
+        assertThat(storedUrl.get("query")).isEqualTo(query);
+        assertThat(stringObjectMapList(storedRequest.get("parameters"))).hasSize(1_000);
+        assertThat(nestedMap(storedRequest, "path").get("query")).isNotEqualTo(query);
     }
 
     @Test

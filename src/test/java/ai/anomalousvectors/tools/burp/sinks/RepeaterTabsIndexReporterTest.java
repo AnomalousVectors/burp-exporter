@@ -266,6 +266,60 @@ class RepeaterTabsIndexReporterTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void preparationFailureUsesOnePostPassRetryAndReleasesPayload(boolean recover) throws Exception {
+        ConfigState.State previous = RuntimeConfig.getState();
+        try (var queue = org.mockito.Mockito.mockStatic(TrafficExportQueue.class,
+                org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater_tabs"));
+            HttpRequestResponse exchange = capturedStartupFixture();
+            HttpRequest original = exchange.request();
+            RepeaterTabsIndexReporter.closeCaptureWindowForCurrentRun();
+            AtomicInteger reads = new AtomicInteger();
+            // The estimate is best effort; only document acquisition counts as a failed attempt.
+            when(exchange.request()).thenAnswer(invocation -> {
+                reads.incrementAndGet();
+                throw new IllegalStateException("synthetic preparation failure");
+            });
+            List<PreparedExportDocument> admitted = new ArrayList<>();
+            queue.when(() -> TrafficExportQueue.offerPreparedForRun(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                    .thenAnswer(invocation -> { admitted.add(invocation.getArgument(0)); return true; });
+            List<String> notices = new ArrayList<>();
+            Logger.LogListener listener = (level, message) -> {
+                if (message.contains("preparation_failed") && recover) {
+                    org.mockito.Mockito.doReturn(original).when(exchange).request();
+                }
+                notices.add(message);
+            };
+            Logger.registerListener(listener);
+            try {
+                RepeaterTabsIndexReporter.pushSnapshotNow();
+            } finally {
+                Logger.unregisterListener(listener);
+            }
+            assertThat(admitted).hasSize(recover ? 1 : 0);
+            Object payload = ai.anomalousvectors.tools.burp.testutils.Reflect.get(
+                    getStaticMap("captured").values().iterator().next(), "payload", Object.class);
+            assertThat(ai.anomalousvectors.tools.burp.testutils.Reflect.get(
+                    payload, "attempts", AtomicInteger.class)).hasValue(2);
+            assertThat(ai.anomalousvectors.tools.burp.testutils.Reflect.get(
+                    payload, "exchange", AtomicReference.class).get()).isNull();
+            int finalReads = reads.get();
+            for (int i = 0; i < 5; i++) RepeaterTabsIndexReporter.pushSnapshotNow();
+            assertThat(reads).hasValue(finalReads);
+            assertThat(notices).anyMatch(message -> message.contains("preparation_failed"));
+            if (!recover) {
+                assertThat(notices).anyMatch(message -> message.contains("preparation_exhausted=1")
+                        && message.contains("terminal payloads released"));
+            }
+        } finally {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previous);
+        }
+    }
+
     private static Map<?, ?> getStaticMap(String field) {
         return ai.anomalousvectors.tools.burp.testutils.Reflect.get(captureState(), field, Map.class);
     }

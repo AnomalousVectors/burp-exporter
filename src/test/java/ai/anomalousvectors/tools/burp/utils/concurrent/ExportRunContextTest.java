@@ -104,4 +104,30 @@ class ExportRunContextTest {
         assertThat(ExportRunContext.currentToken()).isNull();
         assertThat(ExportRunContext.allowsRunMutation()).isTrue();
     }
+
+    @Test
+    void acceptedDrainPermissionExpiresAtStopCompletionOrNewStart() {
+        RuntimeConfig.setExportRunning(true);
+        var token = RuntimeConfig.currentExportRunToken();
+        RuntimeConfig.setExportStopping(true);
+        RuntimeConfig.invalidateExportRun();
+        ExportRunContext.call(token, () -> {
+            assertThat(ExportRunContext.isStale()).isTrue();
+            return null;
+        });
+        ExportRunContext.callForDrain(token, () -> {
+            assertThat(ExportRunContext.isStale()).isFalse();
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.setExportRunning(true);
+            assertThat(ExportRunContext.isStale()).isTrue();
+            return null;
+        });
+        assertThat(ExportRunContext.currentToken()).isNull();
+        RuntimeConfig.setExportRunning(false);
+        RuntimeConfig.setExportStopping(false);
+        ExportRunContext.callForDrain(token, () -> {
+            assertThat(ExportRunContext.isStale()).isTrue();
+            return null;
+        });
+    }
 }

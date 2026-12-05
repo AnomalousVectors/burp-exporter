@@ -1,5 +1,7 @@
 package ai.anomalousvectors.tools.burp.utils;
 
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -913,40 +915,46 @@ public final class ExportStats {
     private static final ReasonCounterSet trafficDropReasons = new ReasonCounterSet();
     /** Count of response-path exports that required request-side tool-type fallback. */
     private static final AtomicLong trafficToolSourceFallbacks = new AtomicLong(0);
-    /** Running total of synthesized BODY parameters dropped on binary request bodies. */
-    private static final AtomicLong synthesizedBodyParamsDropped = new AtomicLong(0);
-    /** Running count of documents whose retained or dropped-synthesized parameter count crossed the WARN threshold. */
-    private static final AtomicLong docsBodyParamsTruncated = new AtomicLong(0);
-    /** Running total of BODY parameter entries dropped by the BODY cap across all documents. */
-    private static final AtomicLong bodyParamsDroppedTotal = new AtomicLong(0);
-    /** Running count of documents flagged as mis-gate suspects (declared form, inferred binary, BODY skipped). */
-    private static final AtomicLong docsBodyEnumerationMisgateSuspect = new AtomicLong(0);
-    /** Running count of documents whose URL parameter list was truncated at {@link ai.anomalousvectors.tools.burp.sinks.RequestResponseParametersSupport#URL_PARAMETERS_CAP}. */
-    private static final AtomicLong docsUrlParamsTruncated = new AtomicLong(0);
-    /** Running total of URL parameter entries dropped by the URL cap across all documents. */
-    private static final AtomicLong urlParamsDroppedTotal = new AtomicLong(0);
-    /**
-     * Running count of documents that took the heap-safety typed-accessor fast path, where Burp's
-     * unfiltered {@code parameters()} call was skipped to avoid materializing synthetic BODY
-     * entries from Content-Type-spoofed binary bodies. Tracks how often the E3 protection fired.
-     */
-    private static final AtomicLong docsWithSkippedBodyEnumeration = new AtomicLong(0);
-    /** Documents where Burp wire BODY rows were replaced by supplemental logical parse. */
-    private static final AtomicLong docsWireBodyParamsReplaced = new AtomicLong(0);
-    /** Burp BODY row entries dropped after wire transform when supplemental parse was empty. */
-    private static final AtomicLong wireBodyParamsDroppedTotal = new AtomicLong(0);
-    /** Documents that exported supplemental BODY parameters from logical bytes. */
-    private static final AtomicLong docsSupplementalBodyParamsUsed = new AtomicLong(0);
-    /** Documents where skip-path BODY enumeration was overridden by supplemental parse. */
-    private static final AtomicLong docsSkipPathBodyRescued = new AtomicLong(0);
-    /** Documents where supplemental parse rejected a non-form logical body. */
-    private static final AtomicLong docsSupplementalRejectedNonForm = new AtomicLong(0);
-    /** Session counts by body_params_source label. */
-    private static final ReasonCounterSet bodyParamsSourceCounts = new ReasonCounterSet();
-    /** Session counts by body_params_skip_reason label. */
-    private static final ReasonCounterSet bodyParamsSkipReasonCounts = new ReasonCounterSet();
-    /** Per-document counts by Content-Encoding token applied during BODY supplemental parse. */
-    private static final ReasonCounterSet bodyParamsEncodingCounts = new ReasonCounterSet();
+    private static volatile ParameterCounters parameterCounters = new ParameterCounters();
+
+    /** Detaches parameter accounting when a new run resets Stats. */
+    private static final class ParameterCounters {
+        /** Running total of synthesized BODY parameters dropped on binary request bodies. */
+        private final AtomicLong synthesizedBodyParamsDropped = new AtomicLong(0);
+        /** Running count of documents whose retained or dropped-synthesized parameter count crossed the WARN threshold. */
+        private final AtomicLong docsBodyParamsTruncated = new AtomicLong(0);
+        /** Running total of BODY parameter entries dropped by the BODY cap across all documents. */
+        private final AtomicLong bodyParamsDroppedTotal = new AtomicLong(0);
+        /** Running count of documents flagged as mis-gate suspects (declared form, inferred binary, BODY skipped). */
+        private final AtomicLong docsBodyEnumerationMisgateSuspect = new AtomicLong(0);
+        /** Running count of documents whose URL parameter list was truncated at {@link ai.anomalousvectors.tools.burp.sinks.RequestResponseParametersSupport#URL_PARAMETERS_CAP}. */
+        private final AtomicLong docsUrlParamsTruncated = new AtomicLong(0);
+        /** Running total of URL parameter entries dropped by the URL cap across all documents. */
+        private final AtomicLong urlParamsDroppedTotal = new AtomicLong(0);
+        /**
+         * Running count of documents that took the heap-safety typed-accessor fast path, where Burp's
+         * unfiltered {@code parameters()} call was skipped to avoid materializing synthetic BODY
+         * entries from Content-Type-spoofed binary bodies. Tracks how often the E3 protection fired.
+         */
+        private final AtomicLong docsWithSkippedBodyEnumeration = new AtomicLong(0);
+        /** Documents where Burp wire BODY rows were replaced by supplemental logical parse. */
+        private final AtomicLong docsWireBodyParamsReplaced = new AtomicLong(0);
+        /** Burp BODY row entries dropped after wire transform when supplemental parse was empty. */
+        private final AtomicLong wireBodyParamsDroppedTotal = new AtomicLong(0);
+        /** Documents that exported supplemental BODY parameters from logical bytes. */
+        private final AtomicLong docsSupplementalBodyParamsUsed = new AtomicLong(0);
+        /** Documents where skip-path BODY enumeration was overridden by supplemental parse. */
+        private final AtomicLong docsSkipPathBodyRescued = new AtomicLong(0);
+        /** Documents where supplemental parse rejected a non-form logical body. */
+        private final AtomicLong docsSupplementalRejectedNonForm = new AtomicLong(0);
+        /** Session counts by body_params_source label. */
+        private final ReasonCounterSet bodyParamsSourceCounts = new ReasonCounterSet();
+        /** Session counts by body_params_skip_reason label. */
+        private final ReasonCounterSet bodyParamsSkipReasonCounts = new ReasonCounterSet();
+        /** Per-document counts by Content-Encoding token applied during BODY supplemental parse. */
+        private final ReasonCounterSet bodyParamsEncodingCounts = new ReasonCounterSet();
+
+    }
     /** OpenSearch connection-health: epoch ms of the most recent successful push, or -1 when none yet. */
     private static final AtomicLong databaseLastSuccessAtMs = new AtomicLong(-1L);
     /** OpenSearch connection-health: consecutive push failures since the last success. */
@@ -1122,14 +1130,16 @@ public final class ExportStats {
      * {@code count <= 0}.</p>
      */
     public static void recordSynthesizedBodyParamsDropped(long count) {
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
         if (count > 0) {
-            synthesizedBodyParamsDropped.addAndGet(count);
+            observed.synthesizedBodyParamsDropped.addAndGet(count);
         }
     }
 
     /** Returns the session total of synthesized BODY parameters dropped across all exports. */
     public static long getSynthesizedBodyParamsDropped() {
-        return synthesizedBodyParamsDropped.get();
+        return parameterCounters.synthesizedBodyParamsDropped.get();
     }
 
     /**
@@ -1139,30 +1149,34 @@ public final class ExportStats {
      * @param droppedBodyParamEntries number of BODY parameter entries dropped on that document
      */
     public static void recordBodyParamsTruncated(int droppedBodyParamEntries) {
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
         if (droppedBodyParamEntries > 0) {
-            docsBodyParamsTruncated.incrementAndGet();
-            bodyParamsDroppedTotal.addAndGet(droppedBodyParamEntries);
+            observed.docsBodyParamsTruncated.incrementAndGet();
+            observed.bodyParamsDroppedTotal.addAndGet(droppedBodyParamEntries);
         }
     }
 
     /** Returns the session total of documents whose BODY parameters were truncated. */
     public static long getDocsBodyParamsTruncated() {
-        return docsBodyParamsTruncated.get();
+        return parameterCounters.docsBodyParamsTruncated.get();
     }
 
     /** Returns the session total of BODY parameter entries dropped by the BODY cap. */
     public static long getBodyParamsDroppedTotal() {
-        return bodyParamsDroppedTotal.get();
+        return parameterCounters.bodyParamsDroppedTotal.get();
     }
 
     /** Records one document flagged as a mis-gate suspect during BODY enumeration skip. */
     public static void recordBodyEnumerationMisgateSuspect() {
-        docsBodyEnumerationMisgateSuspect.incrementAndGet();
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
+        observed.docsBodyEnumerationMisgateSuspect.incrementAndGet();
     }
 
     /** Returns the session total of mis-gate suspect documents. */
     public static long getDocsBodyEnumerationMisgateSuspect() {
-        return docsBodyEnumerationMisgateSuspect.get();
+        return parameterCounters.docsBodyEnumerationMisgateSuspect.get();
     }
 
     /**
@@ -1172,20 +1186,22 @@ public final class ExportStats {
      * @param droppedUrlParamEntries number of URL parameter entries dropped on that document
      */
     public static void recordUrlParamsTruncated(int droppedUrlParamEntries) {
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
         if (droppedUrlParamEntries > 0) {
-            docsUrlParamsTruncated.incrementAndGet();
-            urlParamsDroppedTotal.addAndGet(droppedUrlParamEntries);
+            observed.docsUrlParamsTruncated.incrementAndGet();
+            observed.urlParamsDroppedTotal.addAndGet(droppedUrlParamEntries);
         }
     }
 
     /** Returns the session total of documents whose URL parameters were truncated. */
     public static long getDocsUrlParamsTruncated() {
-        return docsUrlParamsTruncated.get();
+        return parameterCounters.docsUrlParamsTruncated.get();
     }
 
     /** Returns the session total of URL parameter entries dropped by the URL cap. */
     public static long getUrlParamsDroppedTotal() {
-        return urlParamsDroppedTotal.get();
+        return parameterCounters.urlParamsDroppedTotal.get();
     }
 
     /**
@@ -1194,22 +1210,26 @@ public final class ExportStats {
      * {@link ai.anomalousvectors.tools.burp.sinks.RequestResponseDocBuilder#collectParameters}.
      */
     public static void recordSkippedBodyParameterEnumeration() {
-        docsWithSkippedBodyEnumeration.incrementAndGet();
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
+        observed.docsWithSkippedBodyEnumeration.incrementAndGet();
     }
 
     /** Returns the session total of documents that took the typed-accessor parameter fast path. */
     public static long getDocsWithSkippedBodyEnumeration() {
-        return docsWithSkippedBodyEnumeration.get();
+        return parameterCounters.docsWithSkippedBodyEnumeration.get();
     }
 
     /** Records one document where compressed-wire Burp BODY rows were replaced by supplemental parse. */
     public static void recordWireBodyParamsReplaced() {
-        docsWireBodyParamsReplaced.incrementAndGet();
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
+        observed.docsWireBodyParamsReplaced.incrementAndGet();
     }
 
     /** Returns documents with wire BODY rows replaced this session. */
     public static long getDocsWireBodyParamsReplaced() {
-        return docsWireBodyParamsReplaced.get();
+        return parameterCounters.docsWireBodyParamsReplaced.get();
     }
 
     /**
@@ -1218,74 +1238,88 @@ public final class ExportStats {
      * @param droppedBodyParamEntries number of BODY entries dropped on that document
      */
     public static void recordWireBodyParamsDropped(int droppedBodyParamEntries) {
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
         if (droppedBodyParamEntries > 0) {
-            wireBodyParamsDroppedTotal.addAndGet(droppedBodyParamEntries);
+            observed.wireBodyParamsDroppedTotal.addAndGet(droppedBodyParamEntries);
         }
     }
 
     /** Returns total Burp BODY entries dropped on compressed-wire transform paths. */
     public static long getWireBodyParamsDroppedTotal() {
-        return wireBodyParamsDroppedTotal.get();
+        return parameterCounters.wireBodyParamsDroppedTotal.get();
     }
 
     /** Records one document that exported supplemental BODY parameters. */
     public static void recordSupplementalBodyParamsUsed() {
-        docsSupplementalBodyParamsUsed.incrementAndGet();
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
+        observed.docsSupplementalBodyParamsUsed.incrementAndGet();
     }
 
     /** Returns documents that used supplemental BODY parameters this session. */
     public static long getDocsSupplementalBodyParamsUsed() {
-        return docsSupplementalBodyParamsUsed.get();
+        return parameterCounters.docsSupplementalBodyParamsUsed.get();
     }
 
     /** Records one document where skip-path enumeration was rescued by supplemental parse. */
     public static void recordSkipPathBodyRescued() {
-        docsSkipPathBodyRescued.incrementAndGet();
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
+        observed.docsSkipPathBodyRescued.incrementAndGet();
     }
 
     /** Returns skip-path BODY rescues this session. */
     public static long getDocsSkipPathBodyRescued() {
-        return docsSkipPathBodyRescued.get();
+        return parameterCounters.docsSkipPathBodyRescued.get();
     }
 
     /** Records one document's body_params_source for session Stats. */
     public static void recordBodyParamsSource(String source) {
-        bodyParamsSourceCounts.record(source, 1);
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
+        observed.bodyParamsSourceCounts.record(source, 1);
     }
 
     /** Returns per-source document counts for session Stats. */
     public static Map<String, Long> getBodyParamsSourceCounts() {
-        return bodyParamsSourceCounts.snapshot();
+        return parameterCounters.bodyParamsSourceCounts.snapshot();
     }
 
     /** Records one document's body_params_skip_reason for session Stats. */
     public static void recordBodyParamsSkipReason(String reason) {
-        bodyParamsSkipReasonCounts.record(reason, 1);
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
+        observed.bodyParamsSkipReasonCounts.record(reason, 1);
     }
 
     /** Returns per-reason document counts for session Stats. */
     public static Map<String, Long> getBodyParamsSkipReasonCounts() {
-        return bodyParamsSkipReasonCounts.snapshot();
+        return parameterCounters.bodyParamsSkipReasonCounts.snapshot();
     }
 
     /** Records one document where supplemental urlencoded parse rejected a non-form logical body. */
     public static void recordSupplementalRejectedNonForm() {
-        docsSupplementalRejectedNonForm.incrementAndGet();
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
+        observed.docsSupplementalRejectedNonForm.incrementAndGet();
     }
 
     /** Returns supplemental non-form rejections this session. */
     public static long getDocsSupplementalRejectedNonForm() {
-        return docsSupplementalRejectedNonForm.get();
+        return parameterCounters.docsSupplementalRejectedNonForm.get();
     }
 
     /** Records a Content-Encoding token applied on a supplemental BODY parse path. */
     public static void recordBodyParamsEncoding(String encoding) {
-        bodyParamsEncodingCounts.record(encoding, 1);
+        ParameterCounters observed = parameterCounters;
+        if (ExportRunContext.isStale()) return;
+        observed.bodyParamsEncodingCounts.record(encoding, 1);
     }
 
     /** Returns per-encoding document counts for supplemental BODY paths. */
     public static Map<String, Long> getBodyParamsEncodingCounts() {
-        return bodyParamsEncodingCounts.snapshot();
+        return parameterCounters.bodyParamsEncodingCounts.snapshot();
     }
 
     /**
@@ -1869,21 +1903,7 @@ public final class ExportStats {
         trafficSpillExpiredPruned.set(0L);
         trafficDropReasons.clear();
         trafficToolSourceFallbacks.set(0L);
-        synthesizedBodyParamsDropped.set(0L);
-        docsBodyParamsTruncated.set(0L);
-        bodyParamsDroppedTotal.set(0L);
-        docsBodyEnumerationMisgateSuspect.set(0L);
-        docsUrlParamsTruncated.set(0L);
-        urlParamsDroppedTotal.set(0L);
-        docsWithSkippedBodyEnumeration.set(0L);
-        docsWireBodyParamsReplaced.set(0L);
-        wireBodyParamsDroppedTotal.set(0L);
-        docsSupplementalBodyParamsUsed.set(0L);
-        docsSkipPathBodyRescued.set(0L);
-        docsSupplementalRejectedNonForm.set(0L);
-        bodyParamsSourceCounts.clear();
-        bodyParamsSkipReasonCounts.clear();
-        bodyParamsEncodingCounts.clear();
+        parameterCounters = new ParameterCounters();
         databaseLastSuccessAtMs.set(-1L);
         databaseConsecutiveFailures.set(0L);
         skipReasonCounts.clear();

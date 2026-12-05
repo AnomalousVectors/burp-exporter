@@ -26,7 +26,6 @@ import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
 import ai.anomalousvectors.tools.burp.utils.search.BulkByteBudget;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.http.HttpService;
-import burp.api.montoya.http.message.params.HttpParameterType;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.http.message.responses.HttpResponse;
 import burp.api.montoya.proxy.ProxyHttpRequestResponse;
@@ -378,26 +377,8 @@ public final class ProxyHistoryIndexReporter {
             // This probe is inconclusive; the authoritative builder owns malformed-URL diagnostics.
             return false;
         }
-        return url != null
-                && !ScopeFilter.shouldExport(state, url, scopeCache.isInScope(url))
-                && canRejectBeforeBuilding(request);
-    }
-
-    /**
-     * Keeps URL-cap reconstruction on the authoritative document-building path.
-     *
-     * <p>Only URL parameters are inspected; BODY enumeration and payload preparation are avoided.
-     * An oversized list or failed accessor leaves the decision to the existing best-effort URL
-     * builder, which can change the query and backing authority before scope is checked.</p>
-     */
-    private static boolean canRejectBeforeBuilding(HttpRequest request) {
-        try {
-            var parameters = request.parameters(HttpParameterType.URL);
-            return parameters == null
-                    || parameters.size() <= RequestResponseParametersSupport.URL_PARAMETERS_CAP;
-        } catch (RuntimeException ignored) {
-            return false;
-        }
+        // A readable original URL remains authoritative after parameter preparation as well.
+        return url != null && !ScopeFilter.shouldExport(state, url, scopeCache.isInScope(url));
     }
 
     private static Map<String, Object> buildDocument(

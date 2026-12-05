@@ -52,6 +52,7 @@ public final class ExportReporterLifecycle {
      * this method so no response-complete document is stranded during shutdown.</p>
      */
     public static void stopBackgroundReporters() {
+        ParameterIntegritySessionLog.flushStopDebugValidation();
         ExporterIndexStatsReporter.stop();
         SettingsIndexReporter.stop();
         FindingsIndexReporter.stop();
@@ -66,6 +67,9 @@ public final class ExportReporterLifecycle {
         BodyParameterTruncationLog.clearRunState();
         BodyEnumerationSkippedLog.stopPeriodicFlusher();
         CompressedWireBodyParamsLog.stopPeriodicFlusher();
+        ParameterIntegrityDetailReporter.stopAndDrain(RuntimeConfig.isExportStopping()
+                ? RuntimeConfig.remainingExportStopBudgetMs()
+                : Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
     }
 
     /**
@@ -92,6 +96,7 @@ public final class ExportReporterLifecycle {
         }
         if (RuntimeConfig.isExportRunning()) {
             TrafficExportQueue.awaitPendingWorkDrained(RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS);
+            ParameterIntegrityDetailReporter.stopAndDrain(Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
         }
         RuntimeConfig.setExportRunning(false);
         StartupSnapshotCoordinator.cancelRun(token);
@@ -265,5 +270,6 @@ public final class ExportReporterLifecycle {
         FileExportService.resetForTests();
         StartupSnapshotCoordinator.resetForTests();
         RuntimeConfig.resetExportRunForTests();
+        ParameterIntegrityDetailReporter.resetForTests();
     }
 }

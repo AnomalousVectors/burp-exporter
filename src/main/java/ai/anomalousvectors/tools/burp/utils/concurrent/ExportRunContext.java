@@ -18,6 +18,7 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 public final class ExportRunContext {
 
     private static final ThreadLocal<ExportRunToken> TOKEN = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> DRAIN = new ThreadLocal<>();
 
     private ExportRunContext() {}
 
@@ -75,13 +76,43 @@ public final class ExportRunContext {
     }
 
     /**
+     * Runs accepted diagnostic delivery through the owning run's bounded Stop drain.
+     *
+     * <p>Unlike ordinary producer work, already accepted delivery may finish while Stop is
+     * draining that same generation. A newer Start or completed Stop revokes this permission.
+     * Nested calls restore the previous permission and token even when the supplier throws.</p>
+     *
+     * @param token originating run
+     * @param work accepted delivery, not new source capture
+     * @param <T> result type
+     * @return supplier result; downstream operations must check {@link #isStale()}
+     */
+    public static <T> T callForDrain(ExportRunToken token, Supplier<T> work) {
+        Boolean previous = DRAIN.get();
+        DRAIN.set(Boolean.TRUE);
+        try {
+            return call(token, work);
+        } finally {
+            if (previous == null) DRAIN.remove();
+            else DRAIN.set(previous);
+        }
+    }
+
+    private static boolean ownsStopDrain(ExportRunToken token) {
+        return Boolean.TRUE.equals(DRAIN.get()) && token != null && token.isValid()
+                && RuntimeConfig.isExportStopping()
+                && !RuntimeConfig.currentExportRunToken().isValid()
+                && token.equals(RuntimeConfig.lastInvalidatedExportRunToken());
+    }
+
+    /**
      * Returns whether mutations are allowed for the current asynchronous context.
      *
-     * @return {@code true} for unscoped work or a still-active captured run
+     * @return {@code true} for unscoped work, an active run, or its explicitly owned Stop drain
      */
     public static boolean allowsRunMutation() {
         ExportRunToken token = TOKEN.get();
-        return token == null || RuntimeConfig.isExportRunActive(token);
+        return token == null || RuntimeConfig.isExportRunActive(token) || ownsStopDrain(token);
     }
 
     /**
@@ -96,10 +127,9 @@ public final class ExportRunContext {
     /**
      * Returns whether the current thread carries a stale export-run token.
      *
-     * @return {@code true} when scoped snapshot work belongs to an invalidated run
+     * @return {@code true} when scoped work owns neither an active run nor its accepted Stop drain
      */
     public static boolean isStale() {
-        ExportRunToken token = TOKEN.get();
-        return token != null && !RuntimeConfig.isExportRunActive(token);
+        return !allowsRunMutation();
     }
 }

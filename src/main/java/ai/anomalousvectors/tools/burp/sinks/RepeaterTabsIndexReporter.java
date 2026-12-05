@@ -179,6 +179,7 @@ public final class RepeaterTabsIndexReporter {
                         if (queueForRun(item, token, state, false)) refused.add(item);
                     });
             refused.forEach(item -> queueForRun(item, token, state, true));
+            flushPreparationFailures(state, token);
         });
     }
 
@@ -933,13 +934,21 @@ public final class RepeaterTabsIndexReporter {
         ExportRunToken token = ExportRunContext.captureToken();
         ExportRunContext.run(token, () -> {
             if (queueForRun(item, token, state, false)) queueForRun(item, token, state, true);
+            flushPreparationFailures(state, token);
         });
+    }
+
+    /** Publishes terminal counts once the immediate retry pass has finished, without a UI visit. */
+    private static void flushPreparationFailures(CaptureState state, ExportRunToken token) {
+        if (isCurrentState(state) && RuntimeConfig.isExportRunActive(token)) {
+            state.editorFailures.flush(() -> "historic preparation pass complete; terminal payloads released");
+        }
     }
 
     /** Separates definitive refusal from an attempt whose admission outcome is uncertain. */
     private enum AdmissionOutcome { SKIPPED, REFUSED, ACCEPTED, UNCERTAIN }
 
-    /** Returns whether this first attempt was definitively refused and qualifies for one retry. */
+    /** Returns whether a definite preparation/admission failure qualifies for one post-pass retry. */
     private static boolean queueForRun(CapturedRepeaterItem item, ExportRunToken token,
             CaptureState state, boolean retry) {
         if (item == null || item.captureKey == null || !isCurrentState(state)
@@ -956,18 +965,26 @@ public final class RepeaterTabsIndexReporter {
                     SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.exchange(exchange)),
                     () -> RuntimeConfig.isExportRunActive(token) && isCurrentState(state))) {
                 if (reservation == null) return false;
+                // Capacity cancellation is not a preparation attempt. Count before construction
+                // or serialization can fail, using the same budget as admission refusals.
+                item.payload.attempts.incrementAndGet();
                 outcome = queuePreparedForRun(item, exchange, token, state, reservation);
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } catch (RuntimeException failure) {
-            if (!ExportRunContext.isStale()) {
-                Logger.logErrorPanelOnly("[RepeaterTabs] Failed to prepare captured tab: "
-                        + summarizeThrowable(failure));
+            outcome = AdmissionOutcome.REFUSED;
+            if (isCurrentState(state) && RuntimeConfig.isExportRunActive(token)) {
+                state.editorFailures.record(retry ? "preparation_exhausted" : "preparation_failed", 1,
+                        () -> "attempt=" + item.payload.attempts.get()
+                                + "; " + (retry ? "capture could not be prepared after one retry"
+                                        : "capture will receive one post-pass retry")
+                                + "; error=" + summarizeThrowable(failure));
             }
         } finally {
             if (outcome == AdmissionOutcome.ACCEPTED || outcome == AdmissionOutcome.UNCERTAIN
-                    || item.payload.attempts.get() >= 2) {
+                    || item.payload.attempts.get() >= 2 || !isCurrentState(state)
+                    || !RuntimeConfig.isExportRunActive(token)) {
                 item.payload.exchange.set(null);
             }
             if (outcome != AdmissionOutcome.ACCEPTED && outcome != AdmissionOutcome.UNCERTAIN) {
@@ -1005,14 +1022,14 @@ public final class RepeaterTabsIndexReporter {
         if (!RuntimeConfig.isExportRunActive(token) || !isCurrentState(state)) {
             return AdmissionOutcome.SKIPPED;
         }
-        item.payload.attempts.incrementAndGet();
         boolean accepted;
         try {
             accepted = TrafficExportQueue.offerPreparedForRun(prepared, token);
         } catch (RuntimeException failure) {
             // Admission may have completed before a later operation threw; never speculate a replay.
-            Logger.logErrorPanelOnly("[RepeaterTabs] Capture admission outcome is uncertain; "
-                    + "automatic retry suppressed: " + summarizeThrowable(failure));
+            state.editorFailures.record("admission_uncertain", 1,
+                    () -> "capture admission outcome is uncertain; automatic retry suppressed: "
+                            + summarizeThrowable(failure));
             return AdmissionOutcome.UNCERTAIN;
         }
         if (!accepted) {
@@ -1075,6 +1092,7 @@ public final class RepeaterTabsIndexReporter {
             CapturedRepeaterItem item = pass.items.next();
             if (queueForRun(item, pass.token, pass.state, pass.retrying)) pass.refused.add(item);
         }
+        boolean complete = false;
         synchronized (PREPARATION_LOCK) {
             if (preparationPass != pass || !RuntimeConfig.isExportRunActive(pass.token)) return;
             if (!pass.items.hasNext() && !pass.repeat && !pass.retrying && !pass.refused.isEmpty()) {
@@ -1092,8 +1110,10 @@ public final class RepeaterTabsIndexReporter {
                 submitPreparationSlice(pass);
             } else {
                 preparationPass = null;
+                complete = true;
             }
         }
+        if (complete) flushPreparationFailures(pass.state, pass.token);
     }
 
     /** One run-scoped pass over persistent captures; only its coordinator thread advances items. */

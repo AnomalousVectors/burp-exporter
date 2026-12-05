@@ -269,9 +269,10 @@ public final class RequestResponseDocBuilder {
     /**
      * Resolves the best-effort request URL for top-level traffic documents.
      *
-     * <p>When {@link HttpRequest#url()} throws for malformed or partially bound Repeater requests,
-     * this helper reconstructs a usable URL from {@link HttpService} plus the already-recovered
-     * request path so top-level fields stay aligned with the nested request document.</p>
+     * <p>The original URL takes precedence over capped, derived path/query fields so parameter
+     * limits do not shorten it. When {@link HttpRequest#url()} throws for malformed or partially
+     * bound requests, this helper reconstructs a usable URL from {@link HttpService} and the
+     * already-recovered request path. That fallback can contain a capped query.</p>
      *
      * @param request request whose direct URL accessor may throw
      * @param service HTTP service backing the request
@@ -285,22 +286,17 @@ public final class RequestResponseDocBuilder {
             HttpService service,
             Map<String, Object> requestDoc,
             String logPrefix) {
-        if (request != null && requestDoc != null && requestDocQueryDiffersFromBurp(request, requestDoc)) {
-            String narrowedPath = HttpMessageDocSupport.normalizeBlank(requestPathWithQuery(requestDoc));
-            String rebuilt = reconstructAbsoluteUrl(service, narrowedPath);
-            if (rebuilt != null) {
-                return rebuilt;
-            }
-            if (narrowedPath != null) {
-                return narrowedPath;
-            }
-        }
         String directUrl = safeRequestUrl(request, logPrefix);
         if (directUrl != null) {
             return directUrl;
         }
         String path = HttpMessageDocSupport.normalizeBlank(requestPathWithQuery(requestDoc));
-        return reconstructAbsoluteUrl(service, path);
+        String reconstructed = reconstructAbsoluteUrl(service, path);
+        if (reconstructed != null) {
+            return reconstructed;
+        }
+        // Preserve the relative, capped fallback when malformed requests have no usable service.
+        return requestDocQueryDiffersFromBurp(request, requestDoc) ? path : null;
     }
 
     private static String reconstructAbsoluteUrl(HttpService service, String path) {

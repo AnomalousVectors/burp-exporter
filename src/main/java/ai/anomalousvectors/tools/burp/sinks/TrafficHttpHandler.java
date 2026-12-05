@@ -21,7 +21,7 @@ public class TrafficHttpHandler extends TrafficHttpHandlerSupport {
     }
 
     /**
-     * Returns queued and active live HTTP preparation counts for Stats.
+     * Returns shared live HTTP and WebSocket preparation counts for Stats.
      *
      * @return thread-safe display value in {@code queued / active} order; performs no I/O
      */

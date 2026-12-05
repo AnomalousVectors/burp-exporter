@@ -1,5 +1,7 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -206,7 +208,15 @@ class TrafficHttpHandlerSupport implements HttpHandler {
 
     private void captureRequest(HttpRequest request, MessageKey key, ToolType toolType,
             Annotations annotations, Integer listenerPort) {
-        RuntimeConfig.ExportRunToken runToken = RuntimeConfig.currentExportRunToken();
+        var runToken = ExportRunContext.captureToken();
+        ExportRunContext.call(runToken, () -> {
+            captureRequestForRun(request, key, toolType, annotations, listenerPort, runToken);
+            return null;
+        });
+    }
+
+    private void captureRequestForRun(HttpRequest request, MessageKey key, ToolType toolType,
+            Annotations annotations, Integer listenerPort, RuntimeConfig.ExportRunToken runToken) {
         RuntimeConfig.TrafficExportGate trafficGate = RuntimeConfig.trafficExportGate();
         if (!RuntimeConfig.isExportReady() || RuntimeConfig.isExportStopping()
                 || !trafficGate.anyTrafficExportEnabled()) {
@@ -340,6 +350,15 @@ class TrafficHttpHandlerSupport implements HttpHandler {
                 || !RuntimeConfig.isExportReady()) {
             return;
         }
+        PendingOrphan owned = pending;
+        ExportRunContext.call(owned.runToken, () -> {
+            captureResponseForRun(response, request, key, responseType, annotations, owned);
+            return null;
+        });
+    }
+
+    private void captureResponseForRun(HttpResponse response, HttpRequest request, MessageKey key,
+            ToolType responseType, Annotations annotations, PendingOrphan pending) {
         if (!RuntimeConfig.trafficExportGate().anyTrafficExportEnabled()) {
             return;
         }

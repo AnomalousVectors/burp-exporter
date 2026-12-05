@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.concurrent.LazyScheduler;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import burp.api.montoya.http.HttpService;
@@ -43,25 +44,38 @@ public final class CompressedWireBodyParamsLog {
     private static final LazyScheduler SCHEDULER =
             new LazyScheduler("burp-exporter-compressed-wire-body-params-log");
 
-    private static final Map<Category, Integer> STARTUP_DOC_COUNTS = new EnumMap<>(Category.class);
-    private static final Map<Category, Map<String, Integer>> STARTUP_URLS = new EnumMap<>(Category.class);
-    private static final Map<Category, Integer> LIVE_PENDING_DOC_COUNTS = new EnumMap<>(Category.class);
-    private static final Map<Category, Map<String, Integer>> LIVE_PENDING_URLS = new EnumMap<>(Category.class);
-    private static final Set<String> LIVE_NOTICED_URLS = ConcurrentHashMap.newKeySet();
+    private static volatile State state = new State();
 
-    private static boolean startupSummaryEmitted;
-    private static boolean startupAccumulationActive;
+    /** Retains only this run's exact URL buckets and first-seen keys. */
+    private static final class State {
+        private Map<Category, Integer> startupDocCounts = new EnumMap<>(Category.class);
+        private Map<Category, Map<String, Integer>> startupUrls = new EnumMap<>(Category.class);
+        private Map<Category, Integer> livePendingDocCounts = new EnumMap<>(Category.class);
+        private Map<Category, Map<String, Integer>> livePendingUrls = new EnumMap<>(Category.class);
+        private Set<String> liveNoticedUrls = ConcurrentHashMap.newKeySet();
+
+        private boolean startupSummaryEmitted;
+        private boolean startupAccumulationActive;
+
+    }
 
     private CompressedWireBodyParamsLog() {}
+
+    /** Releases old containers even when a paused producer still holds the old state object. */
+    private static void replaceStateLocked() {
+        state.startupDocCounts = Map.of();
+        state.startupUrls = Map.of();
+        state.livePendingDocCounts = Map.of();
+        state.livePendingUrls = Map.of();
+        state.liveNoticedUrls = Set.of();
+        state = new State();
+    }
 
     /** Clears per-run aggregation state without logging. */
     public static void startForCurrentRun() {
         synchronized (LOCK) {
-            clearCategoryMaps(STARTUP_DOC_COUNTS, STARTUP_URLS);
-            clearCategoryMaps(LIVE_PENDING_DOC_COUNTS, LIVE_PENDING_URLS);
-            LIVE_NOTICED_URLS.clear();
-            startupSummaryEmitted = false;
-            startupAccumulationActive = true;
+            replaceStateLocked();
+            state.startupAccumulationActive = true;
         }
     }
 
@@ -71,19 +85,9 @@ public final class CompressedWireBodyParamsLog {
      * <p>Safe to call from any thread. No-op when already started.</p>
      */
     public static void startPeriodicFlusher() {
-        if (SCHEDULER.isStarted()) {
-            return;
-        }
-        synchronized (CompressedWireBodyParamsLog.class) {
-            if (SCHEDULER.isStarted()) {
-                return;
-            }
-            SCHEDULER.getOrStart().scheduleAtFixedRate(
-                    CompressedWireBodyParamsLog::flushPeriodicSummary,
-                    PERIODIC_INTERVAL_SECONDS,
-                    PERIODIC_INTERVAL_SECONDS,
-                    TimeUnit.SECONDS);
-        }
+        var token = ExportRunContext.captureToken();
+        SCHEDULER.startRecurringForRun(token, CompressedWireBodyParamsLog::flushPeriodicSummary,
+                PERIODIC_INTERVAL_SECONDS, PERIODIC_INTERVAL_SECONDS, TimeUnit.SECONDS);
     }
 
     /**
@@ -94,6 +98,9 @@ public final class CompressedWireBodyParamsLog {
     public static void stopPeriodicFlusher() {
         flushStopSummary();
         SCHEDULER.stop();
+        synchronized (LOCK) {
+            replaceStateLocked();
+        }
     }
 
     /** Clears state without emitting; used during test and lifecycle resets. */
@@ -115,24 +122,27 @@ public final class CompressedWireBodyParamsLog {
             HttpService service,
             Map<String, Object> requestDoc,
             Category category) {
+        State observed = state;
+        if (ExportRunContext.isStale()) return;
         if (category == null) {
             return;
         }
         String dedupeUrl = dedupeUrl(request, service, requestDoc);
         boolean liveNotice;
         synchronized (LOCK) {
-            if (startupAccumulationActive) {
-                STARTUP_DOC_COUNTS.compute(category, (k, v) -> v == null ? 1 : v + 1);
-                urlBucketFor(STARTUP_URLS, category).compute(dedupeUrl, (k, v) -> v == null ? 1 : v + 1);
+            if (observed != state || ExportRunContext.isStale()) return;
+            if (state.startupAccumulationActive) {
+                state.startupDocCounts.compute(category, (k, v) -> v == null ? 1 : v + 1);
+                urlBucketFor(state.startupUrls, category).compute(dedupeUrl, (k, v) -> v == null ? 1 : v + 1);
                 liveNotice = false;
             } else {
-                LIVE_PENDING_DOC_COUNTS.compute(category, (k, v) -> v == null ? 1 : v + 1);
-                urlBucketFor(LIVE_PENDING_URLS, category).compute(dedupeUrl, (k, v) -> v == null ? 1 : v + 1);
+                state.livePendingDocCounts.compute(category, (k, v) -> v == null ? 1 : v + 1);
+                urlBucketFor(state.livePendingUrls, category).compute(dedupeUrl, (k, v) -> v == null ? 1 : v + 1);
                 liveNotice = category == Category.REPLACED || category == Category.SKIP_RESCUED;
             }
         }
         if (liveNotice) {
-            maybeLogLiveNotice(dedupeUrl, category);
+            maybeLogLiveNotice(observed, dedupeUrl, category);
         }
     }
 
@@ -146,16 +156,17 @@ public final class CompressedWireBodyParamsLog {
         Map<Category, Integer> docCounts;
         Map<Category, Map<String, Integer>> urlCounts;
         synchronized (LOCK) {
-            startupAccumulationActive = false;
+            if (ExportRunContext.isStale()) return;
+            state.startupAccumulationActive = false;
             summaryLine = null;
             docCounts = Map.of();
             urlCounts = Map.of();
-            if (!startupSummaryEmitted && hasAnyDocs(STARTUP_DOC_COUNTS)) {
-                startupSummaryEmitted = true;
-                docCounts = copyDocCounts(STARTUP_DOC_COUNTS);
-                urlCounts = copyUrlCounts(STARTUP_URLS);
+            if (!state.startupSummaryEmitted && hasAnyDocs(state.startupDocCounts)) {
+                state.startupSummaryEmitted = true;
+                docCounts = copyDocCounts(state.startupDocCounts);
+                urlCounts = copyUrlCounts(state.startupUrls);
                 summaryLine = formatSummaryLocked("startup/backlog", docCounts, urlCounts);
-                clearCategoryMaps(STARTUP_DOC_COUNTS, STARTUP_URLS);
+                clearCategoryMaps(state.startupDocCounts, state.startupUrls);
             }
         }
         if (summaryLine != null) {
@@ -178,13 +189,14 @@ public final class CompressedWireBodyParamsLog {
         Map<Category, Integer> docCounts;
         Map<Category, Map<String, Integer>> urlCounts;
         synchronized (LOCK) {
-            if (!hasAnyDocs(LIVE_PENDING_DOC_COUNTS)) {
+            if (ExportRunContext.isStale()) return;
+            if (!hasAnyDocs(state.livePendingDocCounts)) {
                 return;
             }
-            docCounts = copyDocCounts(LIVE_PENDING_DOC_COUNTS);
-            urlCounts = copyUrlCounts(LIVE_PENDING_URLS);
+            docCounts = copyDocCounts(state.livePendingDocCounts);
+            urlCounts = copyUrlCounts(state.livePendingUrls);
             summaryLine = formatSummaryLocked("periodic/live", docCounts, urlCounts);
-            clearCategoryMaps(LIVE_PENDING_DOC_COUNTS, LIVE_PENDING_URLS);
+            clearCategoryMaps(state.livePendingDocCounts, state.livePendingUrls);
         }
         if (summaryLine != null) {
             reportDetails("periodic/live", docCounts, urlCounts);
@@ -200,21 +212,23 @@ public final class CompressedWireBodyParamsLog {
     /**
      * Emits a DEBUG summary for live compressed-wire events not yet flushed.
      *
-     * <p>Session totals are INFO from {@link ParameterIntegritySessionLog}.</p>
+     * <p>Session totals are INFO from
+     * {@link ai.anomalousvectors.tools.burp.ui.StatsClipboardSnapshot}.</p>
      */
     public static void flushStopDebugSamples() {
         String line;
         Map<Category, Integer> docCounts;
         Map<Category, Map<String, Integer>> urlCounts;
         synchronized (LOCK) {
+            if (ExportRunContext.isStale()) return;
             line = null;
             docCounts = Map.of();
             urlCounts = Map.of();
-            if (hasAnyDocs(LIVE_PENDING_DOC_COUNTS)) {
-                docCounts = copyDocCounts(LIVE_PENDING_DOC_COUNTS);
-                urlCounts = copyUrlCounts(LIVE_PENDING_URLS);
+            if (hasAnyDocs(state.livePendingDocCounts)) {
+                docCounts = copyDocCounts(state.livePendingDocCounts);
+                urlCounts = copyUrlCounts(state.livePendingUrls);
                 line = formatSummaryLocked("stop", docCounts, urlCounts);
-                clearCategoryMaps(LIVE_PENDING_DOC_COUNTS, LIVE_PENDING_URLS);
+                clearCategoryMaps(state.livePendingDocCounts, state.livePendingUrls);
             }
         }
         reportDetails("stop", docCounts, urlCounts);
@@ -229,10 +243,11 @@ public final class CompressedWireBodyParamsLog {
         }
     }
 
-    private static void maybeLogLiveNotice(String url, Category category) {
+    private static void maybeLogLiveNotice(State observed, String url, Category category) {
         String key = category.name() + "|" + url;
-        if (!LIVE_NOTICED_URLS.add(key)) {
-            return;
+        synchronized (LOCK) {
+            if (observed != state || ExportRunContext.isStale()
+                    || !state.liveNoticedUrls.add(key)) return;
         }
         String label = category == Category.SKIP_RESCUED
                 ? "skip-path BODY params rescued"

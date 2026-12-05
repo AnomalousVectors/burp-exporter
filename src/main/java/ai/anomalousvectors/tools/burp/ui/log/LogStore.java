@@ -214,7 +214,7 @@ public final class LogStore {
 
         int removedVisible = 0;
         // Count visible entries within the to-be-removed prefix; aggregate across consecutive
-        // duplicates so the count matches one document line per logical aggregate.
+        // duplicates so the count matches logical rendered events, including multiline events.
         Level prevLvl = null;
         String prevMsg = null;
         for (int i = 0; i < over; i++) {

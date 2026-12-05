@@ -129,6 +129,36 @@ class TrafficHttpHandlerLiveProxyTest {
         }
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void nativeSourcePreparationInstallsTheAdmittedRunContext(boolean responseStage) {
+        var token = RuntimeConfig.currentExportRunToken();
+        var request = requestToBeSent("GET / HTTP/1.1\r\n\r\n", 740);
+        var response = responseReceived(request, 740, "HTTP/1.1 200 OK\r\n\r\n");
+        var observed = new AtomicReference<RuntimeConfig.ExportRunToken>();
+        try (var requestAction = mockStatic(ProxyRequestToBeSentAction.class);
+                var responseAction = mockStatic(ProxyResponseReceivedAction.class);
+                var queue = mockStatic(TrafficExportQueue.class)) {
+            if (responseStage) handler.handleRequestToBeSent(request);
+            when(request.isInScope()).thenAnswer(invocation -> {
+                observed.set(ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext.currentToken());
+                return true;
+            });
+            if (responseStage) handler.handleResponseReceived(response);
+            else handler.handleRequestToBeSent(request);
+            assertThat(observed.get()).isEqualTo(token);
+            assertThat(ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext.currentToken()).isNull();
+            requestAction.verify(() -> ProxyRequestToBeSentAction.continueWith(request));
+            if (responseStage) {
+                responseAction.verify(() -> ProxyResponseReceivedAction.continueWith(response));
+                queue.verify(() -> TrafficExportQueue.offerForRun(any(), any()));
+            } else {
+                responseAction.verifyNoInteractions();
+                queue.verifyNoInteractions();
+            }
+        }
+    }
+
     @Test
     void exhaustedCaptureBudgetSkipsCopiesButKeepsLateResponseEligibility() {
         InterceptedRequest request = requestToBeSent("POST / HTTP/1.1\r\n\r\nlarge", 781);

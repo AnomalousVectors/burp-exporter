@@ -130,7 +130,7 @@ public class SearchClientWrapper {
                 : "HTTP " + result.statusCode() + (result.reasonPhrase() != null && !result.reasonPhrase().isBlank() ? " " + result.reasonPhrase() : "");
         String msg = DiagnosticText.singleLine(rawMessage, 1_024);
         String trustStatus = SearchTlsSupport.failureTrustSummary(baseUrl, msg);
-        Logger.logErrorPanelOnly("[OpenSearch] Connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg
+        Logger.logDebug("[OpenSearch] Connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg
                 + " | tlsMode=" + SearchTlsSupport.currentTlsMode()
                 + " | trust=" + trustStatus);
         String authStatus = switch (result.statusCode()) {
@@ -176,7 +176,8 @@ public class SearchClientWrapper {
     /**
      * Tests connectivity and converts runtime failures into a failed status result.
      *
-     * <p>A bounded exception-chain summary is logged without a complete stack trace.
+     * <p>A bounded exception-chain summary is logged at DEBUG without a complete stack trace.
+     * The caller owns the operator result, including its level and stale-result checks.
      * Authentication values are represented only by redacted labels; callers must not include
      * credentials in {@code baseUrl}.</p>
      *
@@ -192,7 +193,7 @@ public class SearchClientWrapper {
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                     1_024);
             String trustStatus = SearchTlsSupport.failureTrustSummary(baseUrl, msg);
-            Logger.logErrorPanelOnly("[OpenSearch] safeTestConnection threw for " + DiagnosticText.value(baseUrl)
+            Logger.logDebug("[OpenSearch] safeTestConnection threw for " + DiagnosticText.value(baseUrl)
                     + ": " + SearchLogFormat.describeExceptionChain(e)
                     + " | tlsMode=" + SearchTlsSupport.currentTlsMode()
                     + " | trust=" + trustStatus);

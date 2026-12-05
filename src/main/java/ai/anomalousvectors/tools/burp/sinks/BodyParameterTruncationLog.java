@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.requests.HttpRequest;
 
@@ -25,30 +26,37 @@ public final class BodyParameterTruncationLog {
     static final int LIVE_UNIQUE_URL_LOG_CAP = 50;
 
     private static final Object LOCK = new Object();
-    private static final Set<String> LIVE_LOGGED_URLS = ConcurrentHashMap.newKeySet();
-    private static final Map<String, Integer> STARTUP_URL_DROPPED_TOTALS = new LinkedHashMap<>();
+    private static volatile State state = new State();
 
-    private static int liveUniqueUrlLogsEmitted;
-    private static long liveOverflowUniqueUrls;
-    private static long liveOverflowUniqueUrlsLastLogged;
-    private static int startupTruncatedDocCount;
-    private static boolean startupSummaryEmitted;
-    /** When {@code true}, truncations accumulate for the startup/backlog summary line. */
-    private static boolean startupAccumulationActive;
+    /** Owns exact diagnostic keys and counters for one reset generation. */
+    private static final class State {
+        private Set<String> liveLoggedUrls = ConcurrentHashMap.newKeySet();
+        private Map<String, Integer> startupUrlDroppedTotals = new LinkedHashMap<>();
+
+        private int liveUniqueUrlLogsEmitted;
+        private long liveOverflowUniqueUrls;
+        private long liveOverflowUniqueUrlsLastLogged;
+        private int startupTruncatedDocCount;
+        private boolean startupSummaryEmitted;
+        /** When {@code true}, truncations accumulate for the startup/backlog summary line. */
+        private boolean startupAccumulationActive;
+
+    }
 
     private BodyParameterTruncationLog() {}
+
+    /** Releases old containers even when a paused producer still holds the old state object. */
+    private static void replaceStateLocked() {
+        state.liveLoggedUrls = Set.of();
+        state.startupUrlDroppedTotals = Map.of();
+        state = new State();
+    }
 
     /** Clears per-run aggregation state without logging. */
     public static void startForCurrentRun() {
         synchronized (LOCK) {
-            STARTUP_URL_DROPPED_TOTALS.clear();
-            LIVE_LOGGED_URLS.clear();
-            liveUniqueUrlLogsEmitted = 0;
-            liveOverflowUniqueUrls = 0;
-            liveOverflowUniqueUrlsLastLogged = 0;
-            startupTruncatedDocCount = 0;
-            startupSummaryEmitted = false;
-            startupAccumulationActive = true;
+            replaceStateLocked();
+            state.startupAccumulationActive = true;
         }
     }
 
@@ -70,18 +78,21 @@ public final class BodyParameterTruncationLog {
             HttpService service,
             Map<String, Object> requestDoc,
             int droppedBodyParams) {
+        State observed = state;
+        if (ExportRunContext.isStale()) return;
         if (droppedBodyParams <= 0) {
             return;
         }
         ExportStats.recordBodyParamsTruncated(droppedBodyParams);
         String dedupeUrl = dedupeUrl(request, service, requestDoc);
         synchronized (LOCK) {
-            if (startupAccumulationActive) {
+            if (observed != state || ExportRunContext.isStale()) return;
+            if (state.startupAccumulationActive) {
                 recordStartupLocked(dedupeUrl, droppedBodyParams);
                 return;
             }
         }
-        recordLive(dedupeUrl, droppedBodyParams);
+        recordLive(observed, dedupeUrl, droppedBodyParams);
     }
 
     /**
@@ -94,14 +105,16 @@ public final class BodyParameterTruncationLog {
         int docCount;
         Map<String, Integer> urlDroppedTotals;
         synchronized (LOCK) {
-            startupAccumulationActive = false;
-            if (startupSummaryEmitted || STARTUP_URL_DROPPED_TOTALS.isEmpty()) {
+            if (ExportRunContext.isStale()) return;
+            state.startupAccumulationActive = false;
+            if (state.startupSummaryEmitted || state.startupUrlDroppedTotals.isEmpty()) {
                 return;
             }
-            startupSummaryEmitted = true;
+            state.startupSummaryEmitted = true;
             line = formatStartupSummaryLocked();
-            docCount = startupTruncatedDocCount;
-            urlDroppedTotals = new LinkedHashMap<>(STARTUP_URL_DROPPED_TOTALS);
+            docCount = state.startupTruncatedDocCount;
+            urlDroppedTotals = state.startupUrlDroppedTotals;
+            state.startupUrlDroppedTotals = new LinkedHashMap<>();
         }
         ParameterIntegrityDetailReporter.report(
                 "startup_backlog",
@@ -123,48 +136,50 @@ public final class BodyParameterTruncationLog {
     public static void flushStopSummary() {
         long additional;
         synchronized (LOCK) {
-            additional = liveOverflowUniqueUrls - liveOverflowUniqueUrlsLastLogged;
+            if (ExportRunContext.isStale()) return;
+            additional = state.liveOverflowUniqueUrls - state.liveOverflowUniqueUrlsLastLogged;
             if (additional <= 0) {
                 return;
             }
-            liveOverflowUniqueUrlsLastLogged = liveOverflowUniqueUrls;
+            state.liveOverflowUniqueUrlsLastLogged = state.liveOverflowUniqueUrls;
         }
         Logger.logDebug(formatOverflowSummary(additional));
     }
 
     static String formatStartupSummaryForTests(Map<String, Integer> urlDroppedTotals) {
         synchronized (LOCK) {
-            Map<String, Integer> previous = new LinkedHashMap<>(STARTUP_URL_DROPPED_TOTALS);
+            Map<String, Integer> previous = new LinkedHashMap<>(state.startupUrlDroppedTotals);
             try {
-                STARTUP_URL_DROPPED_TOTALS.clear();
-                STARTUP_URL_DROPPED_TOTALS.putAll(urlDroppedTotals);
+                state.startupUrlDroppedTotals.clear();
+                state.startupUrlDroppedTotals.putAll(urlDroppedTotals);
                 return formatStartupSummaryLocked();
             } finally {
-                STARTUP_URL_DROPPED_TOTALS.clear();
-                STARTUP_URL_DROPPED_TOTALS.putAll(previous);
+                state.startupUrlDroppedTotals.clear();
+                state.startupUrlDroppedTotals.putAll(previous);
             }
         }
     }
 
     /** Records startup state while the caller holds {@link #LOCK}. */
     private static void recordStartupLocked(String url, int droppedBodyParams) {
-        STARTUP_URL_DROPPED_TOTALS.compute(url, (k, v) -> v == null ? droppedBodyParams : v + droppedBodyParams);
-        startupTruncatedDocCount++;
+        state.startupUrlDroppedTotals.compute(url, (k, v) -> v == null ? droppedBodyParams : v + droppedBodyParams);
+        state.startupTruncatedDocCount++;
     }
 
-    private static void recordLive(String url, int droppedBodyParams) {
+    private static void recordLive(State observed, String url, int droppedBodyParams) {
         boolean firstForUrl;
         String logLine = null;
         synchronized (LOCK) {
-            firstForUrl = LIVE_LOGGED_URLS.add(url);
+            if (observed != state || ExportRunContext.isStale()) return;
+            firstForUrl = state.liveLoggedUrls.add(url);
             if (!firstForUrl) {
                 return;
             }
-            if (liveUniqueUrlLogsEmitted < LIVE_UNIQUE_URL_LOG_CAP) {
-                liveUniqueUrlLogsEmitted++;
+            if (state.liveUniqueUrlLogsEmitted < LIVE_UNIQUE_URL_LOG_CAP) {
+                state.liveUniqueUrlLogsEmitted++;
                 logLine = formatLiveLine(droppedBodyParams);
             } else {
-                liveOverflowUniqueUrls++;
+                state.liveOverflowUniqueUrls++;
                 logLine = overflowSummaryIfDueLocked();
             }
         }
@@ -183,14 +198,14 @@ public final class BodyParameterTruncationLog {
 
     /** Returns a periodic overflow summary while the caller holds {@link #LOCK}. */
     private static String overflowSummaryIfDueLocked() {
-        if (liveOverflowUniqueUrls <= 0 || liveOverflowUniqueUrls % 25 != 0) {
+        if (state.liveOverflowUniqueUrls <= 0 || state.liveOverflowUniqueUrls % 25 != 0) {
             return null;
         }
-        long additional = liveOverflowUniqueUrls - liveOverflowUniqueUrlsLastLogged;
+        long additional = state.liveOverflowUniqueUrls - state.liveOverflowUniqueUrlsLastLogged;
         if (additional <= 0) {
             return null;
         }
-        liveOverflowUniqueUrlsLastLogged = liveOverflowUniqueUrls;
+        state.liveOverflowUniqueUrlsLastLogged = state.liveOverflowUniqueUrls;
         return formatOverflowSummary(additional);
     }
 
@@ -216,12 +231,12 @@ public final class BodyParameterTruncationLog {
 
     private static String formatStartupSummaryLocked() {
         long totalDropped = 0L;
-        for (int dropped : STARTUP_URL_DROPPED_TOTALS.values()) {
+        for (int dropped : state.startupUrlDroppedTotals.values()) {
             totalDropped += dropped;
         }
         StringBuilder sb = new StringBuilder(240);
         sb.append("[StartupExport] BODY parameters truncated for ")
-                .append(STARTUP_URL_DROPPED_TOTALS.size())
+                .append(state.startupUrlDroppedTotals.size())
                 .append(" unique request.url(s); cap=")
                 .append(RequestResponseParametersSupport.BODY_PARAMETERS_CAP)
                 .append("; dropped_body_params=")

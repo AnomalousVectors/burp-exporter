@@ -218,6 +218,7 @@ class SearchClientWrapperLoggingTest {
             assertThat(events).anySatisfy(e -> assertThat(e.message())
                     .contains("Connection failed for " + OpenSearchTestConfig.get().baseUrl())
                     .contains("trust=Pinned certificate not imported"));
+            assertThat(events).allSatisfy(e -> assertThat(e.level()).isEqualTo("DEBUG"));
         } finally {
             if (originalInsecure == null) {
                 System.clearProperty("OPENSEARCH_INSECURE");

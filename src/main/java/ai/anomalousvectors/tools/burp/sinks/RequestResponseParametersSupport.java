@@ -30,8 +30,9 @@ final class RequestResponseParametersSupport {
     /**
      * Maximum {@link HttpParameterType#URL} parameter entries retained per request.
      *
-     * <p>When exceeded, structured {@code request.parameters} and aligned path/query/url string
-     * fields are rebuilt from the retained URL parameters only.</p>
+     * <p>When exceeded, structured {@code request.parameters} and aligned path/query helper fields
+     * are rebuilt from the retained URL parameters only. The original request URL is preserved
+     * independently when Montoya exposes it.</p>
      */
     static final int URL_PARAMETERS_CAP = PARAMETERS_HARD_CAP;
     /** Maximum {@link HttpParameterType#BODY} parameter entries retained per request. */

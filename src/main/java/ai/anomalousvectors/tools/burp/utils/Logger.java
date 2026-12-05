@@ -246,7 +246,7 @@ public final class Logger {
         final String detail = failure != null
                 ? " :: " + DiagnosticText.exceptionMessage(failure)
                 : "";
-        LOG.error(panel, failure);
+        logBackendError(panel, failure);
         toBurpErr(burp + detail);
         notifyListeners("ERROR", panel + detail);
     }
@@ -330,7 +330,7 @@ public final class Logger {
         final String base = safe(msg);
         final String detail = (t != null ? " :: " + DiagnosticText.exceptionMessage(t) : "");
         final String uiMessage = base + detail;
-        LOG.error(base, t);                    // stack trace handled by backend
+        logBackendError(base, t);
         notifyListeners("ERROR", uiMessage);
     }
 
@@ -370,6 +370,12 @@ public final class Logger {
 
     // -------- Internals --------
 
+    /** Redacts before backend publication so custom appender patterns cannot expose the throwable. */
+    private static void logBackendError(String message, Throwable failure) {
+        LOG.error(failure == null ? message
+                : message + System.lineSeparator() + DiagnosticThrowableConverter.render(failure));
+    }
+
     /**
      * Sends a message to Burp's standard output log if available.
      *
@@ -380,7 +386,7 @@ public final class Logger {
         if (l != null) {
             try { l.logToOutput(m); }
             catch (RuntimeException ex) {
-                if (LOG.isDebugEnabled()) LOG.debug("logToOutput failed: {}", ex.toString());
+                if (LOG.isDebugEnabled()) LOG.debug("logToOutput failed: {}", DiagnosticText.exceptionMessage(ex));
             }
         }
     }
@@ -395,7 +401,7 @@ public final class Logger {
         if (l != null) {
             try { l.logToError(m); }
             catch (RuntimeException ex) {
-                if (LOG.isDebugEnabled()) LOG.debug("logToError failed: {}", ex.toString());
+                if (LOG.isDebugEnabled()) LOG.debug("logToError failed: {}", DiagnosticText.exceptionMessage(ex));
             }
         }
     }
@@ -455,7 +461,7 @@ public final class Logger {
         try {
             listener.onLog(event.level(), event.message());
         } catch (RuntimeException ex) {
-            if (LOG.isDebugEnabled()) LOG.debug("listener threw: {}", ex.toString());
+            if (LOG.isDebugEnabled()) LOG.debug("listener threw: {}", DiagnosticText.exceptionMessage(ex));
         }
     }
 
@@ -523,7 +529,7 @@ public final class Logger {
             listener.onLog(event.level(), event.message());
             LAST_SEEN.put(listener, event.seq());
         } catch (RuntimeException ex) {
-            if (LOG.isDebugEnabled()) LOG.debug("UI listener threw: {}", ex.toString());
+            if (LOG.isDebugEnabled()) LOG.debug("UI listener threw: {}", DiagnosticText.exceptionMessage(ex));
         }
     }
 

@@ -12,6 +12,24 @@ import org.junit.jupiter.api.Test;
 class ExportPressureLogThrottlerTest {
 
     @Test
+    void completionFlushPublishesChangedTotalsOnceWithoutWaitingOrAnotherEvent() {
+        AtomicLong now = new AtomicLong(1_000L);
+        List<String> logs = new ArrayList<>();
+        ExportPressureLogThrottler throttler = new ExportPressureLogThrottler(
+                "TestPressure", 30_000L, now::get, logs::add);
+        throttler.flush(null);
+        assertThat(logs).isEmpty();
+        throttler.record("preparation_failed", 1, null);
+        throttler.flush(null);
+        assertThat(logs).hasSize(1);
+        throttler.record("preparation_exhausted", 1, null);
+        throttler.flush(() -> "pass complete");
+        throttler.flush(null);
+        assertThat(logs).hasSize(2);
+        assertThat(logs.getLast()).contains("preparation_failed=1", "preparation_exhausted=1", "pass complete");
+    }
+
+    @Test
     void customHeadingPreservesAggregationWithoutCallingAccessorFailuresOverflow() {
         AtomicLong now = new AtomicLong(1_000L);
         List<String> logs = new ArrayList<>();

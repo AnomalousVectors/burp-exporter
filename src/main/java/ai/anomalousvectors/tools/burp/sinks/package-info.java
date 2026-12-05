@@ -32,12 +32,13 @@
  * prepared bulk delivery. Live traffic uses {@link TrafficExportQueue}; incremental reporters
  * prepare batches through {@link PreparedSnapshotBatch}, sharing startup memory admission before
  * fingerprinting and construction. Streaming uses nonblocking admission and transfers prepared
- * retention to the bounded traffic queue/spill owner. {@link FileExportService} protects file appends through run-scoped
- * directory ownership and artifact identity/size checks. Traffic workers, queued exporter logs
- * and periodic reporters carry their originating run context through delivery and accounting. Seen keys,
- * successful Settings hashes and reporter activity remain generation-owned so late work cannot
- * suppress or overwrite a later run's state. Public source acquisition stays outside startup
- * backlog locks, allowing Stop to retire ownership even when Burp does not honor cancellation.</p>
+ * retention to the bounded traffic queue/spill owner. {@link FileExportService} protects file
+ * appends through run-scoped directory ownership and artifact identity/size checks. Traffic workers,
+ * queued exporter logs and periodic reporters carry their originating run context through delivery
+ * and accounting. Seen keys, successful Settings hashes and reporter activity remain
+ * generation-owned so late work cannot suppress or overwrite a later run's state. Public source
+ * acquisition stays outside startup backlog locks, allowing Stop to retire ownership even when
+ * Burp does not honor cancellation.</p>
  *
  * <p>Repeater editor callbacks retain stable captures during the opt-in tab walk. Post-walk and
  * manual-capture document preparation runs in coalesced coordinator slices under shared snapshot
@@ -51,13 +52,12 @@
  * received-stage comparisons share live HTTP's byte budget. Source callbacks snapshot owned inputs
  * without waiting for capacity; the shared preparation worker encodes payloads and admits delivery.
  * Unavailable comparisons leave change metadata unknown without suppressing final frame export.
- * Text continuation still depends
- * on Burp's String-based API and its upstream encoding behavior.</p>
+ * Text continuation still depends on Burp's String-based API and its upstream encoding behavior.</p>
  *
  * <p>Live Proxy WebSocket listener enrichment uses a bounded, expiring handshake fingerprint
  * index, not History or numeric message IDs. Ambiguous or unavailable matches leave the port
  * unknown without suppressing frames. Established connection metadata survives Stop/Start;
- * other-tool WebSockets have no ingress listener, independently of their destination port.</p>
+ * Burp-originated tool WebSockets have no ingress Proxy listener.</p>
  *
  * <p>Destination writes, History reads, and snapshot work belong off the EDT. Queue admission
  * for live HTTP captures Montoya metadata and parameter provenance synchronously, then retains

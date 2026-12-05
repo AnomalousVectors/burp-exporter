@@ -63,6 +63,7 @@ class WorkerShutdownTest {
             Map.entry("sinks/ExportReporterLifecycle.java", 1),
             Map.entry("sinks/FindingsIndexReporter.java", 1),
             Map.entry("sinks/LiveTrafficPreparation.java", 1),
+            Map.entry("sinks/ParameterIntegrityDetailReporter.java", 1),
             Map.entry("sinks/ProxyHistoryIndexReporter.java", 1),
             Map.entry("sinks/RepeaterSwingTabWalker.java", 2),
             Map.entry("sinks/RepeaterTabsIndexReporter.java", 1),
@@ -91,6 +92,10 @@ class WorkerShutdownTest {
      * scheduled executor. Their owner tests plus this class cover termination. Live HTTP preparation
      * starts on admitted work, shares the Stop wait, releases cancelled queued allocations and
      * fences still-finishing older-run work; this class and LiveTrafficPreparationTest cover it.
+     * ParameterIntegrityDetailReporter owns one coalescing delivery scheduler per run. It drains
+     * accepted details within the Stop budget, interrupts unfinished delivery at retirement, and
+     * releases URL buckets. ParameterIntegrityLifecycleTest verifies actual scheduler termination,
+     * complete URL evidence, and rejection of late producer work.
      * Traffic queue and
      * retry workers start on admitted work, stop and unload with bounded joins, and restart lazily;
      * this class covers both cooperative and non-cooperative termination.</p>

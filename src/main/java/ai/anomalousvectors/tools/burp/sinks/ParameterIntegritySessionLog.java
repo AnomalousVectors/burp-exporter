@@ -1,6 +1,7 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
 import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 
 /**
  * Session-boundary logging for parameter-integrity and final Stats export outcomes.
@@ -16,11 +17,17 @@ import ai.anomalousvectors.tools.burp.utils.Logger;
 public final class ParameterIntegritySessionLog {
 
     private static final Object FORM_LOCK = new Object();
-    private static long malformedFormComponents;
-    private static long undecodableFormComponents;
-    private static long reportedMalformedFormComponents;
-    private static long reportedUndecodableFormComponents;
-    private static boolean formNoticeEmitted;
+    private static State state = new State();
+
+    /** Holds counters and emission watermarks for one reset generation. */
+    private static final class State {
+        private long malformedFormComponents;
+        private long undecodableFormComponents;
+        private long reportedMalformedFormComponents;
+        private long reportedUndecodableFormComponents;
+        private boolean formNoticeEmitted;
+
+    }
 
     private ParameterIntegritySessionLog() {}
 
@@ -32,11 +39,7 @@ public final class ParameterIntegritySessionLog {
      */
     public static void startForCurrentRun() {
         synchronized (FORM_LOCK) {
-            malformedFormComponents = 0;
-            undecodableFormComponents = 0;
-            reportedMalformedFormComponents = 0;
-            reportedUndecodableFormComponents = 0;
-            formNoticeEmitted = false;
+            state = new State();
         }
     }
 
@@ -47,10 +50,11 @@ public final class ParameterIntegritySessionLog {
         }
         boolean first;
         synchronized (FORM_LOCK) {
-            malformedFormComponents += malformed;
-            undecodableFormComponents += undecodable;
-            first = !formNoticeEmitted;
-            formNoticeEmitted = true;
+            if (ExportRunContext.isStale()) return;
+            state.malformedFormComponents += malformed;
+            state.undecodableFormComponents += undecodable;
+            first = !state.formNoticeEmitted;
+            state.formNoticeEmitted = true;
         }
         if (first) {
             Logger.logDebug("[ParameterIntegrity] Form decoding encountered malformed escapes or undecodable bytes; "
@@ -64,13 +68,14 @@ public final class ParameterIntegritySessionLog {
         long malformed;
         long undecodable;
         synchronized (FORM_LOCK) {
-            malformed = malformedFormComponents;
-            undecodable = undecodableFormComponents;
-            if (malformed == reportedMalformedFormComponents && undecodable == reportedUndecodableFormComponents) {
+            if (ExportRunContext.isStale()) return;
+            malformed = state.malformedFormComponents;
+            undecodable = state.undecodableFormComponents;
+            if (malformed == state.reportedMalformedFormComponents && undecodable == state.reportedUndecodableFormComponents) {
                 return;
             }
-            reportedMalformedFormComponents = malformed;
-            reportedUndecodableFormComponents = undecodable;
+            state.reportedMalformedFormComponents = malformed;
+            state.reportedUndecodableFormComponents = undecodable;
         }
         Logger.logDebug("[ParameterIntegrity] Form decoding component totals: malformed_escape=" + malformed
                 + ", undecodable=" + undecodable

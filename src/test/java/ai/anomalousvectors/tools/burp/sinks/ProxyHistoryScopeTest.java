@@ -142,7 +142,7 @@ class ProxyHistoryScopeTest {
     }
 
     @Test
-    void urlParameterCapCanChangeAuthorityAndAdmitAnOtherwiseRejectedDirectUrl() {
+    void urlParameterCapCannotChangeAuthorityToAdmitAnOutOfScopeOriginalUrl() {
         ProxyHttpRequestResponse item = item("https://out.example/search?kept=value", "in.example");
         List<ParsedHttpParameter> parameters = oversizedUrlParameters();
         when(item.finalRequest().parameters(HttpParameterType.URL)).thenReturn(parameters);
@@ -150,15 +150,33 @@ class ProxyHistoryScopeTest {
 
         Map<?, ?> document = build(item, "custom", apiInScope(false), skipped);
 
+        assertThat(document).isNull();
+        assertThat(skipped).hasValue(1);
+        verify(item.finalRequest(), never()).parameters(HttpParameterType.URL);
+        verify(item.finalRequest(), never()).body();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"all", "burp", "custom"})
+    void acceptedOversizedQueryKeepsTheOriginalAuthorityAndQuery(String scope) {
+        String url = "https://in.example/search?kept=value&dropped=value";
+        ProxyHttpRequestResponse item = item(url, "out.example");
+        List<ParsedHttpParameter> parameters = oversizedUrlParameters();
+        when(item.finalRequest().parameters(HttpParameterType.URL)).thenReturn(parameters);
+        AtomicInteger skipped = new AtomicInteger();
+
+        Map<?, ?> document = build(item, scope, apiInScope(true), skipped);
+
         assertThat(document).isNotNull();
-        String url = (String) map(map(document.get("request")).get("url")).get("raw");
-        assertThat(url).startsWith("https://in.example/search?kept=value&kept=value");
-        assertThat(url).doesNotContain("dropped");
+        Map<?, ?> request = map(document.get("request"));
+        assertThat(map(request.get("url")).get("raw")).isEqualTo(url);
+        assertThat((List<?>) request.get("parameters")).hasSize(1_000);
+        assertThat(map(request.get("path")).get("query")).asString().doesNotContain("dropped");
         assertThat(skipped).hasValue(0);
     }
 
     @Test
-    void burpScopeUsesCappedQueryRatherThanRejectingTheOriginalQuery() {
+    void burpScopeUsesTheOriginalQueryEvenWhenTheCappedQueryWouldMatch() {
         ProxyHttpRequestResponse item = item("https://in.example/search?kept=value&dropped=value", "in.example");
         List<ParsedHttpParameter> parameters = oversizedUrlParameters();
         when(item.finalRequest().parameters(HttpParameterType.URL)).thenReturn(parameters);
@@ -171,13 +189,14 @@ class ProxyHistoryScopeTest {
 
         Map<?, ?> document = build(item, "burp", api, skipped);
 
-        assertThat(document).isNotNull();
-        assertThat(map(map(document.get("request")).get("url")).get("raw")).isEqualTo(narrowedUrl);
-        assertThat(skipped).hasValue(0);
+        assertThat(document).isNull();
+        assertThat(skipped).hasValue(1);
+        verify(item.finalRequest(), never()).body();
+        verify(api.scope(), never()).isInScope(narrowedUrl);
     }
 
     @Test
-    void failedTypedParameterProbeLeavesTheDecisionToTheDocumentBuilder() {
+    void outOfScopeOriginalUrlNeedsNoTypedParameterProbeOrBodyFallback() {
         ProxyHttpRequestResponse item = item("https://out.example/search?kept=value", "in.example");
         HttpRequest request = item.finalRequest();
         when(request.parameters(HttpParameterType.URL)).thenThrow(new IllegalStateException("Unavailable view"));
@@ -188,10 +207,11 @@ class ProxyHistoryScopeTest {
 
         Map<?, ?> document = build(item, "custom", apiInScope(false), skipped);
 
-        assertThat(document).isNotNull();
-        assertThat(map(map(document.get("request")).get("url")).get("raw"))
-                .asString().startsWith("https://in.example/search?kept=value&kept=value");
-        assertThat(skipped).hasValue(0);
+        assertThat(document).isNull();
+        assertThat(skipped).hasValue(1);
+        verify(request, never()).parameters(HttpParameterType.URL);
+        verify(request, never()).parameters();
+        verify(request, never()).body();
     }
 
     @Test

@@ -30,7 +30,8 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 /**
  * Routes search-destination connection tests to destination-specific client implementations.
  *
- * <p>Tests perform blocking network and credential-provider work and emit diagnostic log events.
+ * <p>Tests perform blocking network and credential-provider work and emit DEBUG diagnostics.
+ * The caller owns the operator-facing result and any lifecycle or supersession checks.
  * Callers must invoke them from a worker thread, not the EDT. Independent calls are thread-safe,
  * although they read the current session credentials and runtime destination options. Redirects
  * are reported as unsuccessful responses, never followed to another endpoint.</p>
@@ -60,7 +61,7 @@ public final class SearchConnectionTester {
         } catch (IllegalArgumentException e) {
             String product = destination.displayName();
             String message = DiagnosticText.singleLine(e.getMessage(), 1_024);
-            Logger.logWarnPanelOnly("[" + product + "] Test connection skipped: " + message);
+            Logger.logDebug("[" + product + "] Test connection skipped: " + message);
             return new SearchConnectionStatus(
                     product,
                     false,
@@ -85,7 +86,7 @@ public final class SearchConnectionTester {
         SearchAuth auth = elasticsearchAuthFromSession();
         if (!auth.isComplete()) {
             String msg = auth.validationMessage().replace("OpenSearch", "Elasticsearch");
-            Logger.logWarnPanelOnly("[Elasticsearch] Test connection skipped: " + msg);
+            Logger.logDebug("[Elasticsearch] Test connection skipped: " + msg);
             return new SearchConnectionStatus("Elasticsearch", false, "", "", msg,
                     "Failed", "Failed", "Not tested");
         }
@@ -93,7 +94,7 @@ public final class SearchConnectionTester {
             return testElasticsearchConnection(baseUrl, auth);
         } catch (GeneralSecurityException | IOException | RuntimeException e) {
             String msg = rootMessage(e);
-            Logger.logWarnPanelOnly("[Elasticsearch] Test connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg);
+            Logger.logDebug("[Elasticsearch] Test connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg);
             return new SearchConnectionStatus("Elasticsearch", false, "", "", msg,
                     "Failed", "Not tested", SearchTlsSupport.failureTrustSummary(
                             baseUrl, msg, ConfigState.SearchDestination.ELASTICSEARCH));
@@ -340,14 +341,14 @@ public final class SearchConnectionTester {
             SearchAuth auth = SearchAuth.fromRuntime(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON);
             if (!auth.isComplete()) {
                 String msg = auth.validationMessage().replace("OpenSearch", "Amazon OpenSearch");
-                Logger.logWarnPanelOnly("[Amazon OpenSearch] Test connection skipped: " + msg);
+                Logger.logDebug("[Amazon OpenSearch] Test connection skipped: " + msg);
                 return new SearchConnectionStatus("Amazon OpenSearch", false, "", "", msg,
                         "Failed", "Failed", "Not tested");
             }
             if (AmazonOpenSearchSigV4.isEnabledForRuntime()) {
                 String validation = AmazonOpenSearchSigV4.validationMessage(baseUrl);
                 if (!validation.isBlank()) {
-                    Logger.logWarnPanelOnly("[Amazon OpenSearch] Test connection skipped: " + validation);
+                    Logger.logDebug("[Amazon OpenSearch] Test connection skipped: " + validation);
                     return new SearchConnectionStatus("Amazon OpenSearch", false, "", "", validation,
                             "Failed", "Failed", "Not tested");
                 }
@@ -355,7 +356,7 @@ public final class SearchConnectionTester {
             return testAmazonProbeGet(baseUrl, auth, options);
         } catch (IOException | RuntimeException e) {
             String msg = rootMessage(e);
-            Logger.logWarnPanelOnly("[Amazon OpenSearch] Test connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg);
+            Logger.logDebug("[Amazon OpenSearch] Test connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg);
             // Transport/probe IO failures are connectivity/capacity, not authentication rejection.
             SearchAuth auth = SearchAuth.fromRuntime(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON);
             String authStatus = auth.mode() == SearchAuth.Mode.NONE
@@ -588,14 +589,16 @@ public final class SearchConnectionTester {
      * Returns a single-line operator detail from the deepest reachable cause.
      *
      * <p>Identity-like or empty messages fall back to the exception type name. Cause cycles stop at
-     * a self-reference.</p>
+     * a self-reference, and traversal stops after sixteen links for longer chains or cycles.</p>
      *
      * @param t non-null failure
      * @return non-empty, single-line detail
      */
     private static String rootMessage(Throwable t) {
         Throwable deepest = t;
-        while (deepest.getCause() != null && deepest.getCause() != deepest) {
+        // Throwable graphs can contain longer cycles, not just a self-referencing cause.
+        for (int depth = 0; depth < 16 && deepest.getCause() != null
+                && deepest.getCause() != deepest; depth++) {
             deepest = deepest.getCause();
         }
         String typeName = deepest.getClass().getSimpleName();
