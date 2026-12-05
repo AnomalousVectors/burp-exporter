@@ -6,7 +6,6 @@ import java.util.List;
 import tools.jackson.core.JacksonException;
 
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
-import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.export.ExportLineCodec;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedBulkBodies;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
@@ -27,7 +26,7 @@ final class BulkNdjsonFileSink extends RotatingLineFileSink {
     }
 
     @Override
-    public synchronized long estimateBytes(PreparedExportDocument document) {
+    protected long estimateBytesLocked(PreparedExportDocument document, FileOperationDiagnostics diagnostics) {
         if (document == null) {
             return 0L;
         }
@@ -35,39 +34,48 @@ final class BulkNdjsonFileSink extends RotatingLineFileSink {
         if (bytes != null && bytes.length > 0) {
             return bytes.length;
         }
-        return super.estimateBytes(document);
+        return super.estimateBytesLocked(document, diagnostics);
     }
 
     @Override
-    public synchronized long appendDocument(PreparedExportDocument document) {
+    protected long appendDocumentLocked(PreparedExportDocument document, FileOperationDiagnostics diagnostics) {
         if (document == null) {
             return 0L;
         }
         byte[] bytes = document.bulkNdjsonBytes();
         if (bytes != null && bytes.length > 0) {
-            return appendBytes(bytes);
+            return appendBytes(bytes, diagnostics);
         }
-        return super.appendDocument(document);
+        return super.appendDocumentLocked(document, diagnostics);
     }
 
     @Override
-    public synchronized long appendBatch(List<PreparedExportDocument> documents) {
+    public long appendBatch(List<PreparedExportDocument> documents) {
+        return FileOperationDiagnostics.call(diagnostics -> {
+            synchronized (this) {
+                return appendBatchLocked(documents, diagnostics);
+            }
+        });
+    }
+
+    @Override
+    protected long appendBatchLocked(List<PreparedExportDocument> documents, FileOperationDiagnostics diagnostics) {
         if (documents == null || documents.isEmpty()) {
             return 0L;
         }
         byte[] body = PreparedBulkBodies.concatenate(documents);
         if (body.length > 0) {
-            return appendBytes(body);
+            return appendBytes(body, diagnostics);
         }
-        return super.appendBatch(documents);
+        return super.appendBatchLocked(documents, diagnostics);
     }
 
     @Override
-    protected List<String> linesFor(PreparedExportDocument document) {
+    protected List<String> linesFor(PreparedExportDocument document, FileOperationDiagnostics diagnostics) {
         try {
             return ExportLineCodec.bulkNdjsonLines(document);
         } catch (JacksonException e) {
-            Logger.logError("[Files] Bulk NDJSON serialize failed for " + document.indexName() + ": " + DiagnosticText.exceptionMessage(e));
+            diagnostics.error("[Files] Bulk NDJSON serialize failed for " + document.indexName() + ": " + DiagnosticText.exceptionMessage(e));
             return List.of();
         }
     }

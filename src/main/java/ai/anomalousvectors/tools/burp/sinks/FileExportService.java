@@ -23,7 +23,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
-import ai.anomalousvectors.tools.burp.utils.ControlStatusBridge;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 import ai.anomalousvectors.tools.burp.utils.FileUtil;
 import ai.anomalousvectors.tools.burp.utils.IndexNaming;
@@ -81,7 +80,8 @@ public final class FileExportService {
         if (bulk != null) {
             plannedBytes += bulk.estimateBytes(document);
         }
-        if (!rootState.allowWrite(rootPath, plannedBytes)) {
+        final long requiredBytes = plannedBytes;
+        if (!FileOperationDiagnostics.call(diagnostics -> rootState.allowWrite(rootPath, requiredBytes, diagnostics))) {
             recordFailure(document, rootState.reason());
             return;
         }
@@ -167,7 +167,8 @@ public final class FileExportService {
                 plannedBytes += bulk.estimateBytes(document);
             }
         }
-        if (!rootState.allowWrite(rootPath, plannedBytes)) {
+        final long requiredBytes = plannedBytes;
+        if (!FileOperationDiagnostics.call(diagnostics -> rootState.allowWrite(rootPath, requiredBytes, diagnostics))) {
             String reason = rootState.reason();
             for (PreparedExportDocument document : documents) {
                 recordFailure(document, reason);
@@ -224,7 +225,10 @@ public final class FileExportService {
             return;
         }
         RuntimeConfig.disableFileDestination();
-        rootState(Path.of(root)).disableAll(reason.trim(), false);
+        FileOperationDiagnostics.call(diagnostics -> {
+            rootState(Path.of(root), diagnostics).disableAll(reason.trim(), false, diagnostics);
+            return null;
+        });
     }
 
     /**
@@ -237,7 +241,10 @@ public final class FileExportService {
         JSONL_SINKS.clear();
         BULK_SINKS.clear();
         for (RootState state : ROOT_STATES.values()) {
-            state.close();
+            FileOperationDiagnostics.call(diagnostics -> {
+                state.close(diagnostics);
+                return null;
+            });
         }
         ROOT_STATES.clear();
     }
@@ -251,7 +258,10 @@ public final class FileExportService {
      */
     public static void validateRunArtifacts() {
         for (RootState state : ROOT_STATES.values()) {
-            state.validateArtifacts();
+            FileOperationDiagnostics.call(diagnostics -> {
+                state.validateArtifacts(diagnostics);
+                return null;
+            });
         }
     }
 
@@ -343,7 +353,8 @@ public final class FileExportService {
                 Logger.logInfoPanelOnly("[Files] Creating file for " + displayName + " (.jsonl).");
                 FileUtil.CreateResult created = FileUtil.ensureFiles(rootPath, List.of(fileName)).getFirst();
                 Logger.logInfoPanelOnly("[Files] File result for " + displayName + " (.jsonl): " + created.status() + ".");
-                boolean registered = state.registerArtifact(shortName, created);
+                boolean registered = FileOperationDiagnostics.call(
+                        diagnostics -> state.registerArtifact(shortName, created, diagnostics));
                 results.add(new FileInitResult(
                         shortName,
                         ".jsonl",
@@ -358,7 +369,8 @@ public final class FileExportService {
                 Logger.logInfoPanelOnly("[Files] Creating file for " + displayName + " (.ndjson).");
                 FileUtil.CreateResult created = FileUtil.ensureFiles(rootPath, List.of(fileName)).getFirst();
                 Logger.logInfoPanelOnly("[Files] File result for " + displayName + " (.ndjson): " + created.status() + ".");
-                boolean registered = state.registerArtifact(shortName, created);
+                boolean registered = FileOperationDiagnostics.call(
+                        diagnostics -> state.registerArtifact(shortName, created, diagnostics));
                 results.add(new FileInitResult(
                         shortName,
                         ".ndjson",
@@ -387,20 +399,26 @@ public final class FileExportService {
     }
 
     static boolean verifyArtifactBeforeAppend(
-            Path rootPath, String indexName, String indexKey, String extension) {
-        return rootState(rootPath).verifyBeforeAppend(
-                rootPath.resolve(indexName + extension), indexKey);
+            Path rootPath, String indexName, String indexKey, String extension,
+            FileOperationDiagnostics diagnostics) {
+        return rootState(rootPath, diagnostics).verifyBeforeAppend(
+                rootPath.resolve(indexName + extension), indexKey, diagnostics);
     }
 
     static void recordArtifactAppend(
-            Path rootPath, String indexName, String indexKey, String extension, long bytes) {
-        rootState(rootPath).recordAppend(
-                rootPath.resolve(indexName + extension), indexKey, extension, bytes);
+            Path rootPath, String indexName, String indexKey, String extension, long bytes,
+            FileOperationDiagnostics diagnostics) {
+        rootState(rootPath, diagnostics).recordAppend(
+                rootPath.resolve(indexName + extension), indexKey, extension, bytes, diagnostics);
     }
 
     private static RootState rootState(Path rootPath) {
+        return FileOperationDiagnostics.call(diagnostics -> rootState(rootPath, diagnostics));
+    }
+
+    private static RootState rootState(Path rootPath, FileOperationDiagnostics diagnostics) {
         String key = rootPath.toAbsolutePath().normalize().toString();
-        return ROOT_STATES.computeIfAbsent(key, ignored -> RootState.initialize(rootPath));
+        return ROOT_STATES.computeIfAbsent(key, ignored -> RootState.initialize(rootPath, diagnostics));
     }
 
     private static void recordFailure(PreparedExportDocument document, String message) {
@@ -471,7 +489,9 @@ public final class FileExportService {
      * <p>Instance synchronization serializes artifact registration, expected-size changes,
      * validation, disable transitions, and lock release. The cross-process directory lock grants
      * one exporter ownership of the root. Each append must preserve the registered file identity
-     * and advance observed size by exactly the recorded byte count; violations fail closed.</p>
+     * and advance observed size by exactly the recorded byte count; violations fail closed.
+     * Nested checks stage diagnostics in the caller's collector, so listeners run only after
+     * both directory and enclosing append/batch monitors have been released.</p>
      */
     private static final class RootState {
         private static final long INTEGRITY_RECHECK_NANOS =
@@ -498,10 +518,10 @@ public final class FileExportService {
                     lockName);
         }
 
-        static RootState initialize(Path rootPath) {
+        static RootState initialize(Path rootPath, FileOperationDiagnostics diagnostics) {
             RootState state = new RootState(rootPath);
-            state.acquireDirectoryLock();
-            state.scanExistingFiles();
+            state.acquireDirectoryLock(diagnostics);
+            state.scanExistingFiles(diagnostics);
             return state;
         }
 
@@ -526,7 +546,7 @@ public final class FileExportService {
         }
 
         synchronized boolean registerArtifact(
-                String indexKey, FileUtil.CreateResult created) {
+                String indexKey, FileUtil.CreateResult created, FileOperationDiagnostics diagnostics) {
             if (ExportRunContext.isStale()) return false;
             if (created == null
                     || created.status() == FileUtil.Status.FAILED
@@ -542,7 +562,7 @@ public final class FileExportService {
                 artifacts.put(path, artifact);
                 FileExportStats.recordArtifactRegistration(indexKey, snapshot.size());
                 String mode = created.status() == FileUtil.Status.CREATED ? "created" : "appending";
-                Logger.logInfoPanelOnly("[Files] "
+                diagnostics.info("[Files] "
                         + path.getFileName() + " baseline=" + snapshot.size()
                         + " bytes mode=" + mode + ".");
                 return true;
@@ -550,12 +570,12 @@ public final class FileExportService {
                 disableForIntegrity(
                         indexKey,
                         "File export integrity initialization failed for "
-                                + path.getFileName() + ": " + summarize(e));
+                                + path.getFileName() + ": " + summarize(e), diagnostics);
                 return false;
             }
         }
 
-        synchronized boolean verifyBeforeAppend(Path path, String indexKey) {
+        synchronized boolean verifyBeforeAppend(Path path, String indexKey, FileOperationDiagnostics diagnostics) {
             if (globallyDisabled || ExportRunContext.isStale()) {
                 return false;
             }
@@ -576,15 +596,15 @@ public final class FileExportService {
                     disableForIntegrity(
                             indexKey,
                             "File export integrity initialization failed for "
-                                    + normalized.getFileName() + ": " + summarize(e));
+                                    + normalized.getFileName() + ": " + summarize(e), diagnostics);
                     return false;
                 }
             }
-            return verifyArtifact(artifact);
+            return verifyArtifact(artifact, diagnostics);
         }
 
         synchronized void recordAppend(
-                Path path, String indexKey, String extension, long bytes) {
+                Path path, String indexKey, String extension, long bytes, FileOperationDiagnostics diagnostics) {
             if (bytes <= 0L) {
                 return;
             }
@@ -594,17 +614,17 @@ public final class FileExportService {
                 disableForIntegrity(
                         indexKey,
                         "File export integrity state is missing for "
-                                + normalized.getFileName() + " (" + extension + ").");
+                                + normalized.getFileName() + " (" + extension + ").", diagnostics);
                 return;
             }
             artifact.expectedSize += bytes;
-            verifyArtifact(artifact);
+            verifyArtifact(artifact, diagnostics);
         }
 
-        synchronized void validateArtifacts() {
+        synchronized void validateArtifacts(FileOperationDiagnostics diagnostics) {
             Map<String, CompletionAggregate> aggregates = new LinkedHashMap<>();
             for (ArtifactState artifact : artifacts.values()) {
-                boolean valid = verifyArtifact(artifact);
+                boolean valid = verifyArtifact(artifact, diagnostics);
                 long finalSize = observedSize(artifact.path);
                 CompletionAggregate aggregate = aggregates.computeIfAbsent(
                         artifact.indexKey, ignored -> new CompletionAggregate());
@@ -630,31 +650,31 @@ public final class FileExportService {
             }
         }
 
-        synchronized boolean allowWrite(Path rootPath, long plannedBytes) {
+        synchronized boolean allowWrite(Path rootPath, long plannedBytes, FileOperationDiagnostics diagnostics) {
             if (plannedBytes <= 0L || globallyDisabled) {
                 return false;
             }
-            if (!verifyArtifactsIfDue()) {
+            if (!verifyArtifactsIfDue(diagnostics)) {
                 return false;
             }
             if (RuntimeConfig.isFileDiskUsagePercentEnabled()) {
-                Integer usedPercent = diskUsedPercent(rootPath);
+                Integer usedPercent = diskUsedPercent(rootPath, diagnostics);
                 int threshold = RuntimeConfig.fileDiskUsagePercent();
                 if (usedPercent != null && usedPercent >= threshold) {
                     disableAll("File export stopped: destination volume is at " + usedPercent
-                            + "% used (threshold " + threshold + "%).", true);
+                            + "% used (threshold " + threshold + "%).", true, diagnostics);
                     return false;
                 }
             }
             if (RuntimeConfig.isFileTotalCapEnabled() && totalBytes + plannedBytes > RuntimeConfig.fileTotalCapBytes()) {
                 disableAll("File export stopped: total cap " + humanBytes(RuntimeConfig.fileTotalCapBytes())
-                        + " reached under " + DiagnosticText.value(rootPath.toString()) + ".", true);
+                        + " reached under " + DiagnosticText.value(rootPath.toString()) + ".", true, diagnostics);
                 return false;
             }
             return true;
         }
 
-        private boolean verifyArtifactsIfDue() {
+        private boolean verifyArtifactsIfDue(FileOperationDiagnostics diagnostics) {
             if (artifacts.isEmpty()) {
                 return true;
             }
@@ -666,7 +686,7 @@ public final class FileExportService {
             lastIntegrityCheckNanos = now;
             boolean valid = true;
             for (ArtifactState artifact : artifacts.values()) {
-                valid &= verifyArtifact(artifact);
+                valid &= verifyArtifact(artifact, diagnostics);
             }
             return valid;
         }
@@ -678,7 +698,7 @@ public final class FileExportService {
             totalBytes += writtenBytes;
         }
 
-        synchronized void disableAll(String reason, boolean continueOpensearch) {
+        synchronized void disableAll(String reason, boolean continueOpensearch, FileOperationDiagnostics diagnostics) {
             if (ExportRunContext.isStale()) return;
             String suffix = continueOpensearch && !RuntimeConfig.searchBaseUrl().isBlank()
                     ? " " + RuntimeConfig.searchDestinationDisplayName() + " export continues."
@@ -689,18 +709,18 @@ public final class FileExportService {
             }
             globallyDisabled = true;
             globalDisableReason = message;
-            Logger.logError(message);
-            ControlStatusBridge.post(message);
+            diagnostics.error(message);
+            diagnostics.status(message);
         }
 
-        synchronized void close() {
+        synchronized void close(FileOperationDiagnostics diagnostics) {
             boolean ownedLock = directoryLock != null && directoryLock.isValid();
             try {
                 if (ownedLock) {
                     directoryLock.release();
                 }
             } catch (IOException e) {
-                Logger.logWarnPanelOnly("[Files] Directory lock release failed for "
+                diagnostics.warn("[Files] Directory lock release failed for "
                         + DiagnosticText.value(rootPath.toString()) + ": " + summarize(e));
             } finally {
                 directoryLock = null;
@@ -710,14 +730,14 @@ public final class FileExportService {
                     lockChannel.close();
                 }
             } catch (IOException e) {
-                Logger.logWarnPanelOnly("[Files] Directory lock channel close failed for "
+                diagnostics.warn("[Files] Directory lock channel close failed for "
                         + DiagnosticText.value(rootPath.toString()) + ": " + summarize(e));
             } finally {
                 lockChannel = null;
             }
         }
 
-        private void acquireDirectoryLock() {
+        private void acquireDirectoryLock(FileOperationDiagnostics diagnostics) {
             try {
                 Files.createDirectories(rootPath);
                 Path lockDirectory = lockPath.getParent();
@@ -736,7 +756,7 @@ public final class FileExportService {
                     directoryLock = null;
                 }
                 if (directoryLock == null) {
-                    close();
+                    close(diagnostics);
                     globallyDisabled = true;
                     globalDisableReason =
                             "File export cannot start: another exporter is using " + DiagnosticText.value(rootPath.toString()) + ".";
@@ -750,20 +770,20 @@ public final class FileExportService {
                 lockChannel.write(ByteBuffer.wrap(owner));
                 lockChannel.force(false);
             } catch (IOException | RuntimeException e) {
-                close();
+                close(diagnostics);
                 globallyDisabled = true;
                 globalDisableReason = "File export cannot lock " + DiagnosticText.value(rootPath.toString()) + ": " + summarize(e);
             }
         }
 
-        private boolean verifyArtifact(ArtifactState artifact) {
+        private boolean verifyArtifact(ArtifactState artifact, FileOperationDiagnostics diagnostics) {
             try {
                 ArtifactSnapshot current = snapshot(artifact.path);
                 if (!artifact.identity.matches(current.identity())) {
                     disableForIntegrity(
                             artifact.indexKey,
                             "File export integrity lost: "
-                                    + artifact.path.getFileName() + " was replaced.");
+                                    + artifact.path.getFileName() + " was replaced.", diagnostics);
                     return false;
                 }
                 if (current.size() != artifact.expectedSize) {
@@ -772,7 +792,7 @@ public final class FileExportService {
                             "File export integrity lost: "
                                     + artifact.path.getFileName()
                                     + " expected " + artifact.expectedSize
-                                    + " bytes but found " + current.size() + ".");
+                                    + " bytes but found " + current.size() + ".", diagnostics);
                     return false;
                 }
                 return true;
@@ -780,15 +800,15 @@ public final class FileExportService {
                 disableForIntegrity(
                         artifact.indexKey,
                         "File export integrity lost for "
-                                + artifact.path.getFileName() + ": " + summarize(e));
+                                + artifact.path.getFileName() + ": " + summarize(e), diagnostics);
                 return false;
             }
         }
 
-        private void disableForIntegrity(String indexKey, String reason) {
+        private void disableForIntegrity(String indexKey, String reason, FileOperationDiagnostics diagnostics) {
             if (ExportRunContext.isStale()) return;
             FileExportStats.recordArtifactIntegrityFailure(indexKey, reason);
-            disableAll(reason, true);
+            disableAll(reason, true, diagnostics);
         }
 
         private static ArtifactSnapshot snapshot(Path path) throws IOException {
@@ -812,7 +832,7 @@ public final class FileExportService {
             }
         }
 
-        private synchronized void scanExistingFiles() {
+        private synchronized void scanExistingFiles(FileOperationDiagnostics diagnostics) {
             if (!Files.isDirectory(rootPath)) {
                 return;
             }
@@ -828,11 +848,11 @@ public final class FileExportService {
                     }
                 }
             } catch (IOException e) {
-                Logger.logError("[Files] Size scan failed for " + DiagnosticText.value(rootPath.toString()) + ": " + DiagnosticText.exceptionMessage(e));
+                diagnostics.error("[Files] Size scan failed for " + DiagnosticText.value(rootPath.toString()) + ": " + DiagnosticText.exceptionMessage(e));
             }
         }
 
-        private static Integer diskUsedPercent(Path rootPath) {
+        private static Integer diskUsedPercent(Path rootPath, FileOperationDiagnostics diagnostics) {
             try {
                 Path target = Files.exists(rootPath) ? rootPath : rootPath.toAbsolutePath().getParent();
                 if (target == null) {
@@ -847,7 +867,7 @@ public final class FileExportService {
                 long used = Math.max(0L, total - usable);
                 return (int) Math.min(100L, Math.round((used * 100.0d) / total));
             } catch (IOException | RuntimeException e) {
-                Logger.logError("[Files] Disk-usage check failed for " + DiagnosticText.value(rootPath.toString()) + ": " + DiagnosticText.exceptionMessage(e));
+                diagnostics.error("[Files] Disk-usage check failed for " + DiagnosticText.value(rootPath.toString()) + ": " + DiagnosticText.exceptionMessage(e));
                 return null;
             }
         }
