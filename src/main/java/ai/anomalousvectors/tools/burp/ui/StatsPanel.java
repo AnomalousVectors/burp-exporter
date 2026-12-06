@@ -3062,12 +3062,11 @@ public final class StatsPanel extends JPanel {
         super.removeNotify();
     }
 
-    private void onRuntimeStateChanged(ConfigState.State state) {
-        int runtimeStyle = state == null || state.uiPreferences() == null
-                ? ConfigState.DEFAULT_STATS_CHART_STYLE
-                : state.uiPreferences().statsChartStyle();
-        int normalizedStyle = Math.clamp(runtimeStyle, 1, CHART_STYLE_NAMES.length) - 1;
+    /** Queued notifications refresh current preferences only while the panel is attached. */
+    private void onRuntimeStateChanged(ConfigState.State ignored) {
         Runnable apply = () -> {
+            if (!isDisplayable()) return;
+            int normalizedStyle = Math.clamp(RuntimeConfig.statsChartStyle(), 1, CHART_STYLE_NAMES.length) - 1;
             if (chartStyleIndex == normalizedStyle) {
                 return;
             }

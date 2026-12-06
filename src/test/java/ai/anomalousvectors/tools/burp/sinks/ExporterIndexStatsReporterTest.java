@@ -212,21 +212,19 @@ class ExporterIndexStatsReporterTest {
             RuntimeConfig.setExportRunning(true);
             var old = RuntimeConfig.currentExportRunToken();
             assertThat(callStatic(ExporterIndexStatsReporter.class,
-                    "shouldLogPeriodicFailure", true, "cluster down")).isEqualTo(true);
+                    "shouldLogPeriodicFailure", "cluster down")).isEqualTo(true);
             assertThat(callStatic(ExporterIndexStatsReporter.class,
-                    "shouldLogPeriodicFailure", true, "cluster down")).isEqualTo(false);
+                    "shouldLogPeriodicFailure", "cluster down")).isEqualTo(false);
             assertThat(callStatic(ExporterIndexStatsReporter.class,
-                    "shouldLogPeriodicFailure", true, "auth failed")).isEqualTo(true);
-            assertThat(callStatic(ExporterIndexStatsReporter.class,
-                    "shouldLogPeriodicFailure", false, "auth failed")).isEqualTo(false);
+                    "shouldLogPeriodicFailure", "auth failed")).isEqualTo(true);
             RuntimeConfig.setExportRunning(false);
             RuntimeConfig.setExportRunning(true);
             assertThat(callStatic(ExporterIndexStatsReporter.class,
-                    "shouldLogPeriodicFailure", true, "auth failed")).isEqualTo(true);
+                    "shouldLogPeriodicFailure", "auth failed")).isEqualTo(true);
             assertThat(ExportRunContext.call(old, () -> callStatic(ExporterIndexStatsReporter.class,
-                    "shouldLogPeriodicFailure", true, "late old failure"))).isEqualTo(false);
+                    "shouldLogPeriodicFailure", "late old failure"))).isEqualTo(false);
             assertThat(callStatic(ExporterIndexStatsReporter.class,
-                    "shouldLogPeriodicFailure", true, "auth failed")).isEqualTo(false);
+                    "shouldLogPeriodicFailure", "auth failed")).isEqualTo(false);
         } finally {
             tearDown();
         }

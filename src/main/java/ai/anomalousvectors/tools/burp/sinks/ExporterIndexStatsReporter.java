@@ -242,7 +242,7 @@ public final class ExporterIndexStatsReporter {
             if (ExportRunContext.isStale()) return ExporterStatsPushOutcome.skippedDisabled();
             if (!ok) {
                 String reason = pushResult.resolvedFailureDetail();
-                if (finalSnapshot || shouldLogPeriodicFailure(openSearchActive, reason)) {
+                if (finalSnapshot || (openSearchActive && shouldLogPeriodicFailure(reason))) {
                     Logger.logWarnPanelOnly(statsFailurePrefix(kind)
                             + "Exporter stats: push failed"
                             + " index=" + indexName
@@ -259,7 +259,8 @@ public final class ExporterIndexStatsReporter {
             String msg = DiagnosticText.singleLine(
                     e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(),
                     1_024);
-            if (finalSnapshot || shouldLogPeriodicFailure(RuntimeConfig.isSearchActive(), msg)) {
+            // File delivery reports its own failures; collection exceptions have no sink diagnostic.
+            if (finalSnapshot || shouldLogPeriodicFailure(msg)) {
                 Logger.logWarnPanelOnly(statsFailurePrefix(kind)
                         + "Exporter stats: push failed"
                         + " reason=" + msg + ".");
@@ -274,10 +275,7 @@ public final class ExporterIndexStatsReporter {
                 : "[SnapshotExport] ";
     }
 
-    private static boolean shouldLogPeriodicFailure(boolean openSearchActive, String reason) {
-        if (!openSearchActive) {
-            return false;
-        }
+    private static boolean shouldLogPeriodicFailure(String reason) {
         String normalized = reason == null || reason.isBlank() ? "unknown" : reason;
         var token = ExportRunContext.captureToken();
         PeriodicFailure next = new PeriodicFailure(token, normalized);

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
@@ -59,6 +60,8 @@ public final class SitemapIndexReporter {
     private static final PeriodicExportSeenKeys PERIODIC_EXPORT_SEEN_KEYS =
             new PeriodicExportSeenKeys();
     private static final ReporterRunActivity RUN_ACTIVITY = new ReporterRunActivity();
+    /** One source-access warning per run; a late read cannot consume a successor's notice. */
+    private static final AtomicReference<ExportRunToken> sourceReadFailureRun = new AtomicReference<>();
     private static volatile ExportRunToken periodicPollingRequested = new ExportRunToken(0L);
     private static volatile ExportRunToken startupSnapshotFinished = new ExportRunToken(0L);
     private static final Object STARTUP_BACKLOG_LOCK = new Object();
@@ -142,6 +145,7 @@ public final class SitemapIndexReporter {
     public static void stop() {
         SCHEDULER.stop();
         RUN_ACTIVITY.clear();
+        sourceReadFailureRun.set(null);
         synchronized (STARTUP_BACKLOG_LOCK) {
             periodicPollingRequested = new ExportRunToken(0L);
             startupSnapshotFinished = new ExportRunToken(0L);
@@ -589,7 +593,14 @@ public final class SitemapIndexReporter {
                 return null;
             }
             return siteMap.requestResponses();
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException failure) {
+            ExportRunToken token = ExportRunContext.captureToken();
+            ExportRunToken previous = sourceReadFailureRun.getAndUpdate(value ->
+                    RuntimeConfig.isExportRunActive(token) ? token : value);
+            if (RuntimeConfig.isExportRunActive(token) && !token.equals(previous)) {
+                Logger.logWarnPanelOnly("[Sitemap] siteMap().requestResponses() unavailable; "
+                        + "skipping export until access succeeds: " + DiagnosticText.exceptionMessage(failure));
+            }
             return null;
         }
     }

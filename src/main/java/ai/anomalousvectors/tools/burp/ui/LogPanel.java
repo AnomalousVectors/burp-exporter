@@ -591,8 +591,13 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
         }
     }
 
-    private void onRuntimeStateChanged(ConfigState.State state) {
-        Runnable apply = () -> applyUiPreferences(state == null ? null : state.uiPreferences());
+    /** Queued notifications refresh current preferences, never replay an older snapshot. */
+    private void onRuntimeStateChanged(ConfigState.State ignored) {
+        Runnable apply = () -> {
+            if (isDisplayable()) {
+                applyUiPreferences(RuntimeConfig.uiPreferences());
+            }
+        };
         if (javax.swing.SwingUtilities.isEventDispatchThread()) {
             apply.run();
         } else {
