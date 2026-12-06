@@ -991,7 +991,7 @@ public final class Json {
 
         JsonNode openSearchNode = databaseNode.path("openSearch");
         String os = textIfNotBlank(openSearchNode.get("url"));
-        String tlsMode = ConfigState.normalizeOpenSearchTlsMode(textOrNull(openSearchNode.get("tlsMode")));
+        String tlsMode = validateAndResolveSearchTlsMode(openSearchNode, "sinks.database.openSearch.tlsMode");
         JsonNode authNode = openSearchNode.path("auth");
         String authType = validateAndResolveSearchAuthType(authNode, "sinks.database.openSearch.auth.type");
         String username = textOrNull(authNode.get("username"));
@@ -1020,7 +1020,7 @@ public final class Json {
                 textOrNull(awsNode.get("credentialsFilePath")),
                 textOrNull(awsNode.get("configFilePath")),
                 textOrNull(awsNode.get("deploymentType")),
-                textOrNull(awsNode.get("tlsMode")),
+                validateAndResolveSearchTlsMode(awsNode, "sinks.database.openSearchAmazon.tlsMode"),
                 textOrNull(awsPinnedTlsNode.get("sourcePath")),
                 textOrNull(awsPinnedTlsNode.get("fingerprintSha256")),
                 textOrNull(awsPinnedTlsNode.get("encodedBase64")));
@@ -1039,7 +1039,7 @@ public final class Json {
                 textOrNull(elasticAuthNode.get("certPath")),
                 textOrNull(elasticAuthNode.get("certKeyPath")),
                 textOrNull(elasticNode.get("deploymentType")),
-                textOrNull(elasticNode.get("tlsMode")),
+                validateAndResolveSearchTlsMode(elasticNode, "sinks.database.elasticsearch.tlsMode"),
                 textOrNull(elasticPinnedTlsNode.get("sourcePath")),
                 textOrNull(elasticPinnedTlsNode.get("fingerprintSha256")),
                 textOrNull(elasticPinnedTlsNode.get("encodedBase64")));
@@ -1174,6 +1174,22 @@ public final class Json {
                     + "Allowed values: " + String.join(", ", ALLOWED_SEARCH_DESTINATIONS) + ".");
         }
         return trimmed;
+    }
+
+    /** Validates explicit trust choices before model normalization can select a fallback. */
+    private static String validateAndResolveSearchTlsMode(JsonNode destinationNode, String path) throws IOException {
+        JsonNode mode = destinationNode.get("tlsMode");
+        if (mode == null || mode.isNull()) return ConfigState.OPEN_SEARCH_TLS_VERIFY;
+        if (!mode.isString()) {
+            throw new IOException("Invalid config: '" + path + "' must be a string or null.");
+        }
+        String recognized = ConfigState.recognizedSearchTlsMode(mode.asString());
+        if (recognized == null) {
+            throw new IOException("Invalid config: unsupported TLS mode at '" + path + "'. Allowed values: "
+                    + String.join(", ", ConfigState.OPEN_SEARCH_TLS_VERIFY,
+                            ConfigState.OPEN_SEARCH_TLS_PINNED, ConfigState.OPEN_SEARCH_TLS_INSECURE) + ".");
+        }
+        return recognized;
     }
 
     private static String validateAndResolveSearchAuthType(JsonNode authNode, String path) throws IOException {

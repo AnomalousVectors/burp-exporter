@@ -728,13 +728,18 @@ public final class ConfigState {
 
     /** Returns a normalized persisted OpenSearch TLS mode, defaulting to {@link #OPEN_SEARCH_TLS_VERIFY}. */
     public static String normalizeOpenSearchTlsMode(String mode) {
-        if (mode == null || mode.isBlank()) {
-            return OPEN_SEARCH_TLS_VERIFY;
-        }
+        String recognized = recognizedSearchTlsMode(mode);
+        return recognized == null ? OPEN_SEARCH_TLS_VERIFY : recognized;
+    }
+
+    /** Resolves supported TLS modes and display labels without hiding invalid imports behind a default. */
+    static String recognizedSearchTlsMode(String mode) {
+        if (mode == null) return null;
         return switch (mode.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case OPEN_SEARCH_TLS_VERIFY -> OPEN_SEARCH_TLS_VERIFY;
             case OPEN_SEARCH_TLS_PINNED, "trust pinned certificate", "trust-pinned-certificate" -> OPEN_SEARCH_TLS_PINNED;
             case OPEN_SEARCH_TLS_INSECURE, "trust all certificates", "trust-all-certificates" -> OPEN_SEARCH_TLS_INSECURE;
-            default -> OPEN_SEARCH_TLS_VERIFY;
+            default -> null;
         };
     }
 

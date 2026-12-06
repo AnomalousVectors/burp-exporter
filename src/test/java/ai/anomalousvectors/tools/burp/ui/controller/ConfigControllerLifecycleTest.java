@@ -302,20 +302,22 @@ class ConfigControllerLifecycleTest {
     }
 
     @ParameterizedTest
-    @MethodSource("invalidAuthenticationImports")
-    void invalidAuthenticationImportPreservesAppliedStateAndReportsOneSafeFailure(String destination, String value)
+    @MethodSource({ "invalidAuthenticationImports", "invalidTlsImports" })
+    void invalidConnectionSettingImportPreservesAppliedStateAndReportsOneSafeFailure(
+            String destination, String setting, String value)
             throws Exception {
         TestUi ui = new TestUi();
         ConfigState.State current = ConfigJsonMapper.parseState("{\"indexNameBaseTemplate\":\"retained\"}");
-        String marker = "untrusted-auth-fixture-".repeat(100);
+        String fields = setting.equals("tlsMode") ? "\"tlsMode\":" + value
+                : "\"auth\":{\"type\":" + value + "}";
         ExecutorService executor = Executors.newSingleThreadExecutor();
         var controller = new ConfigController(ui, executor,
                 path -> path.getFileName().toString().equals("before.json")
                         ? emptyImport(current)
                         : ConfigJsonMapper.parse("""
                                 {"indexNameBaseTemplate":"must-not-apply","sinks":{"database":{
-                                 "%s":{"auth":{"type":%s}}}}}
-                                """.formatted(destination, value)),
+                                 "%s":{%s}}}}
+                                """.formatted(destination, fields)),
                 (path, json, replacement) -> {},
                 (selected, url) -> connectionStatus("unused"));
         List<String> failures = new CopyOnWriteArrayList<>();
@@ -327,13 +329,13 @@ class ConfigControllerLifecycleTest {
             controller.importConfigAsync(Path.of("before.json"));
             assertThat(ui.importApplied.await(2, TimeUnit.SECONDS)).isTrue();
             SwingUtilities.invokeAndWait(() -> {});
-            controller.importConfigAsync(Path.of("invalid-auth.json"));
+            controller.importConfigAsync(Path.of("invalid-connection-setting.json"));
             awaitWorkerCompletions(executor);
 
             assertThat(ui.importedStates).containsExactly(current);
             assertThat(ui.controlStatus).startsWith("Import failed:")
-                    .contains("sinks.database." + destination + ".auth.type")
-                    .doesNotContain(marker, "[truncated");
+                    .contains("sinks.database." + destination + "." + setting)
+                    .doesNotContain("untrusted-auth-fixture", "untrusted-tls-fixture", "[truncated");
             assertThat(failures).containsExactly("ERROR:[Config] " + ui.controlStatus);
         } finally {
             controller.close();
@@ -346,7 +348,15 @@ class ConfigControllerLifecycleTest {
                 Stream.of("true", "false", "123", "1.5", "{}", "[]",
                                 "{\"secret\":\"untrusted-auth-fixture\"}",
                                 "\"" + "untrusted-auth-fixture-".repeat(100) + "\"")
-                        .map(value -> Arguments.of(destination, value)));
+                        .map(value -> Arguments.of(destination, "auth.type", value)));
+    }
+
+    private static Stream<Arguments> invalidTlsImports() {
+        return Stream.of("openSearch", "openSearchAmazon", "elasticsearch").flatMap(destination ->
+                Stream.of("true", "false", "123", "1.5", "{}", "[]", "\"\"", "\"   \"", "\"pinned-typo\"",
+                                "{\"secret\":\"untrusted-tls-fixture\"}",
+                                "\"" + "untrusted-tls-fixture-".repeat(100) + "\"")
+                        .map(value -> Arguments.of(destination, "tlsMode", value)));
     }
 
     @Test
