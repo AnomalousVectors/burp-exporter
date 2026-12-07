@@ -196,6 +196,33 @@ class RetryQueueTest {
     }
 
     @Test
+    void removeIf_releasesOnlyRemovedBytesAndPreservesRetainedOrderAndAge() {
+        AtomicLong now = new AtomicLong(100L);
+        RetryQueue queue = new RetryQueue(10, now::get);
+        var removed = prepared("traffic", Map.of("remove", true));
+        var first = prepared("traffic", Map.of("keep", 1));
+        var second = prepared("traffic", Map.of("keep", 2));
+        var other = ExportDocumentIdentity.prepare("settings", "settings", Map.of("keep", 3));
+        queue.offer("traffic", removed);
+        now.set(200L);
+        queue.offer("traffic", first);
+        now.set(300L);
+        queue.offer("traffic", second);
+        queue.offer("settings", other);
+
+        assertThat(queue.removeIf(document -> document == removed)).isEqualTo(1);
+        assertThat(queue.removeIf(document -> document == removed)).isZero();
+        assertThat(queue.oldestEnqueuedAtMs("traffic")).isEqualTo(200L);
+        assertThat(queue.bytesEstimate("traffic"))
+                .isEqualTo(first.estimatedBulkBytes() + second.estimatedBulkBytes());
+        assertThat(queue.totalBytesEstimate())
+                .isEqualTo(queue.bytesEstimate("traffic") + other.estimatedBulkBytes());
+        assertThat(queue.pollBatch("traffic", 10)).containsExactly(first, second);
+        assertThat(queue.pollBatch("settings", 10)).containsExactly(other);
+        assertThat(queue.totalBytesEstimate()).isZero();
+    }
+
+    @Test
     void drainAll_returnsDocumentsAndEmptiesQueues() {
         RetryQueue queue = new RetryQueue(10);
         PreparedExportDocument trafficDoc = prepared("tool-burp-traffic", Map.of("t", 1));

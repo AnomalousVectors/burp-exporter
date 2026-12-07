@@ -760,6 +760,24 @@ public final class IndexingRetryCoordinator {
     }
 
     /**
+     * Removes pending traffic retries whose sources are no longer selected in the active run.
+     *
+     * <p>Caller must invoke off the EDT. Cleanup uses the latest selections, preserves retained
+     * retry identities and byte accounting, and cannot affect a replacement run or an in-flight batch.
+     * Selection changes are intentional skips, not retry-capacity or permanent delivery drops.</p>
+     *
+     * @param token active run that scheduled the cleanup
+     * @return number of pending traffic retries removed; zero for an inactive run
+     */
+    public int purgeDisabledTraffic(ExportRunToken token) {
+        synchronized (retryOwnershipLock) {
+            if (!RuntimeConfig.isExportRunActive(token)) return 0;
+            return queue.removeIf(document -> RuntimeConfig.isExportRunActive(token)
+                    && !isRetrySourceSelected(document));
+        }
+    }
+
+    /**
      * Offers failed prepared documents to the retry queue after a chunked (or other) bulk path
      * already recorded the failure.
      *
@@ -2126,6 +2144,7 @@ public final class IndexingRetryCoordinator {
         synchronized (retryOwnershipLock) {
             if (!ownsRetryAdmission(ownership)
                     || (completed != null && !drainInFlight.compareAndSet(completed, null))) return -1;
+            documents.removeIf(document -> !isRetrySourceSelected(document));
             added = queue.offerAll(indexName, documents);
             if (partition != null) accountFailurePartition(partition, indexKey);
         }
@@ -2144,20 +2163,34 @@ public final class IndexingRetryCoordinator {
     private DrainInFlight takeRetryBatch(RetryOwnership ownership, String indexName, int maxSize) {
         synchronized (retryOwnershipLock) {
             if (!ownsRetryAdmission(ownership) || drainInFlight.get() != null) return null;
-            List<PreparedExportDocument> documents;
-            if (indexName == null) {
-                RetryQueue.PolledBatch polled = queue.pollNextBatch(maxSize, BulkByteBudget.currentMaxBytes());
-                if (polled == null) return null;
-                indexName = polled.indexName();
-                documents = polled.documents();
-            } else {
-                documents = queue.pollBatch(indexName, maxSize, BulkByteBudget.currentMaxBytes());
+            while (ownsRetryAdmission(ownership)) {
+                String batchIndex = indexName;
+                List<PreparedExportDocument> documents;
+                if (batchIndex == null) {
+                    RetryQueue.PolledBatch polled = queue.pollNextBatch(maxSize, BulkByteBudget.currentMaxBytes());
+                    if (polled == null) return null;
+                    batchIndex = polled.indexName();
+                    documents = new ArrayList<>(polled.documents());
+                } else {
+                    documents = queue.pollBatch(batchIndex, maxSize, BulkByteBudget.currentMaxBytes());
+                }
+                if (documents.isEmpty()) return null;
+                documents.removeIf(document -> !isRetrySourceSelected(document));
+                // A disabled-only batch must not hide later selected work or another index.
+                if (documents.isEmpty()) continue;
+                DrainInFlight batch = new DrainInFlight(batchIndex, documents.get(0).indexKey(), documents);
+                drainInFlight.set(batch);
+                return batch;
             }
-            if (documents.isEmpty()) return null;
-            DrainInFlight batch = new DrainInFlight(indexName, documents.get(0).indexKey(), documents);
-            drainInFlight.set(batch);
-            return batch;
+            return null;
         }
+    }
+
+    /** Source intent remains available during Stop even though export readiness is false. */
+    private static boolean isRetrySourceSelected(PreparedExportDocument document) {
+        return document == null || !TrafficRouteBucket.INDEX_KEY.equalsIgnoreCase(document.indexKey())
+                || TrafficRouteBucket.isRouteEnabled(
+                        TrafficRouteBucket.fromPrepared(document), RuntimeConfig.trafficExportGate());
     }
 
     /** Removes in-flight ownership and admits its transient remainder as one transition. */

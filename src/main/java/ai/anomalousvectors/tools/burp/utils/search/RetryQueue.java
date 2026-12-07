@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
@@ -476,6 +477,20 @@ public final class RetryQueue {
                 }
             }
         }
+    }
+
+    /** Removes matching entries without changing the order or timestamps of retained retries. */
+    int removeIf(Predicate<PreparedExportDocument> predicate) {
+        int[] removed = {0};
+        for (var entry : queues.entrySet()) {
+            entry.getValue().removeIf(queued -> {
+                if (!predicate.test(queued.document())) return false;
+                releaseBytes(entry.getKey(), queued.document());
+                removed[0]++;
+                return true;
+            });
+        }
+        return removed[0];
     }
 
     private String oldestNonEmptyIndexName(boolean deprioritizeExporter) {

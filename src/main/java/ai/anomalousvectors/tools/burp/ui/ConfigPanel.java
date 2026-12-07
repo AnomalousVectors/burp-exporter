@@ -90,6 +90,7 @@ import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.FileUtil;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotFlushExecutor;
 import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.concurrent.Workers;
@@ -2033,7 +2034,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         RuntimeConfig.TrafficExportGate currentTrafficGate = RuntimeConfig.trafficExportGate();
         if (shouldPurgeQueuedTraffic(previousTrafficGate, currentTrafficGate)) {
             var token = RuntimeConfig.currentExportRunToken();
-            startupExecutor.execute(() -> purgeQueuedTrafficForRun(token));
+            startupExecutor.execute(() -> ExportRunContext.run(token, () -> purgeQueuedTrafficForRun(token)));
         }
         ExporterIndexStatsReporter.refreshScheduleForCurrentState();
         if (!java.util.Objects.equals(previousState, RuntimeConfig.getState())) {
@@ -2084,9 +2085,14 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private static void purgeQueuedTrafficForRun(RuntimeConfig.ExportRunToken token) {
         int purged = TrafficExportQueue.purgeDisabledTraffic(token);
+        int retriesPurged = IndexingRetryCoordinator.getInstance().purgeDisabledTraffic(token);
         if (purged > 0) {
             Logger.logInfoPanelOnly("[TrafficExportQueue] Cleared " + purged
                     + " queued document(s) after traffic export deselection.");
+        }
+        if (retriesPurged > 0) {
+            Logger.logInfoPanelOnly("[SearchRetry] Cleared " + retriesPurged
+                    + " pending traffic retry document(s) after traffic export deselection.");
         }
     }
 

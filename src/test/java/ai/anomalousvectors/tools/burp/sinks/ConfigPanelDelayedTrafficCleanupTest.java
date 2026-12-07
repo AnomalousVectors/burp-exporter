@@ -20,6 +20,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import ai.anomalousvectors.tools.burp.ui.ConfigPanel;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
+import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
+import ai.anomalousvectors.tools.burp.utils.search.RetryQueue;
 
 /** Exercises deferred source cleanup through real Config controls without destination delivery. */
 class ConfigPanelDelayedTrafficCleanupTest {
@@ -67,11 +70,17 @@ class ConfigPanelDelayedTrafficCleanupTest {
                 });
                 assertThat(TrafficExportQueue.offerAccepted(
                         Map.of("burp", Map.of("reporting_tool", "Proxy")))).isTrue();
+                var retries = get(IndexingRetryCoordinator.getInstance(), "queue", RetryQueue.class);
+                var retry = ExportDocumentIdentity.prepareWithTrafficRoute(
+                        "tool-burp-traffic", "traffic", Map.of(), "PROXY");
+                assertThat(retries.offer("tool-burp-traffic", retry)).isTrue();
                 var finished = executor.submit(() -> {});
                 release.countDown();
                 hold.get(2, TimeUnit.SECONDS);
                 finished.get(2, TimeUnit.SECONDS);
                 assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
+                assertThat(retries.size("tool-burp-traffic")).isEqualTo(1);
+                assertThat(retries.totalBytesEstimate()).isEqualTo(retry.estimatedBulkBytes());
             });
         } finally {
             release.countDown();

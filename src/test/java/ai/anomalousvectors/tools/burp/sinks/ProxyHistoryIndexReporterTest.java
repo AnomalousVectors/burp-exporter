@@ -1,6 +1,9 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
+import static ai.anomalousvectors.tools.burp.testutils.Reflect.call;
 import static ai.anomalousvectors.tools.burp.testutils.Reflect.callStatic;
+import static ai.anomalousvectors.tools.burp.testutils.Reflect.get;
+import static ai.anomalousvectors.tools.burp.testutils.Reflect.set;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -10,6 +13,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -23,6 +28,9 @@ import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
+import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
+import ai.anomalousvectors.tools.burp.utils.search.RetryQueue;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.requests.HttpRequest;
@@ -32,10 +40,60 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
 /**
- * Unit tests for {@link ProxyHistoryIndexReporter}: no-op paths when proxy_history
- * is not selected or export is not running (no OpenSearch or MontoyaApi required).
+ * Exercises Proxy History snapshot fidelity, source routing, and export selection without a
+ * live Burp instance or destination network calls.
  */
 class ProxyHistoryIndexReporterTest {
+
+    @Test
+    void fieldFilteredHistoryRetainsItsSourceThroughRetryAdmissionAndDeselection() {
+        ConfigState.State previous = RuntimeConfig.getState();
+        var coordinator = IndexingRetryCoordinator.getInstance();
+        try {
+            ExportReporterLifecycle.resetForTests();
+            // Deterministic runtime resets reuse token values; retire retry state before Start.
+            coordinator.clearPendingWork();
+            RuntimeConfig.updateState(new ConfigState.State(
+                    List.of("traffic"), "all", List.of(),
+                    new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
+                    ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy_history"),
+                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, List.of(),
+                    ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, "tool-burp",
+                    Map.of("traffic", Set.of("request.url.raw"))));
+            RuntimeConfig.setExportRunning(true);
+            RuntimeConfig.setExportStarting(false);
+            var token = RuntimeConfig.currentExportRunToken();
+            // Keep destination sends paused while the real snapshot engine transfers to retry.
+            set(coordinator, "authorizationRecoveryPaused", new AtomicBoolean(true));
+            set(coordinator, "drainThread", Thread.currentThread());
+            MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
+            var historyItem = proxyHistoryItem("https://example.test/filtered");
+            when(api.proxy().history()).thenReturn(List.of(historyItem));
+            MontoyaApiProvider.set(api);
+
+            callStatic(ProxyHistoryIndexReporter.class, "runStartupBacklogSlice", api, token);
+
+            var retries = get(coordinator, "queue", RetryQueue.class);
+            assertThat(retries.size("tool-burp-traffic")).isEqualTo(1);
+            Object pending = call(retries, "snapshotDocuments", "tool-burp-traffic");
+            assertThat(pending).isInstanceOf(List.class);
+            var prepared = PreparedExportDocument.class.cast(((List<?>) pending).getFirst());
+            assertThat(prepared.trafficRouteKey())
+                    .isEqualTo(TrafficRouteBucket.SOURCE_PROXY_HISTORY_SNAPSHOT);
+            assertThat(prepared.document()).doesNotContainKey("burp");
+            assertThat(coordinator.purgeDisabledTraffic(token)).isZero();
+            RuntimeConfig.updateState(new ConfigState.State(
+                    List.of("traffic"), "all", List.of(), RuntimeConfig.getState().sinks(),
+                    ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
+                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+            assertThat(coordinator.purgeDisabledTraffic(token)).isEqualTo(1);
+            assertThat(retries.totalBytesEstimate()).isZero();
+        } finally {
+            set(coordinator, "drainThread", null);
+            ExportReporterLifecycle.resetForTests();
+            RuntimeConfig.updateState(previous);
+        }
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})

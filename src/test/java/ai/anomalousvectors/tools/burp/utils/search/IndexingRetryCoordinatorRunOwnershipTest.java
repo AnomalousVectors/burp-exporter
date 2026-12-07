@@ -15,6 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -32,11 +33,176 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 import ai.anomalousvectors.tools.burp.utils.export.BulkOutcomeBreakdown;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
+import ai.anomalousvectors.tools.burp.utils.export.SearchDocumentRevision;
 
 /** Exercises retry handoffs without traffic generation or an external database. */
 class IndexingRetryCoordinatorRunOwnershipTest {
     private static final String INDEX = "tool-burp-traffic";
     private static final String URL = "https://opensearch.url:9200";
+
+    @ParameterizedTest
+    @CsvSource({"PROXY,proxy", "REPEATER,repeater", "REPEATER_TABS,repeater_tabs",
+            "SCANNER,scanner", "EXTENSIONS,extensions", "INTRUDER,intruder",
+            "SEQUENCER,sequencer", "BURP_AI,burp_ai",
+            "proxy_history_snapshot,proxy_history", "proxy_websocket_history,proxy_history",
+            "proxy_websocket_live,proxy"})
+    void retryAdmissionAndCleanupUseRetainedRouteRatherThanExportedFields(String route, String source) {
+        try (Fixture fixture = new Fixture()) {
+            fixture.selectSources(source, "repeater");
+            var document = routedDocument("route", route);
+            assertThat(fixture.coordinator.enqueueFailedPreparedDocuments(
+                    INDEX, "traffic", List.of(document), List.of(), 0)).isEqualTo(1);
+            fixture.selectSources();
+            assertThat(fixture.coordinator.purgeDisabledTraffic(fixture.token)).isEqualTo(1);
+            assertThat(fixture.coordinator.enqueueFailedPreparedDocuments(
+                    INDEX, "traffic", List.of(document), List.of(), 0)).isZero();
+            assertThat(fixture.queue().totalBytesEstimate()).isZero();
+            assertThat(ExportStats.getRetryQueueDrops("traffic")).isZero();
+            assertThat(ExportStats.getPermanentDrops("traffic")).isZero();
+            fixture.selectSources(source);
+            assertThat(fixture.coordinator.getTotalQueueSize()).isZero();
+            assertThat(fixture.coordinator.enqueueFailedPreparedDocuments(
+                    INDEX, "traffic", List.of(document), List.of(), 0)).isEqualTo(1);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retryDequeueSkipsDisabledOnlyBatchesAndKeepsSelectedStreamingIdentity(boolean stop) {
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            fixture.selectSources("proxy", "repeater");
+            var disabled = routedDocument("disabled", "PROXY");
+            var selected = routedDocument("selected", "REPEATER");
+            assertThat(fixture.coordinator.enqueueFailedPreparedDocuments(
+                    INDEX, "traffic", List.of(disabled, selected), List.of(), 0)).isEqualTo(2);
+            fixture.selectSources("repeater");
+            if (stop) {
+                RuntimeConfig.setExportStopping(true);
+                RuntimeConfig.setExportRunning(false);
+                client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(
+                        URL, INDEX, List.of(selected))).thenReturn(new SearchClientWrapper.BulkResult(
+                                BulkOutcomeBreakdown.classified(1, 1), List.of()));
+                var result = fixture.coordinator.drainPendingRetriesDuringShutdown(1_000);
+                assertThat(result.attempted()).isEqualTo(1);
+                assertThat(result.recovered()).isEqualTo(1);
+                assertThat(result.remaining()).isZero();
+                client.verify(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(
+                        URL, INDEX, List.of(selected)));
+            } else {
+                Object ownership = Reflect.call(fixture.coordinator, "captureRetryOwnership");
+                Object batch = Reflect.call(fixture.coordinator, "takeRetryBatch", ownership, INDEX, 1);
+                assertThat(Reflect.call(batch, "documents")).isEqualTo(List.of(selected));
+                assertThat(selected.operationId()).isEqualTo("selected");
+                assertThat(selected.searchRevision()).isEqualTo(new SearchDocumentRevision("capture-selected", 7));
+                assertThat(Reflect.call(fixture.coordinator, "completeRetryBatch", ownership, batch, List.of()))
+                        .isEqualTo(true);
+            }
+            assertThat(fixture.queue().totalBytesEstimate()).isZero();
+            assertThat(ExportStats.getRetryQueueDrops("traffic")).isZero();
+            assertThat(ExportStats.getPermanentDrops("traffic")).isZero();
+        }
+    }
+
+    @Test
+    void sourceChangeDuringSendFiltersFailedRemainderWithoutTouchingNonTraffic() {
+        try (Fixture fixture = new Fixture()) {
+            fixture.selectSources("proxy", "repeater");
+            var disabled = routedDocument("disabled", "PROXY");
+            var selected = routedDocument("selected", "REPEATER");
+            assertThat(fixture.coordinator.enqueueFailedPreparedDocuments(
+                    INDEX, "traffic", List.of(disabled, selected), List.of(), 0)).isEqualTo(2);
+            Object ownership = Reflect.call(fixture.coordinator, "captureRetryOwnership");
+            Object batch = Reflect.call(fixture.coordinator, "takeRetryBatch", ownership, INDEX, 10);
+            fixture.selectSources("repeater");
+            assertThat(fixture.coordinator.purgeDisabledTraffic(fixture.token)).isZero();
+            assertThat(Reflect.call(fixture.coordinator, "completeRetryBatch", ownership, batch,
+                    List.of(disabled, selected))).isEqualTo(true);
+            assertThat(fixture.queue().snapshotDocuments(INDEX)).containsExactly(selected);
+            var settings = new PreparedExportDocument("settings", "tool-burp-settings", "settings",
+                    Map.of(), 32, new byte[] {'{', '}'});
+            assertThat(fixture.coordinator.enqueueFailedPreparedDocuments(
+                    settings.indexName(), "settings", List.of(settings), List.of(), 0)).isEqualTo(1);
+            fixture.selectSources();
+            assertThat(fixture.coordinator.purgeDisabledTraffic(fixture.token)).isEqualTo(1);
+            assertThat(fixture.queue().snapshotDocuments(settings.indexName())).containsExactly(settings);
+            assertThat(fixture.queue().totalBytesEstimate()).isEqualTo(32);
+            assertThat(ExportStats.getPermanentDrops("traffic")).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void delayedSelectionCleanupUsesLatestSelectionAndCannotTouchReplacement(boolean restart) {
+        try (Fixture fixture = new Fixture()) {
+            fixture.selectSources("proxy", "repeater");
+            if (restart) fixture.discard(true);
+            fixture.selectSources("proxy", "repeater");
+            var document = routedDocument("retained", "PROXY");
+            assertThat(fixture.coordinator.enqueueFailedPreparedDocuments(
+                    INDEX, "traffic", List.of(document), List.of(), 0)).isEqualTo(1);
+            assertThat(fixture.coordinator.purgeDisabledTraffic(fixture.token)).isZero();
+            assertThat(fixture.queue().snapshotDocuments(INDEX)).containsExactly(document);
+            assertThat(fixture.queue().totalBytesEstimate()).isEqualTo(32);
+        }
+    }
+
+    @Test
+    void stopDrainContinuesToAnotherIndexAfterRemovingItsOldestDisabledBatch() {
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            AtomicLong now = new AtomicLong(100L);
+            var queue = new RetryQueue(10, now::get);
+            Reflect.set(fixture.coordinator, "queue", queue);
+            queue.offer(INDEX, routedDocument("disabled", "PROXY"));
+            now.set(200L);
+            var settings = new PreparedExportDocument("settings", "tool-burp-settings", "settings",
+                    Map.of(), 32, new byte[] {'{', '}'});
+            queue.offer(settings.indexName(), settings);
+            fixture.selectSources();
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(
+                    URL, settings.indexName(), List.of(settings))).thenReturn(new SearchClientWrapper.BulkResult(
+                            BulkOutcomeBreakdown.classified(1, 1), List.of()));
+
+            var result = fixture.coordinator.drainPendingRetriesDuringShutdown(1_000);
+
+            assertThat(result.attempted()).isEqualTo(1);
+            assertThat(result.recovered()).isEqualTo(1);
+            assertThat(result.remaining()).isZero();
+            assertThat(queue.totalBytesEstimate()).isZero();
+            client.verify(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(
+                    URL, settings.indexName(), List.of(settings)));
+            client.verifyNoMoreInteractions();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void authorizationPausedSingleAndBulkAdmissionHonorSourceChanges(boolean bulk) {
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            fixture.selectSources("repeater");
+            Reflect.set(fixture.coordinator, "authorizationRecoveryPaused", new AtomicBoolean(true));
+            var disabled = routedDocument("disabled", "PROXY");
+            var selected = routedDocument("selected", "REPEATER");
+            if (bulk) {
+                fixture.coordinator.pushPreparedBulkWithResult(URL, INDEX, List.of(disabled, selected), "traffic");
+            } else {
+                fixture.coordinator.pushPreparedDocumentWithResult(URL, disabled);
+                fixture.coordinator.pushPreparedDocumentWithResult(URL, selected);
+            }
+            assertThat(fixture.queue().snapshotDocuments(INDEX)).containsExactly(selected);
+            assertThat(fixture.queue().totalBytesEstimate()).isEqualTo(32);
+            assertThat(ExportStats.getRetryQueueDrops("traffic")).isZero();
+            client.verifyNoInteractions();
+        }
+    }
+
+    private static PreparedExportDocument routedDocument(String operation, String route) {
+        // Exported labels can be filtered out or describe an originating tool, not its reporter.
+        return new PreparedExportDocument(operation, INDEX, "traffic",
+                Map.of("burp", Map.of("reporting_tool", "Scanner")), 32, new byte[] {'{', '}'},
+                route, new SearchDocumentRevision("capture-" + operation, 7));
+    }
 
     @ParameterizedTest
     @CsvSource({"false,timeout", "true,timeout", "false,mapper_parsing_exception", "true,mapper_parsing_exception"})
@@ -380,6 +546,12 @@ class IndexingRetryCoordinatorRunOwnershipTest {
         }
 
         private RetryQueue queue() { return Reflect.get(coordinator, "queue", RetryQueue.class); }
+
+        private void selectSources(String... sources) {
+            RuntimeConfig.updateState(new ConfigState.State(List.of("traffic"), "all", List.of(),
+                    RuntimeConfig.getState().sinks(), ConfigState.DEFAULT_SETTINGS_SUB, List.of(sources),
+                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+        }
 
         private void discardWithin(boolean restart) throws Exception {
             CompletableFuture.runAsync(() -> discard(restart)).get(5, TimeUnit.SECONDS);

@@ -211,8 +211,9 @@ public final class ProxyHistoryIndexReporter {
                                     buildDocument(item, state.config, state.scopeCache, state.skippedScope);
                             return doc == null
                                     ? null
-                                    : ExportDocumentIdentity.prepare(
-                                            trafficIndexName, TrafficRouteBucket.INDEX_KEY, doc);
+                                    : ExportDocumentIdentity.prepareWithTrafficRoute(
+                                            trafficIndexName, TrafficRouteBucket.INDEX_KEY, doc,
+                                            state.route.key());
                         }),
                 (chunk, outcome, nextChunkTarget) -> {
                     recordChunkOutcome(state.route, RuntimeConfig.isSearchActive(), outcome);
