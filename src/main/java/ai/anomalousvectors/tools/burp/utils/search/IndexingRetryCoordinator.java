@@ -148,6 +148,9 @@ public final class IndexingRetryCoordinator {
             List<PreparedExportDocument> documents) {
     }
 
+    /** Stop-local scheduling never retains payloads or delays another index's first attempt. */
+    private record StopRetryDelay(int failures, long nextAttemptNanos) {}
+
     /**
      * Creates a coordinator with a fresh bounded retry queue.
      *
@@ -610,6 +613,10 @@ public final class IndexingRetryCoordinator {
      * rate-limit cooldown waits). Remaining documents are left queued for
      * {@link #clearPendingWork()} to discard and warn about.</p>
      *
+     * <p>Repeated transient failures back off per index within the same deadline. First attempts
+     * and successful batches do not incur that delay. Waits hold no ownership lock and remain
+     * responsive to interruption, force-stop and run replacement. Caller must not use the EDT.</p>
+     *
      * @param timeoutMs maximum milliseconds to spend draining; values {@code <= 0} skip pushes
      * @return drain counters; never {@code null}
      */
@@ -648,7 +655,9 @@ public final class IndexingRetryCoordinator {
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
         int recovered = 0;
         int attempted = 0;
+        Map<String, StopRetryDelay> retryDelays = new LinkedHashMap<>();
         while (queue.totalSize() > 0 && System.nanoTime() < deadlineNanos) {
+            if (!isRetryOwnershipCurrent(ownership)) break;
             if (RuntimeConfig.isExportStopForceAbortRequested() || Thread.currentThread().isInterrupted()) {
                 Logger.logWarnPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
                         + " Stop drain interrupted by force-stop (attempted=" + attempted
@@ -661,15 +670,27 @@ public final class IndexingRetryCoordinator {
                 break;
             }
             int batchSize = Math.max(1, BatchSizeController.getInstance().getCurrentBatchSize());
-            DrainInFlight polled = takeRetryBatch(ownership, null, batchSize);
+            DrainInFlight polled = null;
+            long nextAttemptNanos = deadlineNanos;
+            for (String candidate : queue.nonEmptyIndexesByOldest(false)) {
+                StopRetryDelay delay = retryDelays.get(candidate);
+                if (delay != null && System.nanoTime() < delay.nextAttemptNanos()) {
+                    nextAttemptNanos = Math.min(nextAttemptNanos, delay.nextAttemptNanos());
+                    continue;
+                }
+                polled = takeRetryBatch(ownership, candidate, batchSize);
+                if (polled != null) break;
+            }
             if (polled == null) {
-                break;
+                awaitStopRetry(ownership, nextAttemptNanos);
+                continue;
             }
             String indexName = polled.indexName();
             BulkRateLimitBackoff.awaitIfNeeded(
                     indexName,
                     Math.min(BulkRateLimitBackoff.STOP_DRAIN_MAX_COOLDOWN_WAIT_MS, remainingBudgetMs));
-            if (System.nanoTime() >= deadlineNanos) {
+            if (System.nanoTime() >= deadlineNanos || RuntimeConfig.isExportStopForceAbortRequested()
+                    || Thread.currentThread().isInterrupted() || !isRetryOwnershipCurrent(ownership)) {
                 // Re-queue the polled batch so Stop cleanup can discard it as Permanent Drops.
                 completeRetryBatch(ownership, polled, polled.documents());
                 break;
@@ -682,8 +703,17 @@ public final class IndexingRetryCoordinator {
                     SearchClientWrapper.doPushPreparedBulkWithDetails(baseUrl, indexName, batch);
             if (!isRetryOwnershipCurrent(ownership)) break;
             FailurePartition partition = partitionFailures(batch, result.failedItems, result.successCount());
-            List<PreparedExportDocument> reQueue = partition.retry();
-            if (!completeRetryBatch(ownership, polled, partition)) break;
+            int requeued = completeRetryBatch(ownership, polled, partition);
+            if (requeued < 0) break;
+            if (requeued == 0) {
+                retryDelays.remove(indexName);
+            } else {
+                StopRetryDelay previous = retryDelays.get(indexName);
+                int failures = previous == null ? 1 : Math.min(4, previous.failures() + 1);
+                long delayMs = Math.min(DRAIN_INTERVAL_MS_NORMAL, backoffDelayMs(failures));
+                retryDelays.put(indexName, new StopRetryDelay(failures,
+                        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMs)));
+            }
             int sent = result.successCount();
             if (sent > 0) {
                 recovered += sent;
@@ -693,7 +723,7 @@ public final class IndexingRetryCoordinator {
                     BulkByteBudget.recordFailure();
                 }
                 recordRetryRecovery(indexKey, batch, result);
-                logRetryRecovery(indexKey, indexName, sent, batch.size() - sent);
+                logRetryRecovery(indexKey, indexName, batch.size(), requeued, result);
                 // Successes only: failures were already counted when first queued.
                 ExportStats.recordRetryDrainBulkSuccess(indexKey, result.breakdown());
                 ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
@@ -702,7 +732,7 @@ public final class IndexingRetryCoordinator {
                     ExportStats.clearLastError(indexKey);
                 }
             }
-            if (sent == 0) logRetryDrainFailure(indexKey, indexName, batch.size(), reQueue.size(), result);
+            if (sent == 0) logRetryDrainFailure(indexKey, indexName, batch.size(), requeued, result);
         }
         if (!isRetryOwnershipCurrent(ownership)) {
             return new StopDrainResult(attempted, recovered, 0);
@@ -717,6 +747,18 @@ public final class IndexingRetryCoordinator {
                         : "")
                 + ".");
         return new StopDrainResult(attempted, recovered, remaining);
+    }
+
+    /** Polls only cancellation/ownership state while keeping failed work in the existing queue. */
+    private void awaitStopRetry(RetryOwnership ownership, long nextAttemptNanos) {
+        long remainingNanos = nextAttemptNanos - System.nanoTime();
+        if (queue.totalSize() > 0 && isRetryOwnershipCurrent(ownership)
+                && !RuntimeConfig.isExportStopForceAbortRequested()
+                && !Thread.currentThread().isInterrupted()
+                && remainingNanos > 0L) {
+            // Recheck newly admitted indexes and changed source selections between short waits.
+            LockSupport.parkNanos(Math.min(remainingNanos, TimeUnit.MILLISECONDS.toNanos(25L)));
+        }
     }
 
     /**
@@ -1324,18 +1366,20 @@ public final class IndexingRetryCoordinator {
      *
      * @param indexKey short index key
      * @param indexName full index name
-     * @param recoveredCount documents successfully re-indexed in this drain batch
+     * @param attemptedCount all operations in this drain batch, including permanent rejections
      * @param stillQueuedCount documents from this batch re-queued after partial success
+     * @param result acknowledged writes, no-ops and failures from the prepared bulk response
      */
     private static void logRetryRecovery(
             String indexKey,
             String indexName,
-            int recoveredCount,
-            int stillQueuedCount) {
+            int attemptedCount,
+            int stillQueuedCount,
+            SearchClientWrapper.BulkResult result) {
+        int recoveredCount = result.successCount();
         if (recoveredCount <= 0) {
             return;
         }
-        int batchSize = recoveredCount + Math.max(0, stillQueuedCount);
         StringBuilder message = new StringBuilder(200);
         message.append(RuntimeConfig.searchDestinationLogPrefix())
                 .append(" Recovered previously failed documents:")
@@ -1346,9 +1390,10 @@ public final class IndexingRetryCoordinator {
                 .append(" successCount=")
                 .append(recoveredCount)
                 .append('/')
-                .append(batchSize)
+                .append(attemptedCount)
                 .append(" evidence=bulk_item_success")
-                .append(" countedInExported=true")
+                .append(" exported=").append(result.breakdown().exportedCount())
+                .append(" noop=").append(result.breakdown().noop())
                 .append(" countedInRecoveredFailures=true");
         if (stillQueuedCount > 0) {
             message.append(" stillQueued=").append(stillQueuedCount);
@@ -1541,13 +1586,14 @@ public final class IndexingRetryCoordinator {
                 }
                 int sent = result.successCount();
                 FailurePartition partition = partitionFailures(batch, result.failedItems, sent);
-                List<PreparedExportDocument> reQueue = partition.retry();
-                if (!completeRetryBatch(ownership, inFlight, partition)) return;
+                int requeued = completeRetryBatch(ownership, inFlight, partition);
+                if (requeued < 0) return;
                 if (isOnlyDocumentTooLargeOutcome(batch, result)) {
                     if (sent > 0) {
                         BatchSizeController.getInstance().recordSuccess(sent);
                         BulkByteBudget.recordFailure();
                         recordRetryRecovery(indexKey, batch, result);
+                        logRetryRecovery(indexKey, indexName, batch.size(), requeued, result);
                         ExportStats.recordRetryDrainBulkSuccess(indexKey, result.breakdown());
                         ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
                         ExportStats.recordDatabaseSuccess();
@@ -1558,7 +1604,7 @@ public final class IndexingRetryCoordinator {
                     BatchSizeController.getInstance().recordSuccess(sent);
                     noteFullPayloadBulkSuccess(indexKey, result.maxSuccessfulRequestBytes());
                     recordRetryRecovery(indexKey, batch, result);
-                    logRetryRecovery(indexKey, indexName, sent, 0);
+                    logRetryRecovery(indexKey, indexName, batch.size(), requeued, result);
                     // Successes only: failures were already counted when first queued.
                     ExportStats.recordRetryDrainBulkSuccess(indexKey, result.breakdown());
                     ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
@@ -1570,7 +1616,7 @@ public final class IndexingRetryCoordinator {
                     BatchSizeController.getInstance().recordPartialSuccess(sent, batch.size());
                     BulkByteBudget.recordFailure();
                     recordRetryRecovery(indexKey, batch, result);
-                    logRetryRecovery(indexKey, indexName, sent, reQueue.size());
+                    logRetryRecovery(indexKey, indexName, batch.size(), requeued, result);
                     // Do not recordBulkBreakdown here — that would re-count still-failed items.
                     ExportStats.recordRetryDrainBulkSuccess(indexKey, result.breakdown());
                     ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
@@ -1581,7 +1627,7 @@ public final class IndexingRetryCoordinator {
                         BulkByteBudget.recordFailure();
                         ExportStats.recordDatabaseFailure();
                     }
-                    logRetryDrainFailure(indexKey, indexName, batch.size(), reQueue.size(), result);
+                    logRetryDrainFailure(indexKey, indexName, batch.size(), requeued, result);
                 }
             }
         }
@@ -1691,8 +1737,11 @@ public final class IndexingRetryCoordinator {
     }
 
     private static boolean waitBackoffDelay(int attempt) {
-        long delayMs = BACKOFF_BASE_MS * (long) Math.pow(BACKOFF_MULTIPLIER, attempt - 1);
-        return waitInterval(delayMs);
+        return waitInterval(backoffDelayMs(attempt));
+    }
+
+    private static long backoffDelayMs(int attempt) {
+        return BACKOFF_BASE_MS * (long) Math.pow(BACKOFF_MULTIPLIER, attempt - 1);
     }
 
     private static boolean waitInterval(long delayMs) {
@@ -2199,10 +2248,11 @@ public final class IndexingRetryCoordinator {
         return admitRetryDocuments(ownership, batch.indexName(), batch.indexKey(), retry, batch, null) >= 0;
     }
 
-    private boolean completeRetryBatch(RetryOwnership ownership, DrainInFlight batch,
+    /** Returns the admitted remainder count, or {@code -1} when this run no longer owns the batch. */
+    private int completeRetryBatch(RetryOwnership ownership, DrainInFlight batch,
             FailurePartition partition) {
         return admitRetryDocuments(ownership, batch.indexName(), batch.indexKey(),
-                partition.retry(), batch, partition) >= 0;
+                partition.retry(), batch, partition);
     }
 
     private RetryOwnership captureRetryOwnership() {

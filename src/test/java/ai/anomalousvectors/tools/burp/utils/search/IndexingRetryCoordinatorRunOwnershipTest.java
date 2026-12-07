@@ -25,8 +25,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.testutils.Reflect;
-import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.ControlStatusBridge;
+import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
+import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -410,7 +412,7 @@ class IndexingRetryCoordinatorRunOwnershipTest {
             if (discardFirst) fixture.discard(false);
 
             assertThat(Reflect.call(fixture.coordinator, "completeRetryBatch", ownership, batch, partition))
-                    .isEqualTo(!discardFirst);
+                    .isEqualTo(discardFirst ? -1 : 0);
             fixture.discard(false);
 
             assertThat(ExportStats.getPermanentDrops("traffic")).isEqualTo(1);
@@ -466,9 +468,271 @@ class IndexingRetryCoordinatorRunOwnershipTest {
         }
     }
 
+    @Test
+    void stopRecoveryLogDistinguishesWritesNoopsPermanentAndRetryableFailures() throws Exception {
+        List<String> logs = new CopyOnWriteArrayList<>();
+        Logger.LogListener listener = (level, message) -> logs.add(message);
+        Logger.registerListener(listener);
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            var batch = List.of(document("created"), document("updated"), document("noop"),
+                    document("permanent"), document("retryable"));
+            fixture.queue().offerAll(INDEX, batch);
+            ExportStats.recordFailure("traffic", batch.size());
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            var outcome = new SearchClientWrapper.BulkResult(new BulkOutcomeBreakdown(1, 1, 1, 2),
+                    List.of(new SearchClientWrapper.FailedItem(3, "mapper_parsing_exception", "invalid"),
+                            new SearchClientWrapper.FailedItem(4, "unavailable_shards_exception", "retry")),
+                    0L, List.of(2));
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(URL, INDEX, batch))
+                    .thenAnswer(invocation -> {
+                        RuntimeConfig.requestExportStopForceAbort();
+                        return outcome;
+                    });
+            var result = fixture.coordinator.drainPendingRetriesDuringShutdown(5_000);
+            javax.swing.SwingUtilities.invokeAndWait(() -> { });
+            assertThat(result).isEqualTo(new IndexingRetryCoordinator.StopDrainResult(5, 3, 1));
+            assertThat(logs).anySatisfy(message -> assertThat(message)
+                    .contains("Recovered previously failed documents:", "successCount=3/5",
+                            "exported=2", "noop=1", "stillQueued=1")
+                    .doesNotContain("countedInExported=true"));
+            assertThat(ExportStats.getExportedCount("traffic")).isEqualTo(2);
+            assertThat(ExportStats.getNoopCount("traffic")).isEqualTo(1);
+            assertThat(ExportStats.getRecoveredFailureCount("traffic")).isEqualTo(3);
+            assertThat(ExportStats.getPermanentDrops("traffic")).isEqualTo(1);
+            assertThat(fixture.queue().snapshotDocuments(INDEX)).containsExactly(batch.get(4));
+        } finally {
+            Logger.unregisterListener(listener);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void stopRetryBackoffPreservesDeadlineAndPreparedIdentity(boolean recover) {
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            var original = document("retained");
+            fixture.queue().offer(INDEX, original);
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            AtomicInteger attempts = new AtomicInteger();
+            AtomicLong firstAt = new AtomicLong();
+            AtomicLong secondAt = new AtomicLong();
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(
+                    URL, INDEX, List.of(original))).thenAnswer(invocation -> {
+                        if (attempts.incrementAndGet() == 1) {
+                            firstAt.set(System.nanoTime());
+                            return transientResult();
+                        }
+                        secondAt.set(System.nanoTime());
+                        return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 1), List.of());
+                    });
+            var result = fixture.coordinator.drainPendingRetriesDuringShutdown(recover ? 5_000 : 250);
+            assertThat(attempts.get()).isEqualTo(recover ? 2 : 1);
+            assertThat(result.recovered()).isEqualTo(recover ? 1 : 0);
+            assertThat(result.remaining()).isEqualTo(recover ? 0 : 1);
+            if (recover) {
+                assertThat(secondAt.get() - firstAt.get()).isGreaterThanOrEqualTo(TimeUnit.SECONDS.toNanos(1));
+                assertThat(fixture.queue().totalBytesEstimate()).isZero();
+            } else {
+                assertThat(fixture.queue().snapshotDocuments(INDEX)).containsExactly(original);
+                assertThat(fixture.queue().totalBytesEstimate()).isEqualTo(original.estimatedBulkBytes());
+            }
+            assertThat(BulkRateLimitBackoff.isCoolingDown(INDEX)).isFalse();
+            assertThat(ExportStats.getPermanentDrops("traffic")).isZero();
+        }
+    }
+
+    @Test
+    void stopBackoffDoesNotDelayAnotherIndexOrSuccessfulBatches() {
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            AtomicLong now = new AtomicLong(100);
+            var queue = new RetryQueue(10, now::get);
+            Reflect.set(fixture.coordinator, "queue", queue);
+            var failed = document("retryable");
+            var settings = new PreparedExportDocument("ready", "tool-burp-settings", "settings",
+                    Map.of(), 32, new byte[] {'{', '}'});
+            queue.offer(INDEX, failed);
+            now.incrementAndGet();
+            queue.offer(settings.indexName(), settings);
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            List<String> order = new CopyOnWriteArrayList<>();
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(
+                    anyString(), anyString(), anyList())).thenAnswer(invocation -> {
+                        String index = invocation.getArgument(1, String.class);
+                        order.add(index);
+                        if (index.equals(INDEX)) return transientResult();
+                        return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 1), List.of());
+                    });
+            var result = fixture.coordinator.drainPendingRetriesDuringShutdown(500);
+            assertThat(order).containsExactly(INDEX, settings.indexName());
+            assertThat(result).isEqualTo(new IndexingRetryCoordinator.StopDrainResult(2, 1, 1));
+            assertThat(queue.snapshotDocuments(INDEX)).containsExactly(failed);
+            assertThat(queue.bytesEstimate(settings.indexName())).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"force", "interrupt", "restart", "deselect"})
+    void stopBackoffRespondsToCancellationOwnershipAndSourceChanges(String action) throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.queue().offer(INDEX, document("waiting"));
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            AtomicReference<Thread> worker = new AtomicReference<>();
+            AtomicBoolean interrupted = new AtomicBoolean();
+            AtomicInteger attempts = new AtomicInteger();
+            CountDownLatch attempted = new CountDownLatch(1);
+            var work = fixture.async(() -> {
+                worker.set(Thread.currentThread());
+                try (var client = mockStatic(SearchClientWrapper.class)) {
+                    client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(
+                            anyString(), anyString(), anyList())).thenAnswer(invocation -> {
+                                attempts.incrementAndGet();
+                                attempted.countDown();
+                                return transientResult();
+                            });
+                    var result = fixture.coordinator.drainPendingRetriesDuringShutdown(10_000);
+                    interrupted.set(Thread.currentThread().isInterrupted());
+                    return result;
+                } finally {
+                    Thread.interrupted();
+                }
+            });
+            try {
+                assertThat(attempted.await(5, TimeUnit.SECONDS)).isTrue();
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (worker.get().getState() != Thread.State.TIMED_WAITING && System.nanoTime() < until) {
+                    Thread.sleep(5);
+                }
+                assertThat(worker.get().getState()).isEqualTo(Thread.State.TIMED_WAITING);
+                PreparedExportDocument fresh = document("new-run");
+                switch (action) {
+                    case "force" -> RuntimeConfig.requestExportStopForceAbort();
+                    case "interrupt" -> worker.get().interrupt();
+                    case "restart" -> {
+                        fixture.discard(true);
+                        fixture.queue().offer(INDEX, fresh);
+                    }
+                    case "deselect" -> fixture.selectSources();
+                    default -> throw new IllegalArgumentException(action);
+                }
+                var result = work.get(5, TimeUnit.SECONDS);
+                assertThat(result.recovered()).isZero();
+                assertThat(interrupted.get()).isEqualTo(action.equals("interrupt"));
+                if (action.equals("restart")) {
+                    assertThat(fixture.queue().snapshotDocuments(INDEX)).containsExactly(fresh);
+                } else if (action.equals("deselect")) {
+                    assertThat(fixture.queue().totalBytesEstimate()).isZero();
+                } else {
+                    assertThat(result.remaining()).isEqualTo(1);
+                }
+                assertThat(attempts.get()).isEqualTo(1);
+            } finally {
+                RuntimeConfig.requestExportStopForceAbort();
+                work.get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retryLogsCountOnlyRemainderActuallyAdmitted(boolean capacityRefusal) throws Exception {
+        List<String> logs = new CopyOnWriteArrayList<>();
+        Logger.LogListener listener = (level, message) -> logs.add(message);
+        Logger.registerListener(listener);
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            fixture.selectSources("proxy", "repeater");
+            var batch = List.of(routedDocument("failed", "PROXY"), routedDocument("ack", "REPEATER"));
+            fixture.queue().offerAll(INDEX, batch);
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(URL, INDEX, batch))
+                    .thenAnswer(invocation -> {
+                        if (capacityRefusal) ExportAdmissionController.setRetryBudgetOverrideForTests(1L);
+                        else fixture.selectSources("repeater");
+                        return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 2),
+                                List.of(new SearchClientWrapper.FailedItem(
+                                        0, "unavailable_shards_exception", "retry")));
+                    });
+            var result = fixture.coordinator.drainPendingRetriesDuringShutdown(5_000);
+            javax.swing.SwingUtilities.invokeAndWait(() -> { });
+            assertThat(result).isEqualTo(new IndexingRetryCoordinator.StopDrainResult(2, 1, 0));
+            assertThat(logs).anySatisfy(message -> assertThat(message)
+                    .contains("Recovered previously failed documents:", "successCount=1/2", "exported=1")
+                    .doesNotContain("stillQueued="));
+            assertThat(fixture.queue().totalBytesEstimate()).isZero();
+            assertThat(ExportStats.getRetryQueueDrops("traffic")).isEqualTo(capacityRefusal ? 1 : 0);
+        } finally {
+            ExportAdmissionController.setRetryBudgetOverrideForTests(null);
+            Logger.unregisterListener(listener);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void stopRecoveryLogReportsPureWriteOrNoopWithoutChangingAccounting(boolean noop) throws Exception {
+        List<String> logs = new CopyOnWriteArrayList<>();
+        Logger.LogListener listener = (level, message) -> logs.add(message);
+        Logger.registerListener(listener);
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            var original = document("acknowledged");
+            fixture.queue().offer(INDEX, original);
+            ExportStats.recordFailure("traffic", 1);
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            var breakdown = noop ? new BulkOutcomeBreakdown(0, 0, 1, 0)
+                    : new BulkOutcomeBreakdown(1, 0, 0, 0);
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(URL, INDEX, List.of(original)))
+                    .thenReturn(new SearchClientWrapper.BulkResult(breakdown, List.of(), 0L,
+                            noop ? List.of(0) : List.of()));
+            var result = fixture.coordinator.drainPendingRetriesDuringShutdown(5_000);
+            javax.swing.SwingUtilities.invokeAndWait(() -> { });
+            assertThat(result).isEqualTo(new IndexingRetryCoordinator.StopDrainResult(1, 1, 0));
+            assertThat(logs).anySatisfy(message -> assertThat(message)
+                    .contains("Recovered previously failed documents:", "successCount=1/1",
+                            "exported=" + (noop ? 0 : 1), "noop=" + (noop ? 1 : 0))
+                    .doesNotContain("countedInExported=true"));
+            assertThat(ExportStats.getExportedCount("traffic")).isEqualTo(noop ? 0 : 1);
+            assertThat(ExportStats.getRecoveredFailureCount("traffic")).isEqualTo(1);
+        } finally {
+            Logger.unregisterListener(listener);
+        }
+    }
+
+    @Test
+    void successfulStopBatchesDrainWithoutFailureBackoff() {
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            int batchSize = BatchSizeController.getInstance().getCurrentBatchSize();
+            var documents = java.util.stream.IntStream.rangeClosed(0, batchSize)
+                    .mapToObj(index -> document("success-" + index)).toList();
+            fixture.queue().offerAll(INDEX, documents);
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            AtomicInteger pushes = new AtomicInteger();
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(
+                    anyString(), anyString(), anyList())).thenAnswer(invocation -> {
+                        pushes.incrementAndGet();
+                        int count = invocation.getArgument(2, List.class).size();
+                        return new SearchClientWrapper.BulkResult(
+                                BulkOutcomeBreakdown.classified(count, count), List.of());
+                    });
+            var result = fixture.coordinator.drainPendingRetriesDuringShutdown(500);
+            assertThat(pushes.get()).isEqualTo(2);
+            assertThat(result.recovered()).isEqualTo(documents.size());
+            assertThat(result.remaining()).isZero();
+            assertThat(fixture.queue().totalBytesEstimate()).isZero();
+        }
+    }
+
     private static PreparedExportDocument document(String operation) {
         return new PreparedExportDocument(operation, INDEX, "traffic",
                 Map.of("burp", Map.of("reporting_tool", "Proxy")), 32, new byte[] {'{', '}'});
+    }
+
+    private static SearchClientWrapper.BulkResult transientResult() {
+        return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(0, 1),
+                List.of(new SearchClientWrapper.FailedItem(0, "unavailable_shards_exception", "retry")));
     }
 
     private static void await(CountDownLatch latch) {

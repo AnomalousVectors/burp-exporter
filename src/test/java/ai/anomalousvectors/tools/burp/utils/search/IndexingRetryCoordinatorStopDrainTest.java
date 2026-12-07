@@ -2,13 +2,20 @@ package ai.anomalousvectors.tools.burp.utils.search;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+
+import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.sinks.TrafficRouteBucket;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
@@ -16,6 +23,8 @@ import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
+import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
+import ai.anomalousvectors.tools.burp.utils.export.SearchDocumentRevision;
 
 /**
  * Unit coverage for Stop-time retry drain helpers that do not require a live search cluster.
@@ -215,6 +224,79 @@ class IndexingRetryCoordinatorStopDrainTest {
         assertThat(ExportStats.getTrafficToolTypePermanentDrops("REPEATER")).isEqualTo(1);
         assertThat(ExportStats.getTrafficDisplaySourceQueueSize("PROXY_HISTORY")).isZero();
         assertThat(ExportStats.getTrafficDisplaySourceQueueSize("REPEATER")).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void realRetryResponseLogsActualWritesNoopsAndAttemptedDenominator(boolean stop) throws Exception {
+        ConfigState.State previous = RuntimeConfig.getState();
+        var coordinator = new IndexingRetryCoordinator();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/tool-burp-traffic/_bulk", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                byte[] body = ("{\"errors\":true,\"items\":["
+                        + "{\"index\":{\"_id\":\"log-stream\",\"status\":409,\"error\":{"
+                        + "\"type\":\"version_conflict_engine_exception\"}}},"
+                        + "{\"index\":{\"status\":201,\"result\":\"created\"}},"
+                        + "{\"index\":{\"status\":400,\"error\":{\"type\":\"mapper_parsing_exception\"}}},"
+                        + "{\"index\":{\"status\":503,\"error\":{\"type\":\"unavailable_shards_exception\"}}}]}")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        try {
+            server.start();
+            RuntimeConfig.updateState(new ConfigState.State(List.of("traffic"), "all", List.of(),
+                    new ConfigState.Sinks(false, "", true,
+                            "http://127.0.0.1:" + server.getAddress().getPort(), "", "", false),
+                    ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
+                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+            RuntimeConfig.setExportRunning(true);
+            if (stop) {
+                RuntimeConfig.setExportStopping(true);
+                RuntimeConfig.setExportRunning(false);
+            }
+            var stream = ExportDocumentIdentity.prepareStreaming("tool-burp-traffic", "traffic",
+                    Map.of(), "PROXY", new SearchDocumentRevision("log-stream", 1));
+            var ordinary = ExportDocumentIdentity.prepareWithTrafficRoute(
+                    "tool-burp-traffic", "traffic", Map.of(), "PROXY");
+            ExportStats.recordFailure("traffic", 4);
+            assertThat(coordinator.enqueueFailedPreparedDocuments("tool-burp-traffic", "traffic",
+                    List.of(stream, ordinary, ordinary, ordinary), List.of(), 0)).isEqualTo(4);
+            if (stop) {
+                assertThat(coordinator.stopDrainThread(1_000)).isTrue();
+                var result = coordinator.drainPendingRetriesDuringShutdown(300);
+                assertThat(result).isEqualTo(new IndexingRetryCoordinator.StopDrainResult(4, 2, 1));
+            } else {
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (ExportStats.getRecoveredFailureCount("traffic") < 2 && System.nanoTime() < until) {
+                    Thread.sleep(10);
+                }
+                assertThat(ExportStats.getRecoveredFailureCount("traffic")).isEqualTo(2);
+                assertThat(coordinator.stopDrainThread(1_000)).isTrue();
+            }
+            javax.swing.SwingUtilities.invokeAndWait(() -> { });
+            assertThat(events).anySatisfy(event -> assertThat(event.message())
+                    .contains("Recovered previously failed documents:", "successCount=2/4",
+                            "exported=1", "noop=1", "stillQueued=1")
+                    .doesNotContain("countedInExported=true"));
+            assertThat(ExportStats.getExportedCount("traffic")).isEqualTo(1);
+            assertThat(ExportStats.getNoopCount("traffic")).isEqualTo(1);
+            assertThat(ExportStats.getPermanentDrops("traffic")).isEqualTo(1);
+            assertThat(coordinator.getQueueSize("tool-burp-traffic")).isEqualTo(1);
+        } finally {
+            coordinator.stopDrainThread(1_000);
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            coordinator.clearPendingWork();
+            SearchConnector.closeAll();
+            server.stop(0);
+            RuntimeConfig.setExportStopping(false);
+            RuntimeConfig.updateState(previous);
+        }
     }
 
     private static PreparedExportDocument trafficDocument(String reportingTool) {
