@@ -23,7 +23,7 @@ final class SearchIndexSettingsCompatibility {
         throw new AssertionError("No instances");
     }
 
-    static boolean isSettingsReadPermissionDenied(int status) {
+    static boolean isMetadataAccessRejected(int status) {
         return status == 401 || status == 403;
     }
 

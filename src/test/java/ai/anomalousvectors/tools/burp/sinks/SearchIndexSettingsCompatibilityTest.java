@@ -7,11 +7,11 @@ import org.junit.jupiter.api.Test;
 class SearchIndexSettingsCompatibilityTest {
 
     @Test
-    void settingsReadPermissionDenialsAllowUnverifiedExistingIndex() {
-        assertThat(SearchIndexSettingsCompatibility.isSettingsReadPermissionDenied(401)).isTrue();
-        assertThat(SearchIndexSettingsCompatibility.isSettingsReadPermissionDenied(403)).isTrue();
-        assertThat(SearchIndexSettingsCompatibility.isSettingsReadPermissionDenied(404)).isFalse();
-        assertThat(SearchIndexSettingsCompatibility.isSettingsReadPermissionDenied(500)).isFalse();
+    void metadataAccessRejectionsAllowUnverifiedExistingIndex() {
+        assertThat(SearchIndexSettingsCompatibility.isMetadataAccessRejected(401)).isTrue();
+        assertThat(SearchIndexSettingsCompatibility.isMetadataAccessRejected(403)).isTrue();
+        assertThat(SearchIndexSettingsCompatibility.isMetadataAccessRejected(404)).isFalse();
+        assertThat(SearchIndexSettingsCompatibility.isMetadataAccessRejected(500)).isFalse();
     }
 
     @Test

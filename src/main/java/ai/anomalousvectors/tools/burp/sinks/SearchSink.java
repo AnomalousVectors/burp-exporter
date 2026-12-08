@@ -19,7 +19,6 @@ import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpHead;
 import org.apache.hc.client5.http.classic.methods.HttpPut;
 import org.apache.hc.core5.http.ContentType;
-import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.ParseException;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.opensearch.client.json.JsonpMapper;
@@ -40,6 +39,7 @@ import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnector;
 import ai.anomalousvectors.tools.burp.utils.search.SearchDeployment;
 import ai.anomalousvectors.tools.burp.utils.search.SearchIndexMappingAdapter;
+import ai.anomalousvectors.tools.burp.utils.search.SearchHttpExecutor;
 import ai.anomalousvectors.tools.burp.utils.search.SearchResponseBodies;
 
 /**
@@ -266,11 +266,8 @@ public class SearchSink {
             Boolean knownExists) {
         try {
             String databaseName = RuntimeConfig.searchDestinationDisplayName();
-            HttpHost host = ai.anomalousvectors.tools.burp.utils.search.SearchClassicHttpSupport
-                    .hostForBaseUrl(baseUrl);
-            var client = SearchConnector.getClassicHttpClient(baseUrl, auth);
             Boolean exists = knownExists == null
-                    ? indexExistsWithHead(baseUrl, fullIndexName, auth, host, client)
+                    ? indexExistsWithHead(baseUrl, fullIndexName, auth)
                     : knownExists;
             if (Boolean.TRUE.equals(exists)) {
                 return validateExistingIndexSettings(
@@ -278,14 +275,8 @@ public class SearchSink {
             }
 
             HttpPut put = new HttpPut("/" + fullIndexName);
-            auth.applyTo(put);
-            byte[] body = jsonBody.getBytes(StandardCharsets.UTF_8);
             put.setEntity(new StringEntity(jsonBody, ContentType.APPLICATION_JSON));
-            if (ai.anomalousvectors.tools.burp.utils.search.AmazonOpenSearchSigV4.isEnabledForRuntime()) {
-                ai.anomalousvectors.tools.burp.utils.search.AmazonOpenSearchSigV4.sign(
-                        put, "PUT", baseUrl, "/" + fullIndexName, body);
-            }
-            return client.execute(host, put, response -> {
+            return SearchHttpExecutor.execute(baseUrl, put, auth, response -> {
                 int status = response.getCode();
                 String responseBody;
                 try {
@@ -315,16 +306,9 @@ public class SearchSink {
     private static Boolean indexExistsWithHead(
             String baseUrl,
             String fullIndexName,
-            SearchAuth auth,
-            HttpHost host,
-            org.apache.hc.client5.http.impl.classic.CloseableHttpClient client) throws IOException {
+            SearchAuth auth) throws IOException {
         HttpHead head = new HttpHead("/" + fullIndexName);
-        auth.applyTo(head);
-        if (ai.anomalousvectors.tools.burp.utils.search.AmazonOpenSearchSigV4.isEnabledForRuntime()) {
-            ai.anomalousvectors.tools.burp.utils.search.AmazonOpenSearchSigV4.sign(
-                    head, "HEAD", baseUrl, "/" + fullIndexName, new byte[0]);
-        }
-        return client.execute(host, head, response -> {
+        return SearchHttpExecutor.execute(baseUrl, head, auth, response -> {
             int status = response.getCode();
             if (status == 200) {
                 return true;
@@ -340,16 +324,8 @@ public class SearchSink {
             String baseUrl,
             SearchAuth auth) throws IOException {
         String path = "/_cat/indices?format=json&h=index";
-        HttpHost host = ai.anomalousvectors.tools.burp.utils.search.SearchClassicHttpSupport
-                .hostForBaseUrl(baseUrl);
-        var client = SearchConnector.getClassicHttpClient(baseUrl, auth);
         HttpGet get = new HttpGet(path);
-        auth.applyTo(get);
-        if (ai.anomalousvectors.tools.burp.utils.search.AmazonOpenSearchSigV4.isEnabledForRuntime()) {
-            ai.anomalousvectors.tools.burp.utils.search.AmazonOpenSearchSigV4.sign(
-                    get, "GET", baseUrl, path, new byte[0]);
-        }
-        String body = client.execute(host, get, response -> {
+        String body = SearchHttpExecutor.execute(baseUrl, get, auth, response -> {
             int status = response.getCode();
             String responseBody;
             try {
@@ -387,17 +363,9 @@ public class SearchSink {
             String expectedMappingJson,
             SearchAuth auth,
             String databaseName) throws IOException {
-        HttpHost host = ai.anomalousvectors.tools.burp.utils.search.SearchClassicHttpSupport
-                .hostForBaseUrl(baseUrl);
-        var client = SearchConnector.getClassicHttpClient(baseUrl, auth);
         String path = "/" + fullIndexName + "/_settings?flat_settings=true";
         HttpGet get = new HttpGet(path);
-        auth.applyTo(get);
-        if (ai.anomalousvectors.tools.burp.utils.search.AmazonOpenSearchSigV4.isEnabledForRuntime()) {
-            ai.anomalousvectors.tools.burp.utils.search.AmazonOpenSearchSigV4.sign(
-                    get, "GET", baseUrl, path, new byte[0]);
-        }
-        ExistingSettingsResponse settingsResponse = client.execute(host, get, response -> {
+        ExistingSettingsResponse settingsResponse = SearchHttpExecutor.execute(baseUrl, get, auth, response -> {
             int status = response.getCode();
             String body;
             try {
@@ -409,14 +377,13 @@ public class SearchSink {
             }
             return new ExistingSettingsResponse(status, body);
         });
-        boolean settingsReadDenied = SearchIndexSettingsCompatibility.isSettingsReadPermissionDenied(
+        boolean settingsReadDenied = SearchIndexSettingsCompatibility.isMetadataAccessRejected(
                 settingsResponse.status());
         if (settingsReadDenied) {
             Logger.logWarnPanelOnly("[" + databaseName + "] Existing index settings could not be verified for "
                     + fullIndexName
-                    + " because the configured principal lacks settings-read permission (HTTP "
-                    + settingsResponse.status()
-                    + "); continuing to the mapping compatibility check.");
+                    + ": " + metadataAccessRejection(settingsResponse.status())
+                    + "; continuing to the mapping compatibility check.");
         } else if (settingsResponse.status() < 200 || settingsResponse.status() >= 300) {
             String detail = "Existing index settings check failed: HTTP " + settingsResponse.status();
             Logger.logErrorPanelOnly("[" + databaseName + "] " + fullIndexName + ": " + detail);
@@ -433,12 +400,7 @@ public class SearchSink {
 
         String mappingPath = "/" + fullIndexName + "/_mapping";
         HttpGet mappingGet = new HttpGet(mappingPath);
-        auth.applyTo(mappingGet);
-        if (ai.anomalousvectors.tools.burp.utils.search.AmazonOpenSearchSigV4.isEnabledForRuntime()) {
-            ai.anomalousvectors.tools.burp.utils.search.AmazonOpenSearchSigV4.sign(
-                    mappingGet, "GET", baseUrl, mappingPath, new byte[0]);
-        }
-        ExistingSettingsResponse mappingResponse = client.execute(host, mappingGet, response -> {
+        ExistingSettingsResponse mappingResponse = SearchHttpExecutor.execute(baseUrl, mappingGet, auth, response -> {
             int status = response.getCode();
             String body;
             try {
@@ -450,12 +412,11 @@ public class SearchSink {
             }
             return new ExistingSettingsResponse(status, body);
         });
-        if (SearchIndexSettingsCompatibility.isSettingsReadPermissionDenied(mappingResponse.status())) {
+        if (SearchIndexSettingsCompatibility.isMetadataAccessRejected(mappingResponse.status())) {
             Logger.logWarnPanelOnly("[" + databaseName + "] Existing index mapping could not be verified for "
                     + fullIndexName
-                    + " because the configured principal lacks mapping-read permission (HTTP "
-                    + mappingResponse.status()
-                    + "); continuing without the compatibility check.");
+                    + ": " + metadataAccessRejection(mappingResponse.status())
+                    + "; continuing without the mapping compatibility check.");
             return new IndexResult(shortName, fullIndexName, IndexResult.Status.EXISTS, null);
         }
         if (mappingResponse.status() < 200 || mappingResponse.status() >= 300) {
@@ -470,12 +431,19 @@ public class SearchSink {
             Logger.logErrorPanelOnly("[" + databaseName + "] " + fullIndexName + ": " + detail);
             return new IndexResult(shortName, fullIndexName, IndexResult.Status.FAILED, detail);
         }
-        Logger.logDebug("[" + databaseName + "] Index already exists with compatible settings and mapping: "
+        Logger.logDebug("[" + databaseName + "] Index already exists with compatible "
+                + (settingsReadDenied ? "mapping; settings remain unverified: " : "settings and mapping: ")
                 + fullIndexName);
         return new IndexResult(shortName, fullIndexName, IndexResult.Status.EXISTS, null);
     }
 
     private record ExistingSettingsResponse(int status, String body) {
+    }
+
+    private static String metadataAccessRejection(int status) {
+        return status == 401
+                ? "the server rejected authentication for this request (HTTP 401)"
+                : "the server denied access to this metadata (HTTP 403)";
     }
 
     /**
@@ -637,7 +605,7 @@ public class SearchSink {
         public enum Status {
             /** The destination index was created. */
             CREATED,
-            /** The destination index already existed and was accepted as compatible. */
+            /** The existing index was accepted; unavailable metadata checks emit warnings. */
             EXISTS,
             /** Creation or compatibility validation failed. */
             FAILED

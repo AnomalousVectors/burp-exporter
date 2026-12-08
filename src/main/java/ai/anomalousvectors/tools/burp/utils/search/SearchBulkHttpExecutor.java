@@ -4,15 +4,12 @@ import java.io.IOException;
 import java.io.Serial;
 import java.net.URI;
 import java.util.Locale;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.hc.client5.http.async.methods.SimpleHttpRequest;
-import org.apache.hc.client5.http.async.methods.SimpleHttpResponse;
 import org.apache.hc.client5.http.async.methods.SimpleRequestBuilder;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
-import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.ContentType;
@@ -20,7 +17,6 @@ import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.HttpException;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
-import org.apache.hc.core5.http.io.support.ClassicResponseBuilder;
 
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -175,30 +171,14 @@ final class SearchBulkHttpExecutor {
         long requestId = beginRequest(indexName, path, ndjson.length, auth, "120000");
         long startedNanos = System.nanoTime();
         try {
-            CloseableHttpAsyncClient client = SearchConnector.getAsyncHttpClient(baseUrl, auth);
             SimpleHttpRequest request = SimpleRequestBuilder.post(uri)
                     .setBody(ndjson, ContentType.create("application/x-ndjson"))
                     .build();
-            auth.applyTo(request);
-            SimpleHttpResponse asyncResponse = SearchResponseBodies.execute(client, request, responseLimit);
-            noteResponse(requestId, indexName, path, ndjson.length, asyncResponse.getCode(), startedNanos);
-            try (ClassicHttpResponse classicResponse = adapt(asyncResponse)) {
-                try {
-                    return handler.handleResponse(classicResponse, requestId);
-                } catch (HttpException e) {
-                    throw new IOException("Search database certificate bulk response handling failed.", e);
-                }
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw transportFailure(requestId, indexName, path, ndjson.length, startedNanos, e);
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause == null) {
-                cause = e;
-            }
-            throw transportFailure(requestId, indexName, path, ndjson.length, startedNanos, cause);
-        } catch (RuntimeException e) {
+            return SearchHttpExecutor.executeCertificate(baseUrl, request, auth, responseLimit, response -> {
+                noteResponse(requestId, indexName, path, ndjson.length, response.getCode(), startedNanos);
+                return handler.handleResponse(response, requestId);
+            });
+        } catch (IOException | RuntimeException e) {
             throw transportFailure(requestId, indexName, path, ndjson.length, startedNanos, e);
         }
     }
@@ -358,15 +338,4 @@ final class SearchBulkHttpExecutor {
         }
     }
 
-    private static ClassicHttpResponse adapt(SimpleHttpResponse asyncResponse) throws IOException {
-        ClassicHttpResponse response = ClassicResponseBuilder.create(asyncResponse.getCode())
-                .setEntity(asyncResponse.getBody() == null
-                        ? null
-                        : new ByteArrayEntity(asyncResponse.getBodyBytes(), ContentType.APPLICATION_JSON))
-                .build();
-        for (org.apache.hc.core5.http.Header header : asyncResponse.getHeaders()) {
-            response.addHeader(header);
-        }
-        return response;
-    }
 }
