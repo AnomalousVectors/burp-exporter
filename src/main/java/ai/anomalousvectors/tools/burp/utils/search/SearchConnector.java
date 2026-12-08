@@ -19,8 +19,8 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBuilder;
-import org.apache.hc.client5.http.nio.AsyncClientConnectionManager;
 import org.apache.hc.core5.http.HttpHost;
+import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.util.Timeout;
 import org.opensearch.client.json.JsonpMapper;
 import org.opensearch.client.json.jackson3.JacksonJsonpMapper;
@@ -52,9 +52,11 @@ public final class SearchConnector {
     /** Bounds TCP connect / TLS handshake so classic bulks cannot hang indefinitely on dial. */
     static final Timeout CLASSIC_CONNECT_TIMEOUT = Timeout.ofSeconds(15);
 
-    private static final ConcurrentHashMap<String, OpenSearchClient> clientCache = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, SearchAsyncResource<OpenSearchClient>> clientCache =
+            new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, CloseableHttpClient> classicClientCache = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, CloseableHttpAsyncClient> asyncClientCache = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, SearchAsyncResource<CloseableHttpAsyncClient>> asyncClientCache =
+            new ConcurrentHashMap<>();
     private static final Object clientLifecycleLock = new Object();
 
     private SearchConnector() {
@@ -104,7 +106,7 @@ public final class SearchConnector {
                 SearchTlsSupport.pinnedCertificateFingerprint(destination));
         synchronized (clientLifecycleLock) {
             return clientCache.computeIfAbsent(
-                    key, k -> buildClient(endpoint, resolvedAuth, insecure, destination));
+                    key, k -> buildClient(endpoint, resolvedAuth, insecure, destination)).client();
         }
     }
 
@@ -167,15 +169,24 @@ public final class SearchConnector {
             return asyncClientCache.computeIfAbsent(key, k -> {
                 try {
                     HttpHost host = new HttpHost(endpoint.scheme(), endpoint.host(), endpoint.port());
-                    CloseableHttpAsyncClient client =
+                    SearchAsyncResource<CloseableHttpAsyncClient> resource =
                             SearchRawGet.buildAsyncClientForBulk(host, resolvedAuth, insecure, destination);
-                    client.start();
-                    return client;
+                    try {
+                        resource.client().start();
+                        return resource;
+                    } catch (RuntimeException e) {
+                        try {
+                            resource.close();
+                        } catch (IOException | RuntimeException closeFailure) {
+                            e.addSuppressed(closeFailure);
+                        }
+                        throw e;
+                    }
                 } catch (GeneralSecurityException | RuntimeException e) {
                     throw new SearchClientBuildException(
                             "Failed to build async search database HTTP client for " + endpoint.displayValue(), e);
                 }
-            });
+            }).client();
         }
     }
 
@@ -197,7 +208,7 @@ public final class SearchConnector {
                 + pinnedFingerprint;
     }
 
-    private static OpenSearchClient buildClient(
+    private static SearchAsyncResource<OpenSearchClient> buildClient(
             SearchEndpoint endpoint,
             SearchAuth auth,
             boolean insecure,
@@ -218,28 +229,30 @@ public final class SearchConnector {
 
             boolean useHttps = "https".equals(endpoint.scheme());
 
-            builder.setHttpClientConfigCallback(httpBuilder -> {
-                httpBuilder.disableRedirectHandling();
-                PoolingAsyncClientConnectionManagerBuilder connManagerBuilder =
-                        PoolingAsyncClientConnectionManagerBuilder.create();
-                if (useHttps) {
-                    try {
-                        SearchHttpTlsSupport.configureAsyncTls(connManagerBuilder, auth, insecure, destination);
-                    } catch (IOException | GeneralSecurityException e) {
-                        throw new SearchClientBuildException("Failed to build OpenSearch TLS context", e);
-                    }
-                } else {
-                    connManagerBuilder.setDefaultTlsConfig(org.apache.hc.client5.http.config.TlsConfig.custom()
-                            .setVersionPolicy(org.apache.hc.core5.http2.HttpVersionPolicy.NEGOTIATE)
-                            .build());
+            PoolingAsyncClientConnectionManagerBuilder connManagerBuilder =
+                    PoolingAsyncClientConnectionManagerBuilder.create();
+            if (useHttps) {
+                try {
+                    SearchHttpTlsSupport.configureAsyncTls(connManagerBuilder, auth, insecure, destination);
+                } catch (IOException | GeneralSecurityException e) {
+                    throw new SearchClientBuildException("Failed to build OpenSearch TLS context", e);
                 }
-                AsyncClientConnectionManager connManager = connManagerBuilder.build();
-                httpBuilder.setConnectionManager(connManager);
-                return httpBuilder;
-            });
-
-            OpenSearchTransport transport = builder.build();
-            return new OpenSearchClient(transport);
+            } else {
+                connManagerBuilder.setDefaultTlsConfig(org.apache.hc.client5.http.config.TlsConfig.custom()
+                        .setVersionPolicy(org.apache.hc.core5.http2.HttpVersionPolicy.NEGOTIATE)
+                        .build());
+            }
+            var connManager = connManagerBuilder.build();
+            try {
+                builder.setHttpClientConfigCallback(httpBuilder -> httpBuilder
+                        .disableRedirectHandling().setConnectionManager(connManager));
+                OpenSearchTransport transport = builder.build();
+                return new SearchAsyncResource<>(new OpenSearchClient(transport), transport, connManager);
+            } catch (RuntimeException e) {
+                // Construction has not published a client or accepted any requests.
+                connManager.close(CloseMode.IMMEDIATE);
+                throw e;
+            }
         } catch (RuntimeException e) {
             throw new SearchClientBuildException(
                     "Failed to build OpenSearch client for " + endpoint.displayValue(), e);
@@ -303,7 +316,9 @@ public final class SearchConnector {
      * fresh client rather than returning a closed one.</p>
      *
      * <p>Safe for concurrent callers. A client requested after cache detachment belongs to a new
-     * cache generation and is not closed by the in-progress call.</p>
+     * cache generation and is not closed by the in-progress call. Idle async sessions are retired
+     * before reactor shutdown; active exchanges retain the transport's graceful close policy.
+     * Callers must stop submitting work to the detached clients before invoking this method.</p>
      */
     public static void closeAll() {
         AmazonOpenSearchSigV4.closeProfileProvider();
@@ -313,9 +328,9 @@ public final class SearchConnector {
         // a concurrent getClient(...) call (e.g., the async stop-reclaim thread racing with a later
         // request) could observe an entry whose transport was already closed and return that
         // instance to the caller, surfacing as "Connection pool shut down" on the next request.
-        List<Map.Entry<String, OpenSearchClient>> drainedClients;
+        List<Map.Entry<String, SearchAsyncResource<OpenSearchClient>>> drainedClients;
         List<Map.Entry<String, CloseableHttpClient>> drainedClassic;
-        List<Map.Entry<String, CloseableHttpAsyncClient>> drainedAsync;
+        List<Map.Entry<String, SearchAsyncResource<CloseableHttpAsyncClient>>> drainedAsync;
         synchronized (clientLifecycleLock) {
             drainedClients = new ArrayList<>(clientCache.entrySet());
             clientCache.clear();
@@ -324,9 +339,13 @@ public final class SearchConnector {
             drainedAsync = new ArrayList<>(asyncClientCache.entrySet());
             asyncClientCache.clear();
         }
-        for (Map.Entry<String, OpenSearchClient> entry : drainedClients) {
+        // Begin retiring idle sessions in every detached pool before waiting on any reactor.
+        // Active exchanges retain the client's existing graceful shutdown allowance.
+        drainedClients.forEach(entry -> entry.getValue().retireIdleConnections());
+        drainedAsync.forEach(entry -> entry.getValue().retireIdleConnections());
+        for (Map.Entry<String, SearchAsyncResource<OpenSearchClient>> entry : drainedClients) {
             try {
-                entry.getValue()._transport().close();
+                entry.getValue().close();
             } catch (IOException | RuntimeException e) {
                 failures.incrementAndGet();
                 Logger.logDebug("[Search] SearchConnector failed to close transport for "
@@ -350,7 +369,7 @@ public final class SearchConnector {
             }
         }
 
-        for (Map.Entry<String, CloseableHttpAsyncClient> entry : drainedAsync) {
+        for (Map.Entry<String, SearchAsyncResource<CloseableHttpAsyncClient>> entry : drainedAsync) {
             try {
                 entry.getValue().close();
             } catch (IOException | RuntimeException e) {

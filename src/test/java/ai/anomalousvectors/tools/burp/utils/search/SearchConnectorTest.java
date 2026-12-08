@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.core5.reactor.IOReactorStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -104,9 +105,10 @@ class SearchConnectorTest {
 
     @Test
     void closeAll_dropsCachedClientsSoNextGetRebuilds() {
-        // Prime both caches so there's something for closeAll() to release.
+        // Prime every cache so closure also covers the certificate-bulk owner.
         OpenSearchClient opensearchBefore = SearchConnector.getClient(DUMMY_URL);
         CloseableHttpClient classicBefore = SearchConnector.getClassicHttpClient(DUMMY_URL, "user", "pass");
+        var asyncBefore = SearchConnector.getAsyncHttpClient(DUMMY_URL, SearchAuth.none());
 
         SearchConnector.closeAll();
 
@@ -115,8 +117,12 @@ class SearchConnectorTest {
         // without exposing package-private state.
         OpenSearchClient opensearchAfter = SearchConnector.getClient(DUMMY_URL);
         CloseableHttpClient classicAfter = SearchConnector.getClassicHttpClient(DUMMY_URL, "user", "pass");
+        var asyncAfter = SearchConnector.getAsyncHttpClient(DUMMY_URL, SearchAuth.none());
         assertThat(opensearchAfter).isNotSameAs(opensearchBefore);
         assertThat(classicAfter).isNotSameAs(classicBefore);
+        assertThat(asyncAfter).isNotSameAs(asyncBefore);
+        assertThat(asyncBefore.getStatus()).isEqualTo(IOReactorStatus.SHUT_DOWN);
+        assertThat(asyncAfter.getStatus()).isIn(IOReactorStatus.INACTIVE, IOReactorStatus.ACTIVE);
     }
 
     @Test

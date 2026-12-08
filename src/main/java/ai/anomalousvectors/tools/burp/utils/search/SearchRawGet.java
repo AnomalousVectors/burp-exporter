@@ -8,7 +8,7 @@ import org.apache.hc.client5.http.impl.async.HttpAsyncClients;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.config.TlsConfig;
 import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBuilder;
-import org.apache.hc.client5.http.nio.AsyncClientConnectionManager;
+import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http2.HttpVersionPolicy;
@@ -99,7 +99,9 @@ public final class SearchRawGet {
                 String reqLog = SearchLogFormat.formatRequestForLog("GET", "/", requestUri, null, authForLog);
                 return new RawGetResult(0, null, "Pinned TLS certificate not imported.", "", reqLog, java.util.List.of());
             }
-            try (CloseableHttpAsyncClient client = buildAsyncClient(host, resolvedAuth, insecure)) {
+            try (SearchAsyncResource<CloseableHttpAsyncClient> resource =
+                    buildAsyncClient(host, resolvedAuth, insecure)) {
+                CloseableHttpAsyncClient client = resource.client();
                 client.start();
                 SimpleHttpRequest request = SimpleRequestBuilder.get(requestUri).build();
                 resolvedAuth.applyTo(request);
@@ -136,7 +138,7 @@ public final class SearchRawGet {
     private static final Timeout RAW_GET_RESPONSE_TIMEOUT = Timeout.ofSeconds(5);
     private static final Timeout BULK_RESPONSE_TIMEOUT = Timeout.ofMinutes(2);
 
-    static CloseableHttpAsyncClient buildAsyncClientForBulk(
+    static SearchAsyncResource<CloseableHttpAsyncClient> buildAsyncClientForBulk(
             HttpHost host,
             SearchAuth auth,
             boolean insecure,
@@ -144,19 +146,20 @@ public final class SearchRawGet {
         return buildAsyncClient(host, auth, insecure, BULK_RESPONSE_TIMEOUT, destination);
     }
 
-    private static CloseableHttpAsyncClient buildAsyncClient(HttpHost host, SearchAuth auth, boolean insecure)
+    private static SearchAsyncResource<CloseableHttpAsyncClient> buildAsyncClient(
+            HttpHost host, SearchAuth auth, boolean insecure)
             throws java.security.GeneralSecurityException {
         return buildAsyncClient(host, auth, insecure, RAW_GET_RESPONSE_TIMEOUT);
     }
 
-    private static CloseableHttpAsyncClient buildAsyncClient(
+    private static SearchAsyncResource<CloseableHttpAsyncClient> buildAsyncClient(
             HttpHost host, SearchAuth auth, boolean insecure, Timeout responseTimeout)
             throws java.security.GeneralSecurityException {
         return buildAsyncClient(
                 host, auth, insecure, responseTimeout, ConfigState.SearchDestination.OPEN_SEARCH);
     }
 
-    private static CloseableHttpAsyncClient buildAsyncClient(
+    private static SearchAsyncResource<CloseableHttpAsyncClient> buildAsyncClient(
             HttpHost host,
             SearchAuth auth,
             boolean insecure,
@@ -190,8 +193,14 @@ public final class SearchRawGet {
                     .setVersionPolicy(HttpVersionPolicy.NEGOTIATE)
                     .build());
         }
-        AsyncClientConnectionManager connManager = connManagerBuilder.build();
-        clientBuilder.setConnectionManager(connManager);
-        return clientBuilder.build();
+        var connManager = connManagerBuilder.build();
+        try {
+            CloseableHttpAsyncClient client = clientBuilder.setConnectionManager(connManager).build();
+            return new SearchAsyncResource<>(client, client, connManager);
+        } catch (RuntimeException e) {
+            // No client can use this pool when construction has failed.
+            connManager.close(CloseMode.IMMEDIATE);
+            throw e;
+        }
     }
 }
