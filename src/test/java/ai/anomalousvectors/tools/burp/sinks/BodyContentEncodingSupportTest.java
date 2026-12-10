@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.withSettings;
 
 import burp.api.montoya.http.message.HttpHeader;
+import ai.anomalousvectors.tools.burp.testutils.BrotliFixtures;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -138,9 +139,9 @@ class BodyContentEncodingSupportTest {
     }
 
     @Test
-    void resolve_brotliContentEncoding_decompressesLogicalBytes() throws Exception {
+    void resolve_brotliContentEncoding_decompressesLogicalBytes() {
         byte[] plain = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
-        byte[] brotli = brotliCompress(plain);
+        byte[] brotli = BrotliFixtures.okJson();
         HttpHeader encoding = header("Content-Encoding", "br");
 
         BodyContentEncodingSupport.ResolvedBody resolved =
@@ -149,6 +150,9 @@ class BodyContentEncodingSupportTest {
         assertThat(resolved.transformed()).isTrue();
         assertThat(resolved.encodingsApplied()).containsExactly("br");
         assertThat(resolved.logicalBytes()).isEqualTo(plain);
+        assertThat(resolved.wireBytes()).isEqualTo(brotli);
+        assertThat(resolved.encodingsRemaining()).isEmpty();
+        assertThat(resolved.encodingChainComplete()).isTrue();
     }
 
     @Test
@@ -276,11 +280,6 @@ class BodyContentEncodingSupportTest {
         assertThat(resolved.encodingsApplied()).hasSize(8).containsOnly("gzip");
         assertThat(resolved.encodingsRemaining()).containsExactly("gzip");
         assertThat(resolved.encodingChainComplete()).isFalse();
-    }
-
-    private static byte[] brotliCompress(byte[] input) throws Exception {
-        com.aayushatharva.brotli4j.Brotli4jLoader.ensureAvailability();
-        return com.aayushatharva.brotli4j.encoder.Encoder.compress(input);
     }
 
     private static void assertDeflateResolutionReleasesInflaters(

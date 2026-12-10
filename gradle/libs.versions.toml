@@ -1,7 +1,6 @@
 [versions]
 assertj = "3.27.7"
 awsSdk = "2.59.5"
-brotli4j = "1.24.0"
 brotliDec = "0.1.2"
 byteBuddy = "1.18.17"
 commonsCodec = "1.23.0"
@@ -38,9 +37,6 @@ awsSdkRegions = { group = "software.amazon.awssdk", name = "regions", version.re
 awsSdkSso = { group = "software.amazon.awssdk", name = "sso", version.ref = "awsSdk" }
 awsSdkSsoOidc = { group = "software.amazon.awssdk", name = "ssooidc", version.ref = "awsSdk" }
 awsSdkSts = { group = "software.amazon.awssdk", name = "sts", version.ref = "awsSdk" }
-brotli4j = { group = "com.aayushatharva.brotli4j", name = "brotli4j", version.ref = "brotli4j" }
-brotli4jNativeLinux = { group = "com.aayushatharva.brotli4j", name = "native-linux-x86_64", version.ref = "brotli4j" }
-brotli4jNativeWindows = { group = "com.aayushatharva.brotli4j", name = "native-windows-x86_64", version.ref = "brotli4j" }
 brotliDec = { group = "org.brotli", name = "dec", version.ref = "brotliDec" }
 byteBuddy = { group = "net.bytebuddy", name = "byte-buddy", version.ref = "byteBuddy" }
 byteBuddyAgent = { group = "net.bytebuddy", name = "byte-buddy-agent", version.ref = "byteBuddy" }

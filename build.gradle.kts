@@ -76,7 +76,6 @@ dependencies {
     testImplementation(libs.mockitoCore)
     testImplementation(libs.mockitoJunitJupiter)
     testImplementation(libs.assertjCore)
-    testImplementation(libs.brotli4j)
     testImplementation(libs.montoya)
 
     // Compile typed logging assertions; isolated probes still load Logback from the shipped JAR.
@@ -84,8 +83,6 @@ dependencies {
 
     // testRuntimeOnly
     testRuntimeOnly(libs.junitJupiterEngine)
-    testRuntimeOnly(libs.brotli4jNativeWindows)
-    testRuntimeOnly(libs.brotli4jNativeLinux)
 
     // runtimeOnly
     runtimeOnly(libs.logbackClassic)

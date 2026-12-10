@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import ai.anomalousvectors.tools.burp.testutils.OpenSearchReachable;
+import ai.anomalousvectors.tools.burp.testutils.BrotliFixtures;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -57,7 +58,7 @@ class BodyContentEncodingOpenSearchIT {
         byte[] plain = "{\"metric\":42}".getBytes(StandardCharsets.UTF_8);
         pushEncodedBodyAndAssert(
                 "br",
-                brotli(plain),
+                BrotliFixtures.metricJson(),
                 "application/json",
                 ContentType.JSON,
                 plain,
@@ -167,11 +168,6 @@ class BodyContentEncodingOpenSearchIT {
         assertThat(encoding.get("complete")).isEqualTo(true);
         assertThat(nestedMap(stored, "meta").containsKey("export")).isFalse();
         return stored;
-    }
-
-    private static byte[] brotli(byte[] input) throws Exception {
-        com.aayushatharva.brotli4j.Brotli4jLoader.ensureAvailability();
-        return com.aayushatharva.brotli4j.encoder.Encoder.compress(input);
     }
 
     private static byte[] deflate(byte[] input) {
