@@ -16,7 +16,6 @@ import ai.anomalousvectors.tools.burp.sinks.TrafficHttpHandler;
 import ai.anomalousvectors.tools.burp.sinks.TrafficProxyHttpHandler;
 import ai.anomalousvectors.tools.burp.ui.BurpExporterPanel;
 import ai.anomalousvectors.tools.burp.ui.ConfigPanel;
-import ai.anomalousvectors.tools.burp.ui.text.Tooltips;
 import ai.anomalousvectors.tools.burp.utils.BurpRuntimeMetadata;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.ManagedDiskPaths;
@@ -76,7 +75,6 @@ public class Exporter implements BurpExtension {
             MontoyaApiProvider.set(api);
             BurpRuntimeMetadata.prime(api);
             initializeManagedStorage();
-            Tooltips.configureSharedToolTipManager();
             logForwarder = new ExporterIndexLogForwarder();
             Logger.registerListener(logForwarder);
             BatchSizeController.getInstance().setOnChangeListener(
@@ -162,7 +160,6 @@ public class Exporter implements BurpExtension {
         contextMenuRegistration = null;
         safeDeregister(suiteTabRegistration);
         suiteTabRegistration = null;
-        Tooltips.restoreSharedPopupFactory();
 
         BatchSizeController.getInstance().setOnChangeListener(null);
         if (ExporterIndexStatsReporter.shouldAttemptFinalPushOnUnload()) {

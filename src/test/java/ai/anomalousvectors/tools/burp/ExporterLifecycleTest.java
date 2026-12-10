@@ -34,7 +34,6 @@ import ai.anomalousvectors.tools.burp.sinks.SitemapIndexReporter;
 import ai.anomalousvectors.tools.burp.sinks.ExporterIndexStatsReporter;
 import ai.anomalousvectors.tools.burp.sinks.TrafficExportQueue;
 import ai.anomalousvectors.tools.burp.ui.ConfigPanel;
-import ai.anomalousvectors.tools.burp.ui.text.Tooltips;
 import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
 import ai.anomalousvectors.tools.burp.utils.BurpRuntimeMetadata;
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -96,7 +95,6 @@ class ExporterLifecycleTest {
             if (fixture.unloadHandler.get() != null) {
                 fixture.unloadHandler.get().extensionUnloaded();
             }
-            Tooltips.restoreSharedPopupFactory();
             ExportReporterLifecycle.resetForTests();
             Logger.resetState();
         }
@@ -122,7 +120,6 @@ class ExporterLifecycleTest {
             assertThat(MontoyaApiProvider.get()).isNull();
             assertThat(getStaticList(Logger.class, "LISTENERS")).isEmpty();
         } finally {
-            Tooltips.restoreSharedPopupFactory();
             ExportReporterLifecycle.resetForTests();
             Logger.resetState();
         }
@@ -131,7 +128,6 @@ class ExporterLifecycleTest {
 
     @Test
     void unloadingHandler_deregistersResources_and_stopsBackgroundWork() throws IOException {
-        Tooltips.restoreSharedPopupFactory();
         PopupFactory popupFactoryBeforeInitialize = PopupFactory.getSharedInstance();
         try {
             ApiFixture fixture = new ApiFixture();
@@ -167,7 +163,6 @@ class ExporterLifecycleTest {
             verify(fixture.logging).logToOutput(argThat(msg ->
                     msg.contains("unloaded") && !msg.startsWith("[")));
         } finally {
-            Tooltips.restoreSharedPopupFactory();
             ExportReporterLifecycle.resetForTests();
             Logger.resetState();
         }
@@ -195,7 +190,6 @@ class ExporterLifecycleTest {
                     argThat(message -> message.contains("unloaded")));
             verify(fixture.logging, never()).logToError(any(String.class));
         } finally {
-            Tooltips.restoreSharedPopupFactory();
             ExportReporterLifecycle.resetForTests();
             Logger.resetState();
         }
@@ -223,7 +217,6 @@ class ExporterLifecycleTest {
             assertThat(RuntimeConfig.isExportStopping()).isFalse();
             assertThat(RuntimeConfig.isExportStopForceAbortRequested()).isFalse();
         } finally {
-            Tooltips.restoreSharedPopupFactory();
             ExportReporterLifecycle.resetForTests();
             Logger.resetState();
         }

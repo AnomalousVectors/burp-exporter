@@ -30,10 +30,7 @@ import javax.swing.JPasswordField;
 import javax.swing.JRadioButton;
 import javax.swing.JTextField;
 import javax.swing.JToolTip;
-import javax.swing.Popup;
-import javax.swing.PopupFactory;
 import javax.swing.SwingUtilities;
-import javax.swing.ToolTipManager;
 import javax.swing.event.PopupMenuEvent;
 import javax.swing.event.PopupMenuListener;
 import javax.swing.plaf.basic.BasicComboPopup;
@@ -43,7 +40,6 @@ import javax.swing.plaf.basic.BasicComboPopup;
  */
 public final class Tooltips {
     private static final String HTML_DISABLE = "html.disable";
-    private static final String WINDOW_CLAMP_KEY = Tooltips.class.getName() + ".clampToWindow";
     private static final String TIP_TO_RIGHT_KEY = Tooltips.class.getName() + ".tipToRight";
     private static final String TOOLTIP_FORWARDER_KEY = Tooltips.class.getName() + ".tooltipForwarder";
     private static final int STRUCTURED_TOOLTIP_THRESHOLD = 120;
@@ -51,10 +47,6 @@ public final class Tooltips {
     /** Soft cap so long HTML tips stay near the hover target instead of spanning the Burp window. */
     private static final int MAX_CONSTRAINED_TIP_WIDTH_PX = 420;
     private static final int COMBO_ITEM_TIP_GAP_PX = 8;
-    private static PopupFactory previousPopupFactory;
-    private static PopupFactory installedPopupFactory;
-    /** Protects replacement and restoration of Swing's process-wide popup factory. */
-    private static final Object POPUP_FACTORY_LOCK = new Object();
 
     /** Hover delay before showing a tooltip (initial and when moving to another control). */
     public static final int TOOLTIP_SHOW_DELAY_MS = 100;
@@ -62,37 +54,24 @@ public final class Tooltips {
     private Tooltips() {}
 
     /**
-     * Configures the JVM-wide {@link ToolTipManager} for consistent hover behavior across every
-     * extension panel (Config, Log, Stats, About).
-     *
-     * <p>Invoked once from {@link ai.anomalousvectors.tools.burp.Exporter#initialize}. Tooltips appear
-     * after {@link #TOOLTIP_SHOW_DELAY_MS} ms on first hover and when moving to another control.
-     * They stay visible while the cursor remains over the hover target ({@code dismissDelay} is
-     * effectively unlimited). Also installs a {@link PopupFactory} that keeps exporter HTML
-     * tooltips inside the ancestor Burp window when possible. Invoke during extension
-     * initialization before tooltip events begin; do not race this method with
-     * {@link #restoreSharedPopupFactory()}.</p>
-     */
-    public static void configureSharedToolTipManager() {
-        ToolTipManager manager = ToolTipManager.sharedInstance();
-        manager.setInitialDelay(TOOLTIP_SHOW_DELAY_MS);
-        manager.setReshowDelay(TOOLTIP_SHOW_DELAY_MS);
-        manager.setDismissDelay(Integer.MAX_VALUE);
-        installWindowClampedPopupFactory();
-    }
-
-    /**
      * Creates an HTML-enabled tooltip owned by a Swing component.
      *
      * <p>Caller must invoke on the EDT.</p>
      *
      * @param owner component that owns the tooltip; may be {@code null}
-     * @return tooltip configured for HTML rendering and window clamping
+     * @return mouse-transparent tooltip configured for HTML rendering
      */
     public static JToolTip createHtmlToolTip(JComponent owner) {
-        JToolTip toolTip = new JToolTip();
+        JToolTip toolTip = new JToolTip() {
+            @Serial private static final long serialVersionUID = 1L;
+
+            /** Keeps help from intercepting mouse events intended for the underlying control. */
+            @Override
+            public boolean contains(int x, int y) {
+                return false;
+            }
+        };
         toolTip.putClientProperty(HTML_DISABLE, Boolean.FALSE);
-        toolTip.putClientProperty(WINDOW_CLAMP_KEY, Boolean.TRUE);
         toolTip.setComponent(owner);
         return toolTip;
     }
@@ -102,7 +81,7 @@ public final class Tooltips {
      *
      * <p>Overflow is corrected by sliding toward the nearest fitting edge (not by flipping the tip
      * to the far side of the preferred point). Used by field tooltips, combo item tooltips, and the
-     * window-clamped {@link PopupFactory}.</p>
+     * exporter-owned tooltip controller.</p>
      *
      * @param bounds window or screen bounds in screen coordinates
      * @param preferredX preferred tip X
@@ -140,37 +119,6 @@ public final class Tooltips {
             y = Math.min(Math.max(preferredY, minY), maxY);
         }
         return new Point(x, y);
-    }
-
-    private static void installWindowClampedPopupFactory() {
-        synchronized (POPUP_FACTORY_LOCK) {
-            PopupFactory current = PopupFactory.getSharedInstance();
-            if (current == installedPopupFactory || current instanceof WindowClampedPopupFactory) {
-                return;
-            }
-            previousPopupFactory = current;
-            installedPopupFactory = new WindowClampedPopupFactory(current);
-            PopupFactory.setSharedInstance(installedPopupFactory);
-        }
-    }
-
-    /**
-     * Restores the shared popup factory replaced by {@link #configureSharedToolTipManager()}.
-     *
-     * <p>The previous factory is restored only while this class's wrapper is still installed, so
-     * cleanup does not overwrite a newer factory installed by Burp or another extension. Invoke
-     * during extension teardown after tooltip events have stopped.</p>
-     */
-    public static void restoreSharedPopupFactory() {
-        synchronized (POPUP_FACTORY_LOCK) {
-            if (installedPopupFactory != null
-                    && previousPopupFactory != null
-                    && PopupFactory.getSharedInstance() == installedPopupFactory) {
-                PopupFactory.setSharedInstance(previousPopupFactory);
-            }
-            installedPopupFactory = null;
-            previousPopupFactory = null;
-        }
     }
 
     private static Rectangle resolveClampBounds(Component owner) {
@@ -251,6 +199,11 @@ public final class Tooltips {
         prepareOpaqueTip(tip);
         Dimension tipSize = tip.getPreferredSize();
         return clampToBounds(resolveClampBounds(owner), preferredX, preferredY, tipSize, WINDOW_EDGE_MARGIN_PX);
+    }
+
+    static Point fitOwnedTooltip(JComponent owner, JToolTip tip, int x, int y) {
+        return Boolean.TRUE.equals(owner.getClientProperty(TIP_TO_RIGHT_KEY))
+                ? fitTooltipToRightOfOwner(owner, tip) : fitTooltipPopup(owner, tip, x, y);
     }
 
     /**
@@ -475,43 +428,6 @@ public final class Tooltips {
             return new Point(avoid.x - width - gap, preferred.y);
         }
         return new Point(avoid.x, avoid.y + avoid.height + gap);
-    }
-
-    /**
-     * Popup factory that keeps exporter HTML tooltips inside the ancestor window when possible.
-     *
-     * <p>Non-exporter popups (Burp menus, dialogs, etc.) are delegated unchanged.</p>
-     */
-    private static final class WindowClampedPopupFactory extends PopupFactory {
-        private final PopupFactory delegate;
-
-        private WindowClampedPopupFactory(PopupFactory delegate) {
-            this.delegate = Objects.requireNonNull(delegate, "delegate");
-        }
-
-        /**
-         * Creates a popup, fitting exporter tooltips to their owner window when possible.
-         *
-         * @param owner popup owner
-         * @param contents popup contents
-         * @param x requested screen X coordinate
-         * @param y requested screen Y coordinate
-         * @return popup created by the wrapped factory
-         * @throws IllegalArgumentException when the wrapped factory rejects the request
-         */
-        @Override
-        public Popup getPopup(Component owner, Component contents, int x, int y)
-                throws IllegalArgumentException {
-            if (contents instanceof JToolTip tip
-                    && Boolean.TRUE.equals(tip.getClientProperty(WINDOW_CLAMP_KEY))) {
-                Point fitted = owner instanceof JComponent jc
-                        && Boolean.TRUE.equals(jc.getClientProperty(TIP_TO_RIGHT_KEY))
-                        ? fitTooltipToRightOfOwner(owner, tip)
-                        : fitTooltipPopup(owner, tip, x, y);
-                return delegate.getPopup(owner, tip, fitted.x, fitted.y);
-            }
-            return delegate.getPopup(owner, contents, x, y);
-        }
     }
 
     /**
@@ -855,9 +771,9 @@ public final class Tooltips {
      * fall back to above/beside, and stay mouse-transparent so they cannot steal hover from the
      * list or create a show/hide feedback loop. Tips stay opaque for readability.</p>
      *
-     * <p>Popup ownership, popup-list references, handlers, and the current hover value are
-     * transient. {@link #addNotify()} and {@link #updateUI()} rebuild popup-list wiring lazily on
-     * the EDT after deserialization; an open popup and current hover value are not restored.</p>
+     * <p>Popup-list references and handlers are transient. {@link #addNotify()} and
+     * {@link #updateUI()} rebuild wiring on the EDT when an {@link ExporterTooltips} owner is
+     * present. The controller owns the popup and disposes it with the exporter UI.</p>
      *
      * @param <E> combo item type
      */
@@ -865,10 +781,8 @@ public final class Tooltips {
         @Serial private static final long serialVersionUID = 1L;
 
         private final java.util.HashMap<Object, String> itemTooltips;
-        private transient Popup itemTooltipPopup;
         private transient JList<?> popupList;
         private transient MouseAdapter popupTooltipHandler;
-        private transient Object popupTooltipValue;
 
         /**
          * Creates a combo box with item-specific HTML tooltip text.
@@ -938,6 +852,13 @@ public final class Tooltips {
             syncPopupListTooltips();
         }
 
+        /** Releases popup-list callbacks while this combo is detached. Caller must use the EDT. */
+        @Override
+        public void removeNotify() {
+            uninstallPopupListTooltipHandler();
+            super.removeNotify();
+        }
+
         /**
          * Restores renderer and tooltip wiring after a look-and-feel update.
          *
@@ -985,8 +906,8 @@ public final class Tooltips {
             }
         }
 
-        private void syncPopupListTooltips() {
-            if (getUI() == null) {
+        void syncPopupListTooltips() {
+            if (getUI() == null || ExporterTooltips.ownerOf(this) == null) {
                 return;
             }
             int childCount = getUI().getAccessibleChildrenCount(this);
@@ -1011,12 +932,13 @@ public final class Tooltips {
                 @Override
                 public void mouseMoved(MouseEvent e) {
                     int index = popupList.locationToIndex(e.getPoint());
-                    if (index < 0) {
+                    Rectangle cell = index < 0 ? null : popupList.getCellBounds(index, index);
+                    if (cell == null || !cell.contains(e.getPoint())) {
                         hideItemTooltip();
                         return;
                     }
                     Object value = popupList.getModel().getElementAt(index);
-                    showItemTooltip(popupList, e, value, tooltipFor(value));
+                    showItemTooltip(popupList, e, tooltipFor(value));
                 }
 
                 @Override
@@ -1028,7 +950,7 @@ public final class Tooltips {
             popupList.addMouseMotionListener(popupTooltipHandler);
         }
 
-        private void uninstallPopupListTooltipHandler() {
+        void uninstallPopupListTooltipHandler() {
             if (popupList != null && popupTooltipHandler != null) {
                 popupList.removeMouseListener(popupTooltipHandler);
                 popupList.removeMouseMotionListener(popupTooltipHandler);
@@ -1038,7 +960,7 @@ public final class Tooltips {
             hideItemTooltip();
         }
 
-        private void showItemTooltip(Component owner, MouseEvent event, Object value, String tooltip) {
+        private void showItemTooltip(Component owner, MouseEvent event, String tooltip) {
             if (!(owner instanceof JList<?> list)) {
                 hideItemTooltip();
                 return;
@@ -1047,39 +969,17 @@ public final class Tooltips {
                 hideItemTooltip();
                 return;
             }
-            if (Objects.equals(value, popupTooltipValue) && itemTooltipPopup != null) {
-                return;
+            ExporterTooltips controller = ExporterTooltips.ownerOf(this);
+            if (controller != null) {
+                controller.showItem(this, list, event, tooltip);
             }
-            hideItemTooltip();
-            popupTooltipValue = value;
-            // Mouse-transparent tip: contains() always false so the open combo list keeps receiving
-            // mouse events even if placement still overlaps. That stops the show/hide flicker loop.
-            JToolTip toolTip = new JToolTip() {
-                @Serial private static final long serialVersionUID = 1L;
-
-                @Override
-                public boolean contains(int x, int y) {
-                    return false;
-                }
-            };
-            toolTip.putClientProperty(HTML_DISABLE, Boolean.FALSE);
-            toolTip.setComponent(this);
-            toolTip.setTipText(tooltip);
-            Point fitted = fitComboItemTooltip(list, toolTip, event);
-            itemTooltipPopup = PopupFactory.getSharedInstance().getPopup(
-                    owner,
-                    toolTip,
-                    fitted.x,
-                    fitted.y);
-            itemTooltipPopup.show();
         }
 
         private void hideItemTooltip() {
-            if (itemTooltipPopup != null) {
-                itemTooltipPopup.hide();
-                itemTooltipPopup = null;
+            ExporterTooltips controller = ExporterTooltips.ownerOf(this);
+            if (controller != null) {
+                controller.hideItem(this);
             }
-            popupTooltipValue = null;
         }
 
         private final class TooltipListCellRenderer extends DefaultListCellRenderer {
@@ -1129,6 +1029,10 @@ public final class Tooltips {
     public static <T extends JComponent> T apply(T component, String tooltip) {
         component.putClientProperty(HTML_DISABLE, Boolean.FALSE);
         component.setToolTipText(tooltip);
+        ExporterTooltips controller = ExporterTooltips.ownerOf(component);
+        if (controller != null) {
+            controller.claimTooltipEvents(component);
+        }
         return component;
     }
 
@@ -1151,7 +1055,7 @@ public final class Tooltips {
 
     /**
      * Applies one HTML tooltip to a metric row and each direct child so hover on labels and
-     * values uses the same {@link ToolTipManager} delays as {@link #configureSharedToolTipManager()}.
+     * values uses the same exporter-owned hover behavior.
      *
      * <p>Caller must invoke on the EDT. Null rows and null or blank tooltips are ignored.</p>
      *
@@ -1316,45 +1220,12 @@ public final class Tooltips {
     }
 
     private static void installTooltipForwarder(JComponent child, JComponent tooltipOwner) {
-        Object existing = child.getClientProperty(TOOLTIP_FORWARDER_KEY);
-        if (existing instanceof ComboChildTooltipForwarder forwarder) {
-            child.removeMouseListener(forwarder);
-            child.removeMouseMotionListener(forwarder);
-        }
         child.setToolTipText(null);
-        ComboChildTooltipForwarder forwarder = new ComboChildTooltipForwarder(child, tooltipOwner);
-        child.addMouseListener(forwarder);
-        child.addMouseMotionListener(forwarder);
-        child.putClientProperty(TOOLTIP_FORWARDER_KEY, forwarder);
+        child.putClientProperty(TOOLTIP_FORWARDER_KEY, tooltipOwner);
     }
 
-    /** Forwards combo-child hover events to the combo so the combo's HTML tooltip is used. */
-    private static final class ComboChildTooltipForwarder extends MouseAdapter {
-        private final JComponent source;
-        private final JComponent tooltipOwner;
-
-        private ComboChildTooltipForwarder(JComponent source, JComponent tooltipOwner) {
-            this.source = source;
-            this.tooltipOwner = tooltipOwner;
-        }
-
-        @Override
-        public void mouseEntered(MouseEvent e) {
-            ToolTipManager.sharedInstance().mouseEntered(convert(e));
-        }
-
-        @Override
-        public void mouseMoved(MouseEvent e) {
-            ToolTipManager.sharedInstance().mouseMoved(convert(e));
-        }
-
-        @Override
-        public void mouseExited(MouseEvent e) {
-            ToolTipManager.sharedInstance().mouseExited(convert(e));
-        }
-
-        private MouseEvent convert(MouseEvent e) {
-            return SwingUtilities.convertMouseEvent(source, e, tooltipOwner);
-        }
+    static JComponent tooltipOwner(JComponent source) {
+        Object value = source.getClientProperty(TOOLTIP_FORWARDER_KEY);
+        return value instanceof JComponent owner ? owner : source;
     }
 }

@@ -75,6 +75,7 @@ class WorkerShutdownTest {
             Map.entry("ui/controller/ConfigController.java", 2),
             Map.entry("ui/LogPanel.java", 1),
             Map.entry("ui/StatsPanel.java", 1),
+            Map.entry("ui/text/ExporterTooltips.java", 1),
             Map.entry("utils/concurrent/EdtMonitor.java", 2),
             Map.entry("utils/concurrent/LazyScheduler.java", 2),
             Map.entry("utils/concurrent/SnapshotExportEngine.java", 2),
@@ -115,7 +116,10 @@ class WorkerShutdownTest {
      * timers are run-fenced and stopped on panel removal/unload; ConfigPanelConfigurationApplicationTest
      * covers delayed callbacks after Stop, restart and unload. Config hint, Log debounce, and
      * Stats refresh timers are EDT-owned, non-blocking, and stopped or rendered
-     * harmless by panel lifecycle. EdtMonitor is snapshot-reference-counted and terminates when
+     * harmless by panel lifecycle. ExporterTooltips owns one non-repeating show timer per UI;
+     * removal cancels pending help, and unload fences queued work before EDT disposal.
+     * ExporterTooltipsTest covers cancellation and clean reattachment without duplicate listeners.
+     * EdtMonitor is snapshot-reference-counted and terminates when
      * the last snapshot exits.</p>
      *
      * <p>Cached search clients are closed asynchronously on Stop and synchronously on unload;

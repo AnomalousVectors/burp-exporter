@@ -66,6 +66,7 @@ import org.jfree.data.time.TimeSeries;
 import org.jfree.data.time.TimeSeriesCollection;
 
 import ai.anomalousvectors.tools.burp.ui.text.Tooltips;
+import ai.anomalousvectors.tools.burp.ui.text.ExporterChartPanel;
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
@@ -2545,7 +2546,7 @@ public final class StatsPanel extends JPanel {
     }
 
     private static ChartPanel createRateChartPanel(JFreeChart chart) {
-        ChartPanel panel = new ChartPanel(chart);
+        ChartPanel panel = new ExporterChartPanel(chart);
         configureChartPanelDrawing(panel);
         return panel;
     }

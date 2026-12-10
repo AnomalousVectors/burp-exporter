@@ -7,6 +7,7 @@ import javax.swing.JPanel;
 import javax.swing.JTabbedPane;
 
 import ai.anomalousvectors.tools.burp.ui.primitives.ScrollPanes;
+import ai.anomalousvectors.tools.burp.ui.text.ExporterTooltips;
 
 /**
  * Top-level tabbed UI for the Burp Exporter extension.
@@ -19,13 +20,14 @@ public final class BurpExporterPanel extends JPanel {
     private static final long serialVersionUID = 1L;
 
     private final ConfigPanel configPanel;
+    /** Live tooltip ownership is disposed on unload and is not serialized. */
+    private final transient ExporterTooltips tooltips;
 
     /**
      * Constructs the top-level tab container for the extension.
      * <p>
-     * Caller must invoke on the EDT. Tooltip hover timing is configured once in
-     * {@link ai.anomalousvectors.tools.burp.Exporter#initialize}. Mounts all major panels inside a
-     * {@link JTabbedPane} wrapped with scroll panes.</p>
+     * Caller must invoke on the EDT. Mounts all major panels inside a {@link JTabbedPane} wrapped
+     * with scroll panes and installs exporter-owned help without changing host tooltip policy.</p>
      */
     public BurpExporterPanel() {
         super(new BorderLayout());
@@ -40,15 +42,17 @@ public final class BurpExporterPanel extends JPanel {
         tabbedPane.addTab("About",  ScrollPanes.wrap(new AboutPanel()));
 
         add(tabbedPane, BorderLayout.CENTER);
+        tooltips = new ExporterTooltips(this);
     }
 
     /**
      * Closes extension-owned UI callbacks before Burp removes the suite tab.
      *
-     * <p>Safe to invoke from Burp's unload thread. Swing components are not mutated here; the
-     * Config panel only closes its background controller and fences later callbacks.</p>
+     * <p>Safe to invoke from Burp's unload thread. Controllers fence later callbacks immediately;
+     * tooltip listeners and popups are disposed on the EDT.</p>
      */
     public void closeForUnload() {
+        tooltips.close();
         configPanel.closeForUnload();
     }
 

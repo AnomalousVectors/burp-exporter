@@ -210,6 +210,18 @@ public final class TriStateCheckBox extends JCheckBox {
     }
 
     /**
+     * Adds a passive tooltip observer without admitting look-and-feel toggle handlers.
+     *
+     * <p>Caller must invoke on the EDT. The observer must not consume events or change selection;
+     * remove it with {@link #removeMouseListener(MouseListener)} when its tooltip owner closes.</p>
+     *
+     * @param listener tooltip-only event observer; {@code null} is ignored as in Swing
+     */
+    public void addTooltipMouseListener(MouseListener listener) {
+        super.addMouseListener(listener);
+    }
+
+    /**
      * Returns the installed tri-state model.
      *
      * @return model used for logical selection and mixed-state rendering

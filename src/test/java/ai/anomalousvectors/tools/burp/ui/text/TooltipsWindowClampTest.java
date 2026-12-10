@@ -8,8 +8,6 @@ import java.awt.Rectangle;
 
 import javax.swing.JPanel;
 import javax.swing.JToolTip;
-import javax.swing.PopupFactory;
-import javax.swing.ToolTipManager;
 
 import org.junit.jupiter.api.Test;
 
@@ -44,35 +42,6 @@ class TooltipsWindowClampTest {
         Tooltips.constrainTipWidthToBounds(new Rectangle(0, 0, 200, 500), tip);
 
         assertThat(tip.getPreferredSize().width).isLessThanOrEqualTo(200 - 8);
-    }
-
-    @Test
-    void sharedPopupFactory_installAndRestore_areIdempotent() {
-        ToolTipManager manager = ToolTipManager.sharedInstance();
-        int initialDelay = manager.getInitialDelay();
-        int reshowDelay = manager.getReshowDelay();
-        int dismissDelay = manager.getDismissDelay();
-        Tooltips.restoreSharedPopupFactory();
-        PopupFactory original = PopupFactory.getSharedInstance();
-        try {
-            Tooltips.configureSharedToolTipManager();
-            PopupFactory installed = PopupFactory.getSharedInstance();
-            assertThat(installed).isNotSameAs(original);
-
-            Tooltips.configureSharedToolTipManager();
-            assertThat(PopupFactory.getSharedInstance()).isSameAs(installed);
-
-            Tooltips.restoreSharedPopupFactory();
-            assertThat(PopupFactory.getSharedInstance()).isSameAs(original);
-            Tooltips.restoreSharedPopupFactory();
-            assertThat(PopupFactory.getSharedInstance()).isSameAs(original);
-        } finally {
-            Tooltips.restoreSharedPopupFactory();
-            PopupFactory.setSharedInstance(original);
-            manager.setInitialDelay(initialDelay);
-            manager.setReshowDelay(reshowDelay);
-            manager.setDismissDelay(dismissDelay);
-        }
     }
 
     @Test
