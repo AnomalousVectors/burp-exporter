@@ -12,9 +12,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.PrivateKey;
+import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -41,10 +43,15 @@ final class TlsTestServer implements AutoCloseable {
     private final SSLServerSocket serverSocket;
     private final Thread acceptThread;
     private final AtomicReference<IOException> failure = new AtomicReference<>();
+    private final AtomicInteger clientChainLength = new AtomicInteger();
     private volatile boolean closed;
 
     private TlsTestServer(boolean requireClientCertificate) throws Exception {
-        SSLContext context = serverContext(requireClientCertificate);
+        this(requireClientCertificate, null);
+    }
+
+    private TlsTestServer(boolean requireClientCertificate, byte[] clientRoot) throws Exception {
+        SSLContext context = serverContext(requireClientCertificate, clientRoot);
         serverSocket = (SSLServerSocket) context.getServerSocketFactory()
                 .createServerSocket(0, 16, InetAddress.getLoopbackAddress());
         serverSocket.setNeedClientAuth(requireClientCertificate);
@@ -55,6 +62,15 @@ final class TlsTestServer implements AutoCloseable {
 
     static TlsTestServer start(boolean requireClientCertificate) throws Exception {
         return new TlsTestServer(requireClientCertificate);
+    }
+
+    /** Requires a client chain rooted in the supplied public CA instead of trusting the fixture leaf. */
+    static TlsTestServer startWithClientRoot(byte[] clientRoot) throws Exception {
+        return new TlsTestServer(true, clientRoot);
+    }
+
+    int clientChainLength() {
+        return clientChainLength.get();
     }
 
     int port() {
@@ -99,8 +115,11 @@ final class TlsTestServer implements AutoCloseable {
             try (SSLSocket socket = acceptedSocket) {
                 socket.setSoTimeout(2_000);
                 socket.startHandshake();
-                consumeRequest(socket);
-                writeResponse(socket.getOutputStream());
+                if (socket.getNeedClientAuth()) {
+                    clientChainLength.set(socket.getSession().getPeerCertificates().length);
+                }
+                String request = consumeRequest(socket);
+                writeResponse(socket.getOutputStream(), request);
             } catch (SSLException | SocketException ignored) {
                 // Negative tests may reject TLS explicitly or abort the peer connection during the handshake.
             } catch (IOException e) {
@@ -112,31 +131,42 @@ final class TlsTestServer implements AutoCloseable {
         }
     }
 
-    private static void consumeRequest(SSLSocket socket) throws IOException {
+    private static String consumeRequest(SSLSocket socket) throws IOException {
         BufferedReader reader = new BufferedReader(
                 new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+        String request = reader.readLine();
         String line;
+        int contentLength = 0;
         while ((line = reader.readLine()) != null && !line.isEmpty()) {
-            // Consume the request head; fixture bulk requests have small, fully sent bodies.
+            if (line.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:")) {
+                contentLength = Integer.parseInt(line.substring("content-length:".length()).trim());
+            }
         }
+        // Fixture bodies are ASCII, so each character consumes one Content-Length byte.
+        for (int remaining = contentLength; remaining > 0; remaining--) {
+            if (reader.read() < 0) throw new IOException("Incomplete fixture request body");
+        }
+        return request == null ? "" : request;
     }
 
-    private static void writeResponse(OutputStream output) throws IOException {
-        byte[] body = ("{\"name\":\"fixture\",\"cluster_name\":\"fixture\",\"cluster_uuid\":\"fixture\","
+    private static void writeResponse(OutputStream output, String request) throws IOException {
+        String json = request.contains("_bulk")
+                ? "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}}]}"
+                : ("{\"name\":\"fixture\",\"cluster_name\":\"fixture\",\"cluster_uuid\":\"fixture\","
                 + "\"tagline\":\"fixture\",\"version\":{\"distribution\":\"opensearch\",\"number\":\"3.7.0\","
                 + "\"build_type\":\"tar\",\"build_hash\":\"fixture\",\"build_date\":\"2026-01-01T00:00:00Z\","
                 + "\"build_snapshot\":false,\"lucene_version\":\"10.4.0\","
                 + "\"minimum_wire_compatibility_version\":\"2.19.0\","
-                + "\"minimum_index_compatibility_version\":\"2.0.0\"}}")
-                .getBytes(StandardCharsets.US_ASCII);
-        String head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                + "\"minimum_index_compatibility_version\":\"2.0.0\"}}");
+        byte[] body = json.getBytes(StandardCharsets.US_ASCII);
+        String head = "HTTP/1.1 200 OK\r\nX-Elastic-Product: Elasticsearch\r\nContent-Type: application/json\r\nContent-Length: "
                 + body.length + "\r\nConnection: close\r\n\r\n";
         output.write(head.getBytes(StandardCharsets.US_ASCII));
         output.write(body);
         output.flush();
     }
 
-    private static SSLContext serverContext(boolean requireClientCertificate) throws Exception {
+    private static SSLContext serverContext(boolean requireClientCertificate, byte[] clientRoot) throws Exception {
         KeyStore store = keyStore();
         KeyManagerFactory keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         keyManagers.init(store, STORE_PASSWORD);
@@ -145,7 +175,10 @@ final class TlsTestServer implements AutoCloseable {
         if (requireClientCertificate) {
             KeyStore trustStore = KeyStore.getInstance(KeyStore.getDefaultType());
             trustStore.load(null, null);
-            trustStore.setCertificateEntry(ALIAS, store.getCertificate(ALIAS));
+            try (var input = new ByteArrayInputStream(clientRoot == null ? new byte[0] : clientRoot)) {
+                trustStore.setCertificateEntry(ALIAS, clientRoot == null ? store.getCertificate(ALIAS)
+                        : CertificateFactory.getInstance("X.509").generateCertificate(input));
+            }
             trustManagers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
             trustManagers.init(trustStore);
         }

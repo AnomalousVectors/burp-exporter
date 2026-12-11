@@ -12,8 +12,10 @@ import java.security.KeyFactory;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -397,7 +399,9 @@ public final class SearchAuth {
      *
      * <p>The method performs blocking file and cryptographic I/O on the calling thread. It is a
      * no-op for modes other than {@link Mode#CERTIFICATE}. Each selected certificate or private-key
-     * file is limited to 10 MiB before parsing.</p>
+     * file is limited to 10 MiB before parsing. Certificate files contain one X.509 certificate
+     * or a leaf-first chain, including any intermediates needed by the server. This client
+     * identity does not alter server-certificate trust or pinning.</p>
      *
      * @param builder mutable SSL context builder that receives key material
      * @throws GeneralSecurityException if credentials are incomplete or key material is invalid
@@ -419,9 +423,9 @@ public final class SearchAuth {
         char[] passphrase = keyPassphrase.toCharArray();
         try {
             keyStore.load(null, new char[0]);
-            Certificate certificate = readCertificate(selectedCertificate);
+            Certificate[] chain = readCertificateChain(selectedCertificate);
             PrivateKey privateKey = readPrivateKey(selectedPrivateKey, passphrase);
-            keyStore.setKeyEntry("opensearch-client", privateKey, passphrase, new Certificate[] { certificate });
+            keyStore.setKeyEntry("opensearch-client", privateKey, passphrase, chain);
             builder.loadKeyMaterial(keyStore, passphrase);
         } finally {
             Arrays.fill(passphrase, '\0');
@@ -449,10 +453,21 @@ public final class SearchAuth {
         }
     }
 
-    private static Certificate readCertificate(Path path) throws IOException, GeneralSecurityException {
+    private static Certificate[] readCertificateChain(Path path) throws IOException, GeneralSecurityException {
         byte[] certificateBytes = readBoundedFile(path, "Client certificate");
         try (var input = new ByteArrayInputStream(certificateBytes)) {
-            return CertificateFactory.getInstance("X.509").generateCertificate(input);
+            CertificateFactory factory = CertificateFactory.getInstance("X.509");
+            List<Certificate> chain = new ArrayList<>();
+            while (input.available() > 0) {
+                input.mark(1);
+                int next = input.read();
+                if (next == ' ' || next == '\t' || next == '\r' || next == '\n') continue;
+                input.reset();
+                // Parse each member so malformed trailing input cannot silently discard a chain.
+                chain.add(factory.generateCertificate(input));
+            }
+            if (chain.isEmpty()) throw new CertificateException("Client certificate file contains no certificate.");
+            return chain.toArray(Certificate[]::new);
         } finally {
             Arrays.fill(certificateBytes, (byte) 0);
         }
