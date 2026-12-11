@@ -120,6 +120,13 @@ final class SearchBulkHttpExecutor {
             int responseLimit,
             BulkResponseHandler<T> handler) throws IOException {
         SearchConnectionSettings settings = SearchConnectionSettings.runtime(baseUrl);
+        return settings.withDiagnostics(() -> executeCapturedBulkPost(settings, indexName, body, responseLimit, handler));
+    }
+
+    private static <T> T executeCapturedBulkPost(
+            SearchConnectionSettings settings, String indexName, byte[] body, int responseLimit,
+            BulkResponseHandler<T> handler) throws IOException {
+        String baseUrl = settings.baseUrl();
         byte[] ndjson = body == null ? new byte[0] : body;
         OfferedLoadGovernor.Permit permit = OfferedLoadGovernor.acquire(ndjson.length);
         try (permit) {

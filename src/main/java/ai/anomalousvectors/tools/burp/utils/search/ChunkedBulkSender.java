@@ -268,6 +268,13 @@ public final class ChunkedBulkSender {
             int maxBatch,
             long maxBytes,
             long maxWaitMs) {
+        return DiagnosticText.withCredentials(List.of(),
+                () -> pushForRunWithDiagnostics(baseUrl, indexName, indexKey, queue, maxBatch, maxBytes, maxWaitMs));
+    }
+
+    private static Result pushForRunWithDiagnostics(
+            String baseUrl, String indexName, String indexKey, BlockingQueue<TrafficQueueEntry> queue,
+            int maxBatch, long maxBytes, long maxWaitMs) {
         TrafficQueueEntry firstEntry = pollFirstEntry(queue, maxWaitMs);
         if (firstEntry == null) {
             return new Result(0, 0, 0, 0);

@@ -1,6 +1,9 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
 import java.io.IOException;
+import java.util.ArrayList;
+
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -119,6 +122,26 @@ public final class SearchConnectionSettings {
 
     /** Returns the sensitive immutable authentication descriptor; never log its values. */
     public SearchAuth auth() { return auth; }
+
+    /**
+     * Redacts diagnostics using the credentials captured for this operation.
+     *
+     * <p>Invoke around response/error conversion, including its exception handlers. Only
+     * credential references are scoped; request and response log entries are not buffered.
+     * The context ends on return or failure and is confined to the calling thread.</p>
+     * @param operation owner of diagnostic conversion and publication
+     * @param <T> result type
+     * @param <E> checked failure type
+     * @return operation result
+     * @throws E original operation failure
+     */
+    public <T, E extends Exception> T withDiagnostics(DiagnosticText.Operation<T, E> operation) throws E {
+        var credentials = new ArrayList<>(auth.diagnosticCredentials());
+        credentials.add(awsCredentials.accessKeyId());
+        credentials.add(awsCredentials.secretAccessKey());
+        credentials.add(awsCredentials.sessionToken());
+        return DiagnosticText.withCredentials(credentials, operation);
+    }
 
     /** Returns the captured effective TLS mode, including the explicit insecure override. */
     public String tlsMode() { return tlsMode; }

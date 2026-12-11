@@ -57,4 +57,26 @@ public enum BulkErrorClassification {
         }
         return PERMANENT_TYPES.contains(type.toLowerCase(Locale.ROOT)) ? PERMANENT : TRANSIENT;
     }
+
+    /**
+     * Retry decisions derived before diagnostic text is redacted or shortened.
+     * @param classification permanent or transient outcome
+     * @param sizeFailure whether only a local size limit rejected the document
+     * @param maximumFit whether structural fitting exceeded the absolute search ceiling
+     * @param capacityPressure whether the existing type/reason policy identifies pressure
+     */
+    public record Policy(BulkErrorClassification classification, boolean sizeFailure,
+            boolean maximumFit, boolean capacityPressure) {}
+
+    /**
+     * Captures existing retry and pressure decisions without retaining raw error text.
+     * @param type original database/local error type
+     * @param reason original error reason
+     * @return credential-free policy independent of later display redaction
+     */
+    public static Policy policy(String type, String reason) {
+        boolean maximumFit = SEARCH_MAX_BUDGET_EXCEEDED_TYPE.equalsIgnoreCase(type);
+        return new Policy(of(type), maximumFit || DOCUMENT_TOO_LARGE_TYPE.equalsIgnoreCase(type),
+                maximumFit, BulkRateLimitBackoff.isItemCapacityPressure(type, reason));
+    }
 }

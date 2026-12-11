@@ -121,8 +121,7 @@ public final class PreparedBulkSender {
                 }
                 int sendableIndex = sendableOffset + local;
                 int originalIndex = sendableOriginalIndex.get(sendableIndex);
-                failedItems.add(new SearchClientWrapper.FailedItem(
-                        originalIndex, item.type(), item.reason()));
+                failedItems.add(item.atIndex(originalIndex));
             }
             sendableOffset += part.size();
             int partStart = sendableOffset - part.size();
@@ -184,6 +183,12 @@ public final class PreparedBulkSender {
             String indexName,
             List<PreparedExportDocument> documents,
             int postWaitRefits) {
+        return DiagnosticText.withCredentials(List.of(),
+                () -> pushOneWithDiagnostics(baseUrl, indexName, documents, postWaitRefits));
+    }
+
+    private static SearchClientWrapper.BulkResult pushOneWithDiagnostics(
+            String baseUrl, String indexName, List<PreparedExportDocument> documents, int postWaitRefits) {
         if (!ExportRunContext.allowsRunMutation()) {
             return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.empty(), List.of());
         }
@@ -213,8 +218,7 @@ public final class PreparedBulkSender {
                     if (local < 0 || local >= part.size()) {
                         continue;
                     }
-                    failedItems.add(new SearchClientWrapper.FailedItem(
-                            offset + local, item.type(), item.reason()));
+                    failedItems.add(item.atIndex(offset + local));
                 }
                 for (int position : partResult.noopIndexes) noopIndexes.add(offset + position);
                 offset += part.size();

@@ -3,6 +3,11 @@ package ai.anomalousvectors.tools.burp.utils;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -11,6 +16,101 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
 
 class DiagnosticTextTest {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "line\r\nsecret", "tab\tsecret", "control\u0000secret", "unicode\u2028secret"})
+    void opaqueCredentialIsRedactedBeforeDiagnosticNormalization(String secret) {
+        String detail = "rejected '" + secret + "'";
+        SecureCredentialStore.saveOpenSearchCredentials("fixture", secret);
+        assertThat(DiagnosticText.singleLine(detail, 1_024)).isEqualTo("rejected '***'");
+        assertThat(DiagnosticText.responseBodyPreview(detail)).isEqualTo("rejected '***'");
+        assertThat(DiagnosticText.multiLine(detail, 1_024)).isEqualTo("rejected '***'");
+        SecureCredentialStore.clearAll();
+        DiagnosticText.withCredentials(List.of(secret), () -> {
+            assertThat(DiagnosticText.value(detail)).isEqualTo("rejected '***'");
+            assertThat(DiagnosticText.responseBodyPreview(detail)).isEqualTo("rejected '***'");
+            return null;
+        });
+    }
+    @Test
+    void operationCredentials_surviveRotationAndAreReleasedOnReturnAndFailure() {
+        String secret = "previous-operation-secret";
+        DiagnosticText.withCredentials(List.of(secret), () -> {
+            SecureCredentialStore.saveJwtCredentials("replacement-session-value");
+            assertThat(DiagnosticText.exceptionMessage(new Exception("Rejected '" + secret + "'")))
+                    .doesNotContain(secret).contains("***");
+            DiagnosticText.withCredentials(List.of("nested-operation-secret"), () -> null);
+            assertThat(DiagnosticText.value("nested-operation-secret")).isEqualTo("***");
+            String crossing = "x".repeat(16_380) + secret;
+            assertThat(DiagnosticText.singleLine(crossing, 20_000)).doesNotContain("previous");
+            return null;
+        });
+        assertThat(DiagnosticText.value(secret)).isEqualTo(secret);
+        assertThat(DiagnosticText.value("nested-operation-secret")).isEqualTo("nested-operation-secret");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                DiagnosticText.withCredentials(List.of(secret), () -> {
+                    throw new java.io.IOException("synthetic failure");
+                })).isInstanceOf(java.io.IOException.class);
+        assertThat(DiagnosticText.value(secret)).isEqualTo(secret);
+    }
+
+    @Test
+    void requestLogPublishesBeforeResponseAndWorkerDoesNotRetainCredentials() throws Exception {
+        String secret = "in-flight-operation-secret";
+        var requestLogged = new CountDownLatch(1);
+        var responseReady = new CountDownLatch(1);
+        List<String> events = new CopyOnWriteArrayList<>();
+        Logger.LogListener listener = (level, message) -> {
+            events.add(message);
+            if (message.startsWith("request diagnostic")) requestLogged.countDown();
+        };
+        Logger.registerListener(listener);
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var completion = worker.submit(() -> DiagnosticText.withCredentials(List.of(secret), () -> {
+                Logger.logDebug("request diagnostic " + DiagnosticText.value(secret));
+                if (!responseReady.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Response gate timed out");
+                Logger.logDebug("response diagnostic " + DiagnosticText.value(secret));
+                return null;
+            }));
+            try {
+                assertThat(requestLogged.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(events).contains("request diagnostic ***").doesNotContain("response diagnostic ***");
+                assertThat(DiagnosticText.value(secret)).isEqualTo(secret);
+            } finally {
+                responseReady.countDown();
+            }
+            completion.get(5, TimeUnit.SECONDS);
+            assertThat(events).contains("response diagnostic ***");
+            assertThat(worker.submit(() -> DiagnosticText.value(secret)).get(5, TimeUnit.SECONDS)).isEqualTo(secret);
+        } finally {
+            responseReady.countDown();
+            Logger.unregisterListener(listener);
+        }
+    }
+
+    @Test
+    void concurrentOperationsDoNotShareSecretsAndErrorReleasesContext() throws Exception {
+        var started = new CountDownLatch(2);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var first = workers.submit(() -> DiagnosticText.withCredentials(List.of("first-secret"), () -> {
+                started.countDown();
+                if (!started.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Concurrent gate timed out");
+                return DiagnosticText.value("first-secret second-secret");
+            }));
+            var second = workers.submit(() -> DiagnosticText.withCredentials(List.of("second-secret"), () -> {
+                started.countDown();
+                if (!started.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Concurrent gate timed out");
+                return DiagnosticText.value("first-secret second-secret");
+            }));
+            assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo("*** second-secret");
+            assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo("first-secret ***");
+        }
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                DiagnosticText.withCredentials(List.of("error-secret"), () -> {
+                    throw new AssertionError("synthetic error");
+                })).isInstanceOf(AssertionError.class);
+        assertThat(DiagnosticText.value("error-secret")).isEqualTo("error-secret");
+    }
 
     @Test
     void preview_preservesShortValuesAndNormalizesControlCharacters() {

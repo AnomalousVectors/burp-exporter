@@ -25,10 +25,69 @@ import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
  * bus. It does not claim to discover arbitrary secrets.</p>
  *
  * <p>Thread-safe. The lazy fingerprint key is private to this loaded class. Credential values
- * are read from the in-memory session store only while constructing a diagnostic string and
- * are never retained by this class.</p>
+ * are copied from the in-memory session store while constructing a diagnostic string. Explicit
+ * operation credentials remain thread-confined until their diagnostic owner returns.</p>
  */
 public final class DiagnosticText {
+    private static final ThreadLocal<List<String>> OPERATION_CREDENTIALS = new ThreadLocal<>();
+
+    /**
+     * A diagnostic-owning operation that may throw its original checked exception.
+     * @param <T> result type
+     * @param <E> checked failure type
+     */
+    @FunctionalInterface
+    public interface Operation<T, E extends Exception> {
+        /**
+         * Runs on the caller's thread.
+         * @return operation result
+         * @throws E when the operation fails
+         */
+        T run() throws E;
+    }
+
+    /**
+     * Runs an operation with additional short-lived credential redaction.
+     *
+     * <p>Only credential references are retained, never requests, responses or log entries.
+     * Diagnostic calls do not buffer log entries or wait for response arrival. The context is
+     * confined to the calling thread, is not inherited by workers, and is removed even on failure.
+     * Nested calls extend the current operation so downstream diagnostics retain the credentials
+     * actually used by its transport. Async response handlers must return to this owner before
+     * publishing diagnostics.</p>
+     *
+     * @param credentials sensitive values; empty values are ignored
+     * @param operation bounded-lifetime owner of response/error conversion
+     * @param <T> result type
+     * @param <E> checked failure type
+     * @return operation result
+     * @throws E original operation failure
+     */
+    public static <T, E extends Exception> T withCredentials(
+            List<String> credentials, Operation<T, E> operation) throws E {
+        boolean owner = OPERATION_CREDENTIALS.get() == null;
+        if (owner) OPERATION_CREDENTIALS.set(new ArrayList<>());
+        try {
+            addOperationCredentials(credentials);
+            return operation.run();
+        } finally {
+            if (owner) OPERATION_CREDENTIALS.remove();
+        }
+    }
+
+    /**
+     * Adds resolved signing or transport credentials to the current diagnostic operation.
+     *
+     * <p>Does nothing outside an operation. Never retains values in a global or worker-inherited
+     * registry. Callers must not include message payloads or credential-file contents.</p>
+     * @param credentials sensitive credential values; empty values are ignored
+     */
+    public static void addOperationCredentials(List<String> credentials) {
+        List<String> active = OPERATION_CREDENTIALS.get();
+        if (active != null) {
+            for (String value : credentials) addIfPresent(active, value);
+        }
+    }
 
     /** Maximum UTF-8 bytes retained from a response body. */
     public static final int RESPONSE_BODY_PREVIEW_BYTES = 4 * 1024;
@@ -175,14 +234,15 @@ public final class DiagnosticText {
         if (value == null || maxUtf8Bytes <= 0) {
             return "";
         }
-        String lineStructured = boundedSource(value)
+        List<String> credentials = knownCredentialValues();
+        String lineStructured = redactKnownValues(boundedSource(value, credentials), credentials)
                 .replace("\r\n", "\n")
                 .replace('\r', '\n')
                 .replace('\u0085', '\n')
                 .replace('\u2028', '\n')
                 .replace('\u2029', '\n')
                 .replaceAll("[\\p{Cc}&&[^\\n\\t]]", " ");
-        String normalized = redact(lineStructured)
+        String normalized = redactPatterns(lineStructured)
                 .replaceAll("[\\n\\t\\f]+", " ")
                 .replaceAll(" +", " ")
                 .strip();
@@ -204,12 +264,13 @@ public final class DiagnosticText {
             return "";
         }
         boolean sourceTruncated = body.length() > MAX_SOURCE_CHARS;
-        String normalized = boundedSource(body)
+        List<String> credentials = knownCredentialValues();
+        String normalized = redactKnownValues(boundedSource(body, credentials), credentials)
                 .replace("\r\n", "\n")
                 .replace('\r', '\n')
                 .replaceAll("[\\p{Cc}&&[^\\n\\t]]", " ")
                 .stripTrailing();
-        String redacted = redact(normalized);
+        String redacted = redactPatterns(normalized);
         String bounded = truncateUtf8(redacted, RESPONSE_BODY_PREVIEW_BYTES, "", false);
         boolean byteTruncated = !bounded.equals(redacted);
         if (!sourceTruncated && !byteTruncated) {
@@ -234,12 +295,13 @@ public final class DiagnosticText {
             return "";
         }
         boolean sourceTruncated = value.length() > MAX_SOURCE_CHARS;
-        String normalized = boundedSource(value)
+        List<String> credentials = knownCredentialValues();
+        String normalized = redactKnownValues(boundedSource(value, credentials), credentials)
                 .replace("\r\n", "\n")
                 .replace('\r', '\n')
                 .replaceAll("[\\p{Cc}&&[^\\n\\t]]", " ")
                 .stripTrailing();
-        String redacted = redact(normalized);
+        String redacted = redactPatterns(normalized);
         String bounded = truncateUtf8(redacted, maxUtf8Bytes, "", false);
         if (!sourceTruncated && bounded.equals(redacted)) {
             return bounded;
@@ -292,11 +354,11 @@ public final class DiagnosticText {
         return truncateUtf8(detail.toString(), 600, TRUNCATED, false);
     }
 
-    private static String boundedSource(String value) {
+    private static String boundedSource(String value, List<String> credentials) {
         if (value.length() <= MAX_SOURCE_CHARS) return value;
         int limit = MAX_SOURCE_CHARS;
         // Do not expose the beginning of a known credential cut by the source-work envelope.
-        for (String secret : knownCredentialValues()) {
+        for (String secret : credentials) {
             int start = Math.max(0, MAX_SOURCE_CHARS - secret.length() + 1);
             int end = (int) Math.min((long) value.length(), (long) MAX_SOURCE_CHARS + secret.length() - 1L);
             int crossing = value.indexOf(secret, start, end);
@@ -305,11 +367,17 @@ public final class DiagnosticText {
         return value.substring(0, limit) + (limit < MAX_SOURCE_CHARS ? REDACTED : "");
     }
 
-    private static String redact(String value) {
+    /** Matches opaque values before normalization can change their line endings or controls. */
+    private static String redactKnownValues(String value, List<String> credentials) {
         String redacted = value;
-        for (String secret : knownCredentialValues()) {
+        for (String secret : credentials) {
             redacted = redactKnownCredentialValue(redacted, secret);
         }
+        return redacted;
+    }
+
+    private static String redactPatterns(String value) {
+        String redacted = value;
         redacted = replaceGroup(AUTHORIZATION_SCHEME, redacted, 1);
         redacted = replaceGroup(SENSITIVE_HEADER, redacted, 1);
         redacted = replaceGroup(SENSITIVE_INLINE_HEADER, redacted, 1);
@@ -352,6 +420,16 @@ public final class DiagnosticText {
     }
 
     private static List<String> knownCredentialValues() {
+        List<String> values = SecureCredentialStore.withSnapshot(DiagnosticText::sessionCredentialValues);
+        List<String> active = OPERATION_CREDENTIALS.get();
+        if (active != null) {
+            for (String value : active) addIfPresent(values, value);
+        }
+        values.sort(Comparator.comparingInt((String value) -> value.length()).reversed());
+        return values;
+    }
+
+    private static List<String> sessionCredentialValues() {
         List<String> values = new ArrayList<>();
         for (ConfigState.SearchDestination destination : ConfigState.SearchDestination.values()) {
             String key = destination.configKey();
@@ -374,7 +452,6 @@ public final class DiagnosticText {
             addIfPresent(values, aws.secretAccessKey());
             addIfPresent(values, aws.sessionToken());
         }
-        values.sort(Comparator.comparingInt((String value) -> value.length()).reversed());
         return values;
     }
 

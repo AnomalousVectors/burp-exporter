@@ -63,6 +63,11 @@ public final class SearchHttpExecutor {
      */
     public static <T> T execute(SearchConnectionSettings settings, ClassicHttpRequest request,
             HttpClientResponseHandler<T> handler) throws IOException {
+        return settings.withDiagnostics(() -> executeCaptured(settings, request, handler));
+    }
+
+    private static <T> T executeCaptured(SearchConnectionSettings settings, ClassicHttpRequest request,
+            HttpClientResponseHandler<T> handler) throws IOException {
         String baseUrl = settings.baseUrl();
         SearchAuth resolvedAuth = settings.auth();
         if (resolvedAuth.mode() == SearchAuth.Mode.CERTIFICATE) {

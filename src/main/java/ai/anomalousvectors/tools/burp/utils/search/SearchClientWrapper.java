@@ -79,6 +79,10 @@ public class SearchClientWrapper {
     }
 
     static SearchConnectionStatus testConnection(SearchConnectionSettings settings) {
+        return settings.withDiagnostics(() -> testCapturedConnection(settings));
+    }
+
+    private static SearchConnectionStatus testCapturedConnection(SearchConnectionSettings settings) {
         String baseUrl = settings.baseUrl();
         SearchAuth resolvedAuth = settings.auth();
         boolean credentialsProvided = resolvedAuth.mode() != SearchAuth.Mode.NONE && resolvedAuth.isComplete();
@@ -199,6 +203,10 @@ public class SearchClientWrapper {
     }
 
     static SearchConnectionStatus safeTestConnection(SearchConnectionSettings settings) {
+        return settings.withDiagnostics(() -> safeTestCapturedConnection(settings));
+    }
+
+    private static SearchConnectionStatus safeTestCapturedConnection(SearchConnectionSettings settings) {
         String baseUrl = settings.baseUrl();
         try {
             return testConnection(settings);
@@ -583,12 +591,33 @@ public class SearchClientWrapper {
      * @param index zero-based request position
      * @param type search-database error type; {@code null} becomes {@code unknown}
      * @param reason server or local failure reason; {@code null} becomes {@code unknown}
+     * @param policy retry decisions captured before diagnostic redaction; null derives them
      */
-    public record FailedItem(int index, String type, String reason) {
-        /** Replaces absent error labels with stable diagnostic fallback values. */
+    public record FailedItem(int index, String type, String reason, BulkErrorClassification.Policy policy) {
+        /**
+         * Captures retry policy and safe diagnostics from an original error.
+         * @param index zero-based request position
+         * @param type original error type
+         * @param reason original failure reason
+         */
+        public FailedItem(int index, String type, String reason) {
+            this(index, type, reason, null);
+        }
+
+        /** Captures semantic policy before normalizing and redacting retained diagnostic text. */
         public FailedItem {
-            type = type == null ? "unknown" : type;
-            reason = reason == null ? "unknown" : reason;
+            policy = policy == null ? BulkErrorClassification.policy(type, reason) : policy;
+            type = DiagnosticText.singleLine(type == null ? "unknown" : type, 256);
+            reason = DiagnosticText.singleLine(reason == null ? "unknown" : reason, 1_024);
+        }
+
+        /**
+         * Changes only request position, preserving the original retry policy.
+         * @param position remapped request position
+         * @return detached diagnostic with the same semantic outcome
+         */
+        public FailedItem atIndex(int position) {
+            return new FailedItem(position, type, reason, policy);
         }
     }
 

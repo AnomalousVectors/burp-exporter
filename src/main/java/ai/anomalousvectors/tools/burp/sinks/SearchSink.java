@@ -161,6 +161,13 @@ public class SearchSink {
             String fullIndexName,
             String mappingsResourceRoot,
             Boolean knownExists) {
+        return connection.withDiagnostics(() -> createIndexWithDiagnostics(
+                connection, shortName, fullIndexName, mappingsResourceRoot, knownExists));
+    }
+
+    private static IndexResult createIndexWithDiagnostics(
+            SearchConnectionSettings connection, String shortName, String fullIndexName,
+            String mappingsResourceRoot, Boolean knownExists) {
         String baseUrl = connection.baseUrl();
         final String defaultRoot = SearchMappingResources.configuredRoot();
         final String resourceRoot = (mappingsResourceRoot == null || mappingsResourceRoot.isBlank())
@@ -532,6 +539,12 @@ public class SearchSink {
      * @return ordered completed results
      */
     public static List<IndexResult> createSelectedIndexes(SearchConnectionSettings connection,
+            List<String> selectedSources, BooleanSupplier shouldContinue) {
+        return connection.withDiagnostics(() -> createSelectedIndexesWithDiagnostics(
+                connection, selectedSources, shouldContinue));
+    }
+
+    private static List<IndexResult> createSelectedIndexesWithDiagnostics(SearchConnectionSettings connection,
             List<String> selectedSources, BooleanSupplier shouldContinue) {
         String databaseName = connection.destination().displayName();
         Logger.logDebug("[" + databaseName + "] createSelectedIndexes sources=" + selectedSources);

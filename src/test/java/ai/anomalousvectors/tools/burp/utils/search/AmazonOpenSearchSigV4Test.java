@@ -203,6 +203,30 @@ class AmazonOpenSearchSigV4Test {
     }
 
     @Test
+    void resolvedProfileSecretsRemainRedactedUntilOperationCompletion() throws Exception {
+        Path file = TestPathSupport.createFile("diagnostic-profile", ".ini");
+        String access = "DIAGNOSTICPROFILEACCESS";
+        String secret = "diagnostic-profile-secret";
+        String token = "diagnostic-profile-session";
+        try {
+            Files.writeString(file, "[test-profile]\naws_access_key_id = " + access
+                    + "\naws_secret_access_key = " + secret + "\naws_session_token = " + token + "\n");
+            prepareProfileAmazonRuntime(file);
+            var settings = SearchConnectionSettings.current();
+            settings.withDiagnostics(() -> {
+                AmazonOpenSearchSigV4.sign(new HttpGet("/"), "GET", settings, "/", new byte[0]);
+                assertThat(ai.anomalousvectors.tools.burp.utils.DiagnosticText.value(
+                        access + " " + secret + " " + token)).isEqualTo("*** *** ***");
+                return null;
+            });
+            assertThat(ai.anomalousvectors.tools.burp.utils.DiagnosticText.value(secret)).isEqualTo(secret);
+        } finally {
+            restore();
+            Files.deleteIfExists(file);
+        }
+    }
+
+    @Test
     void sign_staticSessionCredentials_usesServerlessScopeAndSecurityToken() {
         String endpoint = "https://collection.us-east-1.aoss.amazonaws.com";
         prepareStaticAmazonRuntime(

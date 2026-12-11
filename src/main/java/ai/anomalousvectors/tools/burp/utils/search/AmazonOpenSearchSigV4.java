@@ -16,6 +16,7 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
 import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 
 /**
  * Applies AWS Signature Version 4 headers to Amazon OpenSearch HTTP requests.
@@ -72,6 +73,10 @@ public final class AmazonOpenSearchSigV4 {
     }
 
     static String validationMessage(SearchConnectionSettings settings) {
+        return settings.withDiagnostics(() -> validationMessageWithDiagnostics(settings));
+    }
+
+    private static String validationMessageWithDiagnostics(SearchConnectionSettings settings) {
         try (SigningContext context = resolveSigningContext(settings, false)) {
             // Creating the context validates settings and provider construction, not authentication.
             java.util.Objects.requireNonNull(context.provider());
@@ -370,6 +375,15 @@ public final class AmazonOpenSearchSigV4 {
         if (credentials == null) {
             throw new IllegalStateException("AWS credentials provider returned no credentials.");
         }
+        Class<?> credentialsType = Class.forName("software.amazon.awssdk.auth.credentials.AwsCredentials");
+        var diagnosticCredentials = new java.util.ArrayList<String>();
+        diagnosticCredentials.add((String) credentialsType.getMethod("accessKeyId").invoke(credentials));
+        diagnosticCredentials.add((String) credentialsType.getMethod("secretAccessKey").invoke(credentials));
+        Class<?> sessionType = Class.forName("software.amazon.awssdk.auth.credentials.AwsSessionCredentials");
+        if (sessionType.isInstance(credentials)) {
+            diagnosticCredentials.add((String) sessionType.getMethod("sessionToken").invoke(credentials));
+        }
+        DiagnosticText.addOperationCredentials(diagnosticCredentials);
         Class<?> signerClass = Class.forName("software.amazon.awssdk.http.auth.aws.signer.AwsV4HttpSigner");
         Object signer = signerClass.getMethod("create").invoke(null);
         Object regionProperty = signerClass.getField("REGION_NAME").get(null);

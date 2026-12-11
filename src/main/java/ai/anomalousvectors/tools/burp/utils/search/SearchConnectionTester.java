@@ -65,6 +65,10 @@ public final class SearchConnectionTester {
      * @return destination-neutral connection status, including expected setup failures
      */
     public static SearchConnectionStatus safeTestConnection(SearchConnectionSettings settings) {
+        return settings.withDiagnostics(() -> safeTestCapturedConnection(settings));
+    }
+
+    private static SearchConnectionStatus safeTestCapturedConnection(SearchConnectionSettings settings) {
         String baseUrl = settings.baseUrl();
         ConfigState.SearchDestination destination = settings.destination();
         try {

@@ -265,6 +265,12 @@ public final class SearchAuth {
         return mode;
     }
 
+    /** Returns only this descriptor's credential values for operation-scoped redaction. */
+    List<String> diagnosticCredentials() {
+        return List.of(username, password, token, keyPassphrase, authorizationHeaderValue(),
+                mode == Mode.BASIC ? basicHeaderValue().substring("Basic ".length()) : "");
+    }
+
     /**
      * Returns whether this descriptor has the fields required by its selected mode.
      *

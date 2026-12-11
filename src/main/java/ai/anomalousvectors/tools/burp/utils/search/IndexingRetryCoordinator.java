@@ -1936,10 +1936,8 @@ public final class IndexingRetryCoordinator {
             return false;
         }
         for (SearchClientWrapper.FailedItem item : failedItems) {
-            String type = item.type() == null ? "" : item.type();
-            if (BulkErrorClassification.of(item.type()) != BulkErrorClassification.PERMANENT
-                    || (!BulkErrorClassification.DOCUMENT_TOO_LARGE_TYPE.equalsIgnoreCase(type)
-                            && !BulkErrorClassification.SEARCH_MAX_BUDGET_EXCEEDED_TYPE.equalsIgnoreCase(type))) {
+            if (item.policy().classification() != BulkErrorClassification.PERMANENT
+                    || !item.policy().sizeFailure()) {
                 return false;
             }
         }
@@ -2007,11 +2005,10 @@ public final class IndexingRetryCoordinator {
         String capacityDetail = null;
         for (SearchClientWrapper.FailedItem item : failedItems) {
             int idx = item.index();
-            if (BulkErrorClassification.of(item.type()) == BulkErrorClassification.PERMANENT) {
+            if (item.policy().classification() == BulkErrorClassification.PERMANENT) {
                 PreparedExportDocument document = batch.get(idx);
                 permanentDocs.add(document);
-                if (BulkErrorClassification.SEARCH_MAX_BUDGET_EXCEEDED_TYPE.equalsIgnoreCase(
-                        item.type() == null ? "" : item.type())) {
+                if (item.policy().maximumFit()) {
                     maximumFitDocs.add(document);
                 } else {
                     mappingCount++;
@@ -2019,7 +2016,7 @@ public final class IndexingRetryCoordinator {
             } else {
                 toRetry.add(batch.get(idx));
                 if (capacityDetail == null
-                        && BulkRateLimitBackoff.isItemCapacityPressure(item.type(), item.reason())) {
+                        && item.policy().capacityPressure()) {
                     capacityDetail = item.type() + ": " + item.reason();
                 }
             }
