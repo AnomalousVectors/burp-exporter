@@ -165,20 +165,12 @@ public final class SearchTlsSupport {
         if (path == null) {
             throw new CertificateException("Certificate file was not selected.");
         }
-        CertificateFactory factory = CertificateFactory.getInstance("X.509");
         try (InputStream input = Files.newInputStream(path)) {
-            X509Certificate cert = (X509Certificate) factory.generateCertificate(input);
-            byte[] encoded = cert.getEncoded();
-            return new SecureCredentialStore.PinnedTlsCertificate(
+            return SecureCredentialStore.PinnedTlsCertificate.fromCertificate(
                     path.toAbsolutePath().normalize().toString(),
-                    sha256Fingerprint(encoded),
-                    encoded
-            );
-        } catch (GeneralSecurityException e) {
-            if (e instanceof CertificateException certificateException) {
-                throw certificateException;
-            }
-            throw new CertificateException("Failed to import certificate.", e);
+                    CertificateFactory.getInstance("X.509").generateCertificate(input).getEncoded());
+        } catch (IllegalArgumentException e) {
+            throw new CertificateException(e.getMessage(), e);
         }
     }
 
@@ -388,20 +380,4 @@ public final class SearchTlsSupport {
         }
     }
 
-    private static String sha256Fingerprint(byte[] encoded) throws GeneralSecurityException {
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        byte[] hash = digest.digest(encoded);
-        StringBuilder sb = new StringBuilder(hash.length * 3 - 1);
-        for (int i = 0; i < hash.length; i++) {
-            if (i > 0) {
-                sb.append(':');
-            }
-            int value = hash[i] & 0xFF;
-            if (value < 0x10) {
-                sb.append('0');
-            }
-            sb.append(Integer.toHexString(value).toUpperCase(java.util.Locale.ROOT));
-        }
-        return sb.toString();
-    }
 }

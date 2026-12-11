@@ -1,5 +1,12 @@
 package ai.anomalousvectors.tools.burp.utils.config;
 
+import java.io.ByteArrayInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
@@ -75,18 +82,109 @@ public final class SecureCredentialStore {
      */
     public record AwsStaticCredentials(String accessKeyId, String secretAccessKey, String sessionToken) {}
     /**
-     * Detached imported TLS pin material read from session memory.
+     * Immutable, validated X.509 pin material with a content-derived SHA-256 identity.
      *
-     * <p>Store save/load operations defensively copy {@code encodedBytes}, so mutating an array
-     * returned to a caller cannot alter stored state. The record itself exposes its caller-owned
-     * array directly and is therefore not deeply immutable.</p>
-     *
-     * @param sourcePath imported certificate source path
-     * @param fingerprintSha256 certificate SHA-256 fingerprint
-     * @param encodedBytes caller-owned encoded certificate bytes; store load methods return a
-     *                     non-null array
+     * <p>Parsing and hashing occur only on construction, never during a session snapshot. Encoded
+     * bytes are canonical DER and are defensively copied on access. The source path is descriptive;
+     * constructing or using a pin never reads that file.</p>
      */
-    public record PinnedTlsCertificate(String sourcePath, String fingerprintSha256, byte[] encodedBytes) {}
+    public static final class PinnedTlsCertificate {
+        private static final PinnedTlsCertificate EMPTY = new PinnedTlsCertificate();
+        private static final HexFormat FINGERPRINT_FORMAT = HexFormat.ofDelimiter(":").withUpperCase();
+        private final String sourcePath;
+        private final String fingerprintSha256;
+        private final byte[] encodedBytes;
+
+        private PinnedTlsCertificate() {
+            sourcePath = "";
+            fingerprintSha256 = "";
+            encodedBytes = new byte[0];
+        }
+
+        /**
+         * Validates a certificate and its supplied SHA-256 fingerprint.
+         *
+         * @param sourcePath descriptive, nonblank certificate source
+         * @param fingerprintSha256 matching hexadecimal SHA-256, with optional colon separators
+         * @param encodedBytes a single PEM or DER X.509 certificate
+         * @throws IllegalArgumentException if any material is missing, malformed or inconsistent
+         */
+        public PinnedTlsCertificate(String sourcePath, String fingerprintSha256, byte[] encodedBytes) {
+            this(sourcePath, encodedBytes);
+            String supplied = normalizedValue(fingerprintSha256).replace(":", "");
+            if (!this.fingerprintSha256.replace(":", "").equalsIgnoreCase(supplied)) {
+                throw new IllegalArgumentException("Pinned TLS certificate SHA-256 fingerprint does not match its certificate.");
+            }
+        }
+
+        private PinnedTlsCertificate(String sourcePath, byte[] encodedBytes) {
+            this.sourcePath = normalizedValue(sourcePath);
+            if (this.sourcePath.isEmpty() || encodedBytes == null || encodedBytes.length == 0) {
+                throw new IllegalArgumentException("Pinned TLS certificate requires a source path and certificate bytes.");
+            }
+            try {
+                var input = new ByteArrayInputStream(encodedBytes.clone());
+                var factory = CertificateFactory.getInstance("X.509");
+                var certificate = factory.generateCertificate(input);
+                // The collection parser can consume and ignore trailing non-certificate bytes.
+                for (int trailing = input.read(); trailing != -1; trailing = input.read()) {
+                    if (trailing != ' ' && trailing != '\t' && trailing != '\r' && trailing != '\n') {
+                        throw new CertificateException("Unexpected data after the certificate.");
+                    }
+                }
+                this.encodedBytes = certificate.getEncoded();
+                fingerprintSha256 = FINGERPRINT_FORMAT.formatHex(
+                        MessageDigest.getInstance("SHA-256").digest(this.encodedBytes));
+            } catch (CertificateException e) {
+                throw new IllegalArgumentException("Pinned TLS certificate must contain one readable X.509 certificate.", e);
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException("SHA-256 is unavailable.", e);
+            }
+        }
+
+        /**
+         * Creates a pin from certificate bytes and computes its fingerprint.
+         * @param sourcePath descriptive, nonblank certificate source
+         * @param encodedBytes a single PEM or DER X.509 certificate
+         * @return validated immutable pin
+         * @throws IllegalArgumentException if the source or certificate is invalid
+         */
+        public static PinnedTlsCertificate fromCertificate(String sourcePath, byte[] encodedBytes) {
+            return new PinnedTlsCertificate(sourcePath, encodedBytes);
+        }
+
+        /**
+         * Validates pin fields imported from configuration without reading the source path.
+         * @param sourcePath descriptive certificate source; blank only when all fields are blank
+         * @param fingerprintSha256 matching SHA-256 fingerprint
+         * @param encodedBase64 Base64-encoded PEM or DER certificate
+         * @return validated pin, or an empty pin when all three fields are blank
+         * @throws IllegalArgumentException if supplied fields are incomplete or invalid
+         */
+        public static PinnedTlsCertificate fromConfig(
+                String sourcePath, String fingerprintSha256, String encodedBase64) {
+            if (normalizedValue(sourcePath).isEmpty() && normalizedValue(fingerprintSha256).isEmpty()
+                    && normalizedValue(encodedBase64).isEmpty()) {
+                return EMPTY;
+            }
+            final byte[] decoded;
+            try {
+                decoded = Base64.getDecoder().decode(normalizedValue(encodedBase64));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Pinned TLS certificate encoding is not valid Base64.", e);
+            }
+            return new PinnedTlsCertificate(sourcePath, fingerprintSha256, decoded);
+        }
+
+        /** Returns the descriptive source path, or blank for an empty pin. */
+        public String sourcePath() { return sourcePath; }
+
+        /** Returns the computed, uppercase colon-separated SHA-256, or blank for an empty pin. */
+        public String fingerprintSha256() { return fingerprintSha256; }
+
+        /** Returns a defensive copy of canonical DER bytes, or an empty array for an empty pin. */
+        public byte[] encodedBytes() { return encodedBytes.clone(); }
+    }
 
     /** Saves selected auth type for the current Burp session. */
     public static void saveSelectedAuthType(String authType) {
@@ -217,22 +315,46 @@ public final class SecureCredentialStore {
         return certificateCredentials.getOrDefault(destinationKey(destination), new CertificateCredentials("", "", ""));
     }
 
-    /** Saves pinned TLS certificate material for the current Burp session. */
+    /**
+     * Validates and saves OpenSearch pin material, preserving the current pin on invalid input.
+     * @param sourcePath descriptive certificate source; blank only when clearing all fields
+     * @param fingerprintSha256 matching SHA-256 fingerprint
+     * @param encodedBytes a single PEM or DER X.509 certificate
+     * @throws IllegalArgumentException if supplied material is incomplete or invalid
+     */
     public static void savePinnedTlsCertificate(String sourcePath, String fingerprintSha256, byte[] encodedBytes) {
         savePinnedTlsCertificate(DEFAULT_DESTINATION, sourcePath, fingerprintSha256, encodedBytes);
     }
 
-    /** Saves pinned TLS certificate material for one database destination. */
-    public static synchronized void savePinnedTlsCertificate(
+    /**
+     * Validates and saves pin material for one destination, preserving its pin on invalid input.
+     * All-empty fields clear it; parsing occurs before acquiring the publication monitor.
+     * @param destination destination key; null, blank or unknown selects upstream OpenSearch
+     * @param sourcePath descriptive certificate source
+     * @param fingerprintSha256 matching SHA-256 fingerprint
+     * @param encodedBytes PEM or DER certificate bytes
+     * @throws IllegalArgumentException if supplied material is incomplete or invalid
+     */
+    public static void savePinnedTlsCertificate(
             String destination, String sourcePath, String fingerprintSha256, byte[] encodedBytes) {
-        String path = normalizedValue(sourcePath);
-        String fingerprint = normalizedValue(fingerprintSha256);
-        byte[] bytes = encodedBytes == null ? new byte[0] : java.util.Arrays.copyOf(encodedBytes, encodedBytes.length);
-        if (path.isBlank() || fingerprint.isBlank() || bytes.length == 0) {
-            clearPinnedTlsCertificate(destination);
-            return;
+        boolean empty = normalizedValue(sourcePath).isEmpty() && normalizedValue(fingerprintSha256).isEmpty()
+                && (encodedBytes == null || encodedBytes.length == 0);
+        savePinnedTlsCertificate(destination, empty ? PinnedTlsCertificate.EMPTY
+                : new PinnedTlsCertificate(sourcePath, fingerprintSha256, encodedBytes));
+    }
+
+    /**
+     * Publishes already validated immutable pin material under the session monitor.
+     * @param destination destination key; null, blank or unknown selects upstream OpenSearch
+     * @param certificate validated pin; an empty pin clears the destination
+     * @throws NullPointerException if {@code certificate} is null
+     */
+    public static synchronized void savePinnedTlsCertificate(String destination, PinnedTlsCertificate certificate) {
+        if (certificate.encodedBytes.length == 0) {
+            pinnedTlsCertificates.remove(destinationKey(destination));
+        } else {
+            pinnedTlsCertificates.put(destinationKey(destination), certificate);
         }
-        pinnedTlsCertificates.put(destinationKey(destination), new PinnedTlsCertificate(path, fingerprint, bytes));
     }
 
     /** Loads pinned TLS certificate material for the current Burp session. */
@@ -242,11 +364,7 @@ public final class SecureCredentialStore {
 
     /** Loads pinned TLS certificate material for one database destination. */
     public static PinnedTlsCertificate loadPinnedTlsCertificate(String destination) {
-        PinnedTlsCertificate current = pinnedTlsCertificates.getOrDefault(
-                destinationKey(destination),
-                new PinnedTlsCertificate("", "", new byte[0]));
-        return new PinnedTlsCertificate(current.sourcePath(), current.fingerprintSha256(),
-                java.util.Arrays.copyOf(current.encodedBytes(), current.encodedBytes().length));
+        return pinnedTlsCertificates.getOrDefault(destinationKey(destination), PinnedTlsCertificate.EMPTY);
     }
 
     /**

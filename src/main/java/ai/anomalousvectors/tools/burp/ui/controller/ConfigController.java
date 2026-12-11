@@ -197,8 +197,7 @@ public final class ConfigController implements AutoCloseable {
         try {
             SecureCredentialStore.PinnedTlsCertificate certificate = certificateImporter.importCertificate(path);
             postCertificateResult(destination, generation, () -> {
-                SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(),
-                        certificate.sourcePath(), certificate.fingerprintSha256(), certificate.encodedBytes());
+                SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(), certificate);
                 Logger.logInfoPanelOnly("[ConfigPanel] Imported " + destination.displayName()
                         + " pinned TLS certificate: fingerprint=" + certificate.fingerprintSha256()
                         + ", source=" + DiagnosticText.value(certificate.sourcePath()));

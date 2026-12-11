@@ -33,6 +33,7 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionStatus;
+import ai.anomalousvectors.tools.burp.utils.search.TlsPinTestSupport;
 
 class ConfigControllerLifecycleTest {
 
@@ -347,14 +348,17 @@ class ConfigControllerLifecycleTest {
     }
 
     @ParameterizedTest
-    @MethodSource({ "invalidAuthenticationImports", "invalidTlsImports" })
+    @MethodSource({ "invalidAuthenticationImports", "invalidTlsImports", "invalidPinImports" })
     void invalidConnectionSettingImportPreservesAppliedStateAndReportsOneSafeFailure(
             String destination, String setting, String value)
             throws Exception {
         TestUi ui = new TestUi();
         ConfigState.State current = ConfigJsonMapper.parseState("{\"indexNameBaseTemplate\":\"retained\"}");
-        String fields = setting.equals("tlsMode") ? "\"tlsMode\":" + value
-                : "\"auth\":{\"type\":" + value + "}";
+        String fields = switch (setting) {
+            case "tlsMode" -> "\"tlsMode\":" + value;
+            case "pinnedTlsCertificate" -> "\"pinnedTlsCertificate\":" + value;
+            default -> "\"auth\":{\"type\":" + value + "}";
+        };
         ExecutorService executor = Executors.newSingleThreadExecutor();
         var controller = new ConfigController(ui, executor,
                 path -> path.getFileName().toString().equals("before.json")
@@ -402,6 +406,18 @@ class ConfigControllerLifecycleTest {
                                 "{\"secret\":\"untrusted-tls-fixture\"}",
                                 "\"" + "untrusted-tls-fixture-".repeat(100) + "\"")
                         .map(value -> Arguments.of(destination, "tlsMode", value)));
+    }
+
+    private static Stream<Arguments> invalidPinImports() {
+        return Stream.of("openSearch", "openSearchAmazon", "elasticsearch").flatMap(destination ->
+                Stream.of(
+                        "{\"sourcePath\":\"fixture.pem\",\"fingerprintSha256\":\"" + "00".repeat(32)
+                                + "\",\"encodedBase64\":\"" + TlsPinTestSupport.base64() + "\"}",
+                        "{\"sourcePath\":\"fixture.pem\",\"fingerprintSha256\":\"" + TlsPinTestSupport.fingerprint()
+                                + "\",\"encodedBase64\":\"%%%\"}",
+                        "{\"sourcePath\":\"fixture.pem\",\"fingerprintSha256\":\"" + TlsPinTestSupport.fingerprint()
+                                + "\",\"encodedBase64\":\"AAAA\"}")
+                        .map(value -> Arguments.of(destination, "pinnedTlsCertificate", value)));
     }
 
     @Test

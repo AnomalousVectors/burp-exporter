@@ -6,6 +6,8 @@ import java.io.IOException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ai.anomalousvectors.tools.burp.utils.search.TlsPinTestSupport;
+
 class JsonSinksOmissionTest {
 
     private static final String FILES_ROOT = "/path/to/directory";
@@ -105,8 +107,8 @@ class JsonSinksOmissionTest {
                 "client-cert.pem",
                 "client-key.pem",
                 "/tmp/opensearch-cert.pem",
-                "abc123",
-                "ZmFrZWNlcnQ=");
+                TlsPinTestSupport.fingerprint(),
+                TlsPinTestSupport.base64());
         var state = new ConfigState.State(
                 null, "all", null,
                 new ConfigState.Sinks(false, FILES_ROOT, true, false,
@@ -154,8 +156,8 @@ class JsonSinksOmissionTest {
         assertThat(cfg.openSearchOptions().certPath()).isEqualTo("client-cert.pem");
         assertThat(cfg.openSearchOptions().certKeyPath()).isEqualTo("client-key.pem");
         assertThat(cfg.openSearchOptions().pinnedTlsCertificateSourcePath()).isEqualTo("/tmp/opensearch-cert.pem");
-        assertThat(cfg.openSearchOptions().pinnedTlsCertificateFingerprintSha256()).isEqualTo("abc123");
-        assertThat(cfg.openSearchOptions().pinnedTlsCertificateEncodedBase64()).isEqualTo("ZmFrZWNlcnQ=");
+        assertThat(cfg.openSearchOptions().pinnedTlsCertificateFingerprintSha256()).isEqualTo(TlsPinTestSupport.fingerprint());
+        assertThat(cfg.openSearchOptions().pinnedTlsCertificateEncodedBase64()).isEqualTo(TlsPinTestSupport.base64());
     }
 
     @Test

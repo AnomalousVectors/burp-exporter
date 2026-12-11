@@ -19,6 +19,7 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigJsonMapper;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
+import ai.anomalousvectors.tools.burp.utils.search.TlsPinTestSupport;
 
 class ConfigPanelSinkConfigRoundTripHeadlessTest {
 
@@ -102,13 +103,13 @@ class ConfigPanelSinkConfigRoundTripHeadlessTest {
                 SecureCredentialStore.savePinnedTlsCertificate(
                         ConfigState.SearchDestination.OPEN_SEARCH_AMAZON.configKey(),
                         "certs/aws-ca.pem",
-                        "AA:BB:CC",
-                        new byte[] { 1, 2, 3 });
+                        TlsPinTestSupport.fingerprint(),
+                        TlsPinTestSupport.encoded());
                 SecureCredentialStore.savePinnedTlsCertificate(
                         ConfigState.SearchDestination.ELASTICSEARCH.configKey(),
                         "certs/elastic-ca.pem",
-                        "DD:EE:FF",
-                        new byte[] { 4, 5, 6 });
+                        TlsPinTestSupport.fingerprint(),
+                        TlsPinTestSupport.encoded());
             });
 
             ConfigState.State originalState = (ConfigState.State) call(original, "buildCurrentState");
@@ -131,13 +132,13 @@ class ConfigPanelSinkConfigRoundTripHeadlessTest {
             assertThat(json).contains("\"deploymentType\" : \"hosted\"");
             assertThat(json).contains("\"username\" : \"aws-user\"");
             assertThat(json).contains("\"sourcePath\" : \"certs/aws-ca.pem\"");
-            assertThat(json).contains("\"fingerprintSha256\" : \"AA:BB:CC\"");
+            assertThat(json).contains("\"fingerprintSha256\" : \"" + TlsPinTestSupport.fingerprint() + "\"");
             assertThat(json).contains("\"elasticsearch\" : {");
             assertThat(json).contains("\"url\" : \"https://elasticsearch.example:9200\"");
             assertThat(json).contains("\"certPath\" : \"certs/elastic-client.pem\"");
             assertThat(json).contains("\"certKeyPath\" : \"certs/elastic-client-key.pem\"");
             assertThat(json).contains("\"sourcePath\" : \"certs/elastic-ca.pem\"");
-            assertThat(json).contains("\"fingerprintSha256\" : \"DD:EE:FF\"");
+            assertThat(json).contains("\"fingerprintSha256\" : \"" + TlsPinTestSupport.fingerprint() + "\"");
             assertThat(json).doesNotContain("\"filesEnabled\"");
             assertThat(json).doesNotContain("\"openSearchEnabled\"");
             assertThat(json).doesNotContain("\"username\" : \"stale-user\"");
@@ -193,11 +194,11 @@ class ConfigPanelSinkConfigRoundTripHeadlessTest {
                 assertThat(String.valueOf(restoredAwsDeploymentType.getSelectedItem()))
                         .isEqualTo("Hosted");
                 assertThat(restoredAmazonPin.sourcePath()).isEqualTo("certs/aws-ca.pem");
-                assertThat(restoredAmazonPin.fingerprintSha256()).isEqualTo("AA:BB:CC");
+                assertThat(restoredAmazonPin.fingerprintSha256()).isEqualTo(TlsPinTestSupport.fingerprint());
                 assertThat(restoredElasticCertPathField.getText()).isEqualTo("certs/elastic-client.pem");
                 assertThat(restoredElasticCertKeyPathField.getText()).isEqualTo("certs/elastic-client-key.pem");
                 assertThat(restoredElasticPin.sourcePath()).isEqualTo("certs/elastic-ca.pem");
-                assertThat(restoredElasticPin.fingerprintSha256()).isEqualTo("DD:EE:FF");
+                assertThat(restoredElasticPin.fingerprintSha256()).isEqualTo(TlsPinTestSupport.fingerprint());
             });
 
             ConfigState.State restoredState = (ConfigState.State) call(restored, "buildCurrentState");

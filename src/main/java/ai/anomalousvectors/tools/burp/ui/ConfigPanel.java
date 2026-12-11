@@ -1844,7 +1844,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      * enablement is updated on the final state. Runtime publication and credential synchronization
      * occur once after all controls are populated. Safe to call from any thread; background callers
      * post the update asynchronously to the EDT. A population failure releases the application
-     * guard without publishing intermediate control values.</p>
+     * guard without publishing intermediate control values. Invalid pin material is rejected before
+     * controls or session credentials change, with a status message and an error log entry.</p>
      *
      * @param state imported configuration; must not be {@code null}
      */
@@ -1855,6 +1856,19 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private void applyImportedState(ConfigState.State state) {
         if (closedForUnload.get()) return;
+        final Map<ConfigState.SearchDestination, SecureCredentialStore.PinnedTlsCertificate> importedPins;
+        try {
+            ConfigState.Sinks sinks = state.sinks();
+            importedPins = sinks == null ? Map.of() : Map.of(
+                    ConfigState.SearchDestination.OPEN_SEARCH, importedPin(sinks.openSearchOptions()),
+                    ConfigState.SearchDestination.OPEN_SEARCH_AMAZON, importedPin(sinks.openSearchAmazonOptions()),
+                    ConfigState.SearchDestination.ELASTICSEARCH, importedPin(sinks.elasticSearchOptions()));
+        } catch (IllegalArgumentException e) {
+            String detail = "Configuration import failed: " + e.getMessage();
+            Logger.logErrorPanelOnly("[ConfigPanel] " + detail);
+            onControlStatus(detail);
+            return;
+        }
         List<?> previousConnection = connectionConfiguration(buildCurrentState());
         configurationApplicationDepth++;
         try {
@@ -1923,7 +1937,6 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 openSearchAmazonConfigFileField.setText(awsOptions.configFilePath());
                 applyAmazonDeploymentTypeSelection(awsOptions.deploymentType());
                 openSearchAmazonTlsModeCombo.setSelectedItem(labelForTlsMode(awsOptions.tlsMode()));
-                applyImportedPinnedTlsCertificate(awsOptions);
                 ConfigState.ElasticsearchOptions elasticOptions = sinks.elasticSearchOptions() == null
                         ? ConfigState.defaultElasticsearchOptions()
                         : sinks.elasticSearchOptions();
@@ -1932,7 +1945,6 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 elasticSearchCertPathField.setText(elasticOptions.certPath());
                 elasticSearchCertKeyPathField.setText(elasticOptions.certKeyPath());
                 elasticSearchTlsModeCombo.setSelectedItem(labelForTlsMode(elasticOptions.tlsMode()));
-                applyImportedPinnedTlsCertificate(elasticOptions);
                 refreshElasticsearchAuthTypesForEndpoint();
                 boolean previousSuppressAuthSync = suppressAuthSync;
                 suppressAuthSync = true;
@@ -1947,7 +1959,6 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                     }
                     openSearchCertPathField.setText(openSearchOptions.certPath());
                     openSearchCertKeyPathField.setText(openSearchOptions.certKeyPath());
-                    applyImportedPinnedTlsCertificate(openSearchOptions);
                 } finally {
                     suppressAuthSync = previousSuppressAuthSync;
                 }
@@ -1975,10 +1986,17 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         } finally {
             configurationApplicationDepth--;
         }
-        if (!previousConnection.equals(connectionConfiguration(buildCurrentState()))) {
+        ConfigState.State importedState = buildCurrentState(state.uiPreferences(), destination ->
+                importedPins.getOrDefault(destination, SecureCredentialStore.loadPinnedTlsCertificate(destination.configKey())));
+        if (!previousConnection.equals(connectionConfiguration(importedState))) {
             connectionSettingsChanged();
         }
-        syncSelectedAuthStateFromUi(state.uiPreferences());
+        publishRuntimeConfig(importedState, () -> {
+            importedPins.forEach((destination, pin) ->
+                    SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(), pin));
+            persistSelectedAuthSecrets();
+        });
+        logTlsModeChangeIfNeeded(normalizeTlsModeLabel(String.valueOf(openSearchTlsModeCombo.getSelectedItem())));
     }
 
     /** Compares only the selected connection's non-secret, importable settings. */
@@ -2033,10 +2051,15 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private void updateRuntimeConfig(ConfigState.UiPreferences uiPreferences, Runnable publishCredentials) {
         if (configurationApplicationDepth > 0 || closedForUnload.get()) return;
+        publishRuntimeConfig(uiPreferences == null ? buildCurrentState() : buildCurrentState(uiPreferences),
+                publishCredentials);
+    }
+
+    private void publishRuntimeConfig(ConfigState.State nextState, Runnable publishCredentials) {
+        if (configurationApplicationDepth > 0 || closedForUnload.get()) return;
         ConfigState.State previousState = RuntimeConfig.getState();
         RuntimeConfig.TrafficExportGate previousTrafficGate = RuntimeConfig.trafficExportGate();
-        RuntimeConfig.updateState(uiPreferences == null ? buildCurrentState() : buildCurrentState(uiPreferences),
-                publishCredentials);
+        RuntimeConfig.updateState(nextState, publishCredentials);
         RuntimeConfig.TrafficExportGate currentTrafficGate = RuntimeConfig.trafficExportGate();
         if (shouldPurgeQueuedTraffic(previousTrafficGate, currentTrafficGate)) {
             var token = RuntimeConfig.currentExportRunToken();
@@ -2120,11 +2143,6 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     private void syncSelectedAuthStateFromUi() {
         if (configurationApplicationDepth > 0) return;
         updateRuntimeConfig(null, this::persistSelectedAuthSecrets);
-    }
-
-    private void syncSelectedAuthStateFromUi(ConfigState.UiPreferences uiPreferences) {
-        if (configurationApplicationDepth > 0) return;
-        updateRuntimeConfig(uiPreferences, this::persistSelectedAuthSecrets);
     }
 
     /**
@@ -2932,60 +2950,48 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         controller().importPinnedCertificateAsync(selectedDestination, selectedPath);
     }
 
-    private void applyImportedPinnedTlsCertificate(ConfigState.OpenSearchOptions openSearchOptions) {
-        applyImportedPinnedTlsCertificate(
+    private static SecureCredentialStore.PinnedTlsCertificate importedPin(
+            ConfigState.OpenSearchOptions openSearchOptions) {
+        return importedPin(
                 ConfigState.SearchDestination.OPEN_SEARCH,
                 openSearchOptions == null ? "" : openSearchOptions.pinnedTlsCertificateSourcePath(),
                 openSearchOptions == null ? "" : openSearchOptions.pinnedTlsCertificateFingerprintSha256(),
                 openSearchOptions == null ? "" : openSearchOptions.pinnedTlsCertificateEncodedBase64());
     }
 
-    private void applyImportedPinnedTlsCertificate(ConfigState.OpenSearchAmazonOptions openSearchAmazonOptions) {
-        applyImportedPinnedTlsCertificate(
+    private static SecureCredentialStore.PinnedTlsCertificate importedPin(
+            ConfigState.OpenSearchAmazonOptions openSearchAmazonOptions) {
+        return importedPin(
                 ConfigState.SearchDestination.OPEN_SEARCH_AMAZON,
                 openSearchAmazonOptions == null ? "" : openSearchAmazonOptions.pinnedTlsCertificateSourcePath(),
                 openSearchAmazonOptions == null ? "" : openSearchAmazonOptions.pinnedTlsCertificateFingerprintSha256(),
                 openSearchAmazonOptions == null ? "" : openSearchAmazonOptions.pinnedTlsCertificateEncodedBase64());
     }
 
-    private void applyImportedPinnedTlsCertificate(ConfigState.ElasticsearchOptions elasticsearchOptions) {
-        applyImportedPinnedTlsCertificate(
+    private static SecureCredentialStore.PinnedTlsCertificate importedPin(
+            ConfigState.ElasticsearchOptions elasticsearchOptions) {
+        return importedPin(
                 ConfigState.SearchDestination.ELASTICSEARCH,
                 elasticsearchOptions == null ? "" : elasticsearchOptions.pinnedTlsCertificateSourcePath(),
                 elasticsearchOptions == null ? "" : elasticsearchOptions.pinnedTlsCertificateFingerprintSha256(),
                 elasticsearchOptions == null ? "" : elasticsearchOptions.pinnedTlsCertificateEncodedBase64());
     }
 
-    private void applyImportedPinnedTlsCertificate(
+    private static SecureCredentialStore.PinnedTlsCertificate importedPin(
             ConfigState.SearchDestination destination,
             String sourcePath,
             String fingerprintSha256,
             String encodedBase64) {
-        ConfigState.SearchDestination selectedDestination = destination == null
-                ? ConfigState.SearchDestination.OPEN_SEARCH
-                : destination;
-        if (encodedBase64 == null || encodedBase64.isBlank()
-                || sourcePath == null || sourcePath.isBlank()
-                || fingerprintSha256 == null || fingerprintSha256.isBlank()) {
-            SecureCredentialStore.clearPinnedTlsCertificate(selectedDestination.configKey());
-            return;
-        }
         try {
-            byte[] encodedBytes = Base64.getDecoder().decode(encodedBase64);
-            SecureCredentialStore.savePinnedTlsCertificate(
-                    selectedDestination.configKey(),
-                    sourcePath,
-                    fingerprintSha256,
-                    encodedBytes);
+            return SecureCredentialStore.PinnedTlsCertificate.fromConfig(sourcePath, fingerprintSha256, encodedBase64);
         } catch (IllegalArgumentException e) {
-            SecureCredentialStore.clearPinnedTlsCertificate(selectedDestination.configKey());
-            Logger.logErrorPanelOnly("[ConfigPanel] Imported config contained an invalid "
-                    + selectedDestination.displayName() + " pinned TLS certificate payload.");
+            throw new IllegalArgumentException(destination.displayName() + ": " + e.getMessage(), e);
         }
     }
 
     private void logTlsModeChangeIfNeeded(String normalizedMode) {
-        if (normalizedMode == null || normalizedMode.equals(lastLoggedTlsMode)) {
+        if (configurationApplicationDepth > 0
+                || normalizedMode == null || normalizedMode.equals(lastLoggedTlsMode)) {
             return;
         }
         lastLoggedTlsMode = normalizedMode;
@@ -3626,6 +3632,13 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     }
 
     private ConfigState.State buildCurrentState(ConfigState.UiPreferences uiPreferences) {
+        return buildCurrentState(uiPreferences, destination ->
+                SecureCredentialStore.loadPinnedTlsCertificate(destination.configKey()));
+    }
+
+    /** Builds importable controls with pins prepared before atomic runtime publication. */
+    private ConfigState.State buildCurrentState(ConfigState.UiPreferences uiPreferences,
+            Function<ConfigState.SearchDestination, SecureCredentialStore.PinnedTlsCertificate> pinSource) {
         List<String> selectedSources = getSelectedSources();
 
         String scopeType;
@@ -3688,20 +3701,18 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         boolean authBasic = "Basic".equals(authType);
         String osUser = credentialValue(openSearchUserField.getText());
         String osPass = authBasic ? credentialValue(passwordText(openSearchPasswordField)) : "";
-        SecureCredentialStore.PinnedTlsCertificate pinnedTlsCertificate = SecureCredentialStore.loadPinnedTlsCertificate(
-                ConfigState.SearchDestination.OPEN_SEARCH.configKey());
+        SecureCredentialStore.PinnedTlsCertificate pinnedTlsCertificate = pinSource.apply(
+                ConfigState.SearchDestination.OPEN_SEARCH);
         String pinnedTlsCertificateBase64 = pinnedTlsCertificate.encodedBytes().length == 0
                 ? ""
                 : Base64.getEncoder().encodeToString(pinnedTlsCertificate.encodedBytes());
         SecureCredentialStore.PinnedTlsCertificate amazonPinnedTlsCertificate =
-                SecureCredentialStore.loadPinnedTlsCertificate(
-                        ConfigState.SearchDestination.OPEN_SEARCH_AMAZON.configKey());
+                pinSource.apply(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON);
         String amazonPinnedTlsCertificateBase64 = amazonPinnedTlsCertificate.encodedBytes().length == 0
                 ? ""
                 : Base64.getEncoder().encodeToString(amazonPinnedTlsCertificate.encodedBytes());
         SecureCredentialStore.PinnedTlsCertificate elasticPinnedTlsCertificate =
-                SecureCredentialStore.loadPinnedTlsCertificate(
-                        ConfigState.SearchDestination.ELASTICSEARCH.configKey());
+                pinSource.apply(ConfigState.SearchDestination.ELASTICSEARCH);
         String elasticPinnedTlsCertificateBase64 = elasticPinnedTlsCertificate.encodedBytes().length == 0
                 ? ""
                 : Base64.getEncoder().encodeToString(elasticPinnedTlsCertificate.encodedBytes());

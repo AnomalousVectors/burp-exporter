@@ -163,8 +163,8 @@ class SearchConnectionSettingsTest {
         try (Fixture fixture = new Fixture(); TlsTestServer server = TlsTestServer.start(false)) {
             String url = "https://localhost:" + server.port();
             fixture.publish(destination, url, "None", "first", ConfigState.OPEN_SEARCH_TLS_PINNED);
-            SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(), "fixture", "exact",
-                    server.certificateBytes());
+            SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(),
+                    SecureCredentialStore.PinnedTlsCertificate.fromCertificate("fixture", server.certificateBytes()));
             var pinned = SearchConnectionSettings.current();
             byte[] detached = pinned.pin().encodedBytes();
             java.util.Arrays.fill(detached, (byte) 0);

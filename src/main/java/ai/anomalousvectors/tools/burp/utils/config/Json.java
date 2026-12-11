@@ -995,7 +995,7 @@ public final class Json {
         JsonNode authNode = openSearchNode.path("auth");
         String authType = validateAndResolveSearchAuthType(authNode, "sinks.database.openSearch.auth.type");
         String username = textOrNull(authNode.get("username"));
-        JsonNode pinnedTlsNode = openSearchNode.path("pinnedTlsCertificate");
+        JsonNode pinnedTlsNode = validatedPinnedTls(openSearchNode, "sinks.database.openSearch");
         ConfigState.OpenSearchOptions openSearchOptions = new ConfigState.OpenSearchOptions(
                 authType,
                 textOrNull(authNode.get("apiKeyId")),
@@ -1011,7 +1011,7 @@ public final class Json {
         JsonNode awsAuthNode = awsNode.path("auth");
         String awsAuthType = validateAndResolveOpenSearchAmazonAuthType(awsAuthNode);
         String awsUsername = textOrNull(awsAuthNode.get("username"));
-        JsonNode awsPinnedTlsNode = awsNode.path("pinnedTlsCertificate");
+        JsonNode awsPinnedTlsNode = validatedPinnedTls(awsNode, "sinks.database.openSearchAmazon");
         ConfigState.OpenSearchAmazonOptions awsOptions = new ConfigState.OpenSearchAmazonOptions(
                 awsAuthType,
                 awsUsername,
@@ -1032,7 +1032,7 @@ public final class Json {
                 elasticAuthNode,
                 "sinks.database.elasticsearch.auth.type");
         String elasticUsername = textOrNull(elasticAuthNode.get("username"));
-        JsonNode elasticPinnedTlsNode = elasticNode.path("pinnedTlsCertificate");
+        JsonNode elasticPinnedTlsNode = validatedPinnedTls(elasticNode, "sinks.database.elasticsearch");
         ConfigState.ElasticsearchOptions elasticOptions = new ConfigState.ElasticsearchOptions(
                 elasticAuthType,
                 elasticUsername,
@@ -1054,6 +1054,17 @@ public final class Json {
                 awsOptions,
                 textIfNotBlank(elasticNode.get("url")),
                 elasticOptions);
+    }
+
+    private static JsonNode validatedPinnedTls(JsonNode destination, String path) throws IOException {
+        JsonNode pinned = destination.path("pinnedTlsCertificate");
+        try {
+            SecureCredentialStore.PinnedTlsCertificate.fromConfig(textOrNull(pinned.get("sourcePath")),
+                    textOrNull(pinned.get("fingerprintSha256")), textOrNull(pinned.get("encodedBase64")));
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid config: '" + path + ".pinnedTlsCertificate'. " + e.getMessage());
+        }
+        return pinned;
     }
 
     private static void validateSinksShape(JsonNode sinks, ConfigImportReport report) throws IOException {

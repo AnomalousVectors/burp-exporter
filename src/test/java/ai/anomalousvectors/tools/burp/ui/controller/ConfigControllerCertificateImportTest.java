@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
+import ai.anomalousvectors.tools.burp.utils.search.TlsPinTestSupport;
 
 /** Verifies off-EDT certificate reads, destination isolation, and stale-result fencing. */
 class ConfigControllerCertificateImportTest {
@@ -47,9 +48,9 @@ class ConfigControllerCertificateImportTest {
             assertThat(edtFree.await(2, TimeUnit.SECONDS)).isTrue();
             assertThat(SecureCredentialStore.loadPinnedTlsCertificate(destination.configKey()).encodedBytes()).isEmpty();
             release.countDown();
-            verify(ui, timeout(2000)).onDatabaseStatus("Pinned TLS certificate imported\nTrust: new\nSource: new");
+            verify(ui, timeout(2000)).onDatabaseStatus("Pinned TLS certificate imported\nTrust: " + TlsPinTestSupport.fingerprint() + "\nSource: new");
             for (ConfigState.SearchDestination other : ConfigState.SearchDestination.values()) {
-                assertThat(SecureCredentialStore.loadPinnedTlsCertificate(other.configKey()).fingerprintSha256())
+                assertThat(SecureCredentialStore.loadPinnedTlsCertificate(other.configKey()).sourcePath())
                         .isEqualTo(other == destination ? "new" : "");
             }
         } finally {
@@ -76,12 +77,12 @@ class ConfigControllerCertificateImportTest {
             controller.importPinnedCertificateAsync(ConfigState.SearchDestination.OPEN_SEARCH, Path.of("old"));
             assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
             controller.importPinnedCertificateAsync(ConfigState.SearchDestination.OPEN_SEARCH, Path.of("new"));
-            verify(ui, timeout(2000)).onDatabaseStatus("Pinned TLS certificate imported\nTrust: new\nSource: new");
+            verify(ui, timeout(2000)).onDatabaseStatus("Pinned TLS certificate imported\nTrust: " + TlsPinTestSupport.fingerprint() + "\nSource: new");
             release.countDown();
             executor.shutdown();
             assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
             SwingUtilities.invokeAndWait(() -> { });
-            assertThat(SecureCredentialStore.loadPinnedTlsCertificate().fingerprintSha256()).isEqualTo("new");
+            assertThat(SecureCredentialStore.loadPinnedTlsCertificate().sourcePath()).isEqualTo("new");
             org.mockito.Mockito.verifyNoMoreInteractions(ui);
         } finally {
             release.countDown();
@@ -129,11 +130,11 @@ class ConfigControllerCertificateImportTest {
         ConfigController controller = controller(ui, executor, path -> { throw new java.io.IOException("unreadable"); });
         try {
             clearPins();
-            SecureCredentialStore.savePinnedTlsCertificate("openSearch", "previous", "previous", new byte[]{1});
+            SecureCredentialStore.savePinnedTlsCertificate("openSearch", certificate("previous"));
             controller.importPinnedCertificateAsync(ConfigState.SearchDestination.OPEN_SEARCH, Path.of("missing"));
             verify(ui, timeout(2000)).onDatabaseStatus(
                     "Pinned TLS certificate import failed\nDetails: IOException: unreadable");
-            assertThat(SecureCredentialStore.loadPinnedTlsCertificate().fingerprintSha256()).isEqualTo("previous");
+            assertThat(SecureCredentialStore.loadPinnedTlsCertificate().sourcePath()).isEqualTo("previous");
         } finally {
             finish(controller, executor);
         }
@@ -163,7 +164,7 @@ class ConfigControllerCertificateImportTest {
             executor.shutdown();
             assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
             SwingUtilities.invokeAndWait(() -> {});
-            assertThat(SecureCredentialStore.loadPinnedTlsCertificate(destination.configKey()).fingerprintSha256())
+            assertThat(SecureCredentialStore.loadPinnedTlsCertificate(destination.configKey()).sourcePath())
                     .isEqualTo("owned-pin");
             org.mockito.Mockito.verifyNoInteractions(ui);
         } finally {
@@ -201,8 +202,8 @@ class ConfigControllerCertificateImportTest {
             assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
             SwingUtilities.invokeAndWait(() -> {});
             if (success) {
-                verify(ui).onDatabaseStatus("Pinned TLS certificate imported\nTrust: new-pin\nSource: new-pin");
-                assertThat(SecureCredentialStore.loadPinnedTlsCertificate().fingerprintSha256()).isEqualTo("new-pin");
+                verify(ui).onDatabaseStatus("Pinned TLS certificate imported\nTrust: " + TlsPinTestSupport.fingerprint() + "\nSource: new-pin");
+                assertThat(SecureCredentialStore.loadPinnedTlsCertificate().sourcePath()).isEqualTo("new-pin");
             } else {
                 assertThat(SecureCredentialStore.loadPinnedTlsCertificate().encodedBytes()).isEmpty();
             }
@@ -220,7 +221,7 @@ class ConfigControllerCertificateImportTest {
     }
 
     private static SecureCredentialStore.PinnedTlsCertificate certificate(String value) {
-        return new SecureCredentialStore.PinnedTlsCertificate(value, value, new byte[]{1, 2, 3});
+        return TlsPinTestSupport.certificate(value);
     }
 
     private static void awaitIgnoringInterrupt(CountDownLatch release) {

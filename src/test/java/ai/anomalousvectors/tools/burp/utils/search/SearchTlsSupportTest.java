@@ -59,9 +59,9 @@ class SearchTlsSupportTest {
                 ConfigState.OPEN_SEARCH_TLS_VERIFY,
                 ConfigState.OPEN_SEARCH_TLS_INSECURE,
                 ConfigState.OPEN_SEARCH_TLS_PINNED));
-        savePin(ConfigState.SearchDestination.OPEN_SEARCH, "OPEN", new byte[] {1});
-        savePin(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON, "AMAZON", new byte[] {2});
-        savePin(ConfigState.SearchDestination.ELASTICSEARCH, "ELASTIC", new byte[] {3});
+        savePin(ConfigState.SearchDestination.OPEN_SEARCH, "OPEN", TlsPinTestSupport.encoded());
+        savePin(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON, "AMAZON", TlsPinTestSupport.encoded());
+        savePin(ConfigState.SearchDestination.ELASTICSEARCH, "ELASTIC", TlsPinTestSupport.encoded());
 
         assertThat(SearchTlsSupport.currentTlsMode(ConfigState.SearchDestination.OPEN_SEARCH))
                 .isEqualTo(ConfigState.OPEN_SEARCH_TLS_VERIFY);
@@ -70,12 +70,16 @@ class SearchTlsSupportTest {
         assertThat(SearchTlsSupport.currentTlsMode(ConfigState.SearchDestination.ELASTICSEARCH))
                 .isEqualTo(ConfigState.OPEN_SEARCH_TLS_PINNED);
         assertThat(SearchTlsSupport.pinnedCertificateFingerprint(ConfigState.SearchDestination.OPEN_SEARCH))
-                .isEqualTo("OPEN");
+                .isEqualTo(TlsPinTestSupport.fingerprint());
         assertThat(SearchTlsSupport.pinnedCertificateFingerprint(
                         ConfigState.SearchDestination.OPEN_SEARCH_AMAZON))
-                .isEqualTo("AMAZON");
+                .isEqualTo(TlsPinTestSupport.fingerprint());
         assertThat(SearchTlsSupport.pinnedCertificateFingerprint(ConfigState.SearchDestination.ELASTICSEARCH))
-                .isEqualTo("ELASTIC");
+                .isEqualTo(TlsPinTestSupport.fingerprint());
+        SecureCredentialStore.clearPinnedTlsCertificate(ConfigState.SearchDestination.OPEN_SEARCH.configKey());
+        assertThat(SearchTlsSupport.pinnedCertificateFingerprint(ConfigState.SearchDestination.OPEN_SEARCH)).isEmpty();
+        assertThat(SearchTlsSupport.pinnedCertificateFingerprint(ConfigState.SearchDestination.ELASTICSEARCH))
+                .isEqualTo(TlsPinTestSupport.fingerprint());
 
         System.setProperty("OPENSEARCH_INSECURE", "true");
         for (ConfigState.SearchDestination destination : ConfigState.SearchDestination.values()) {
@@ -98,7 +102,7 @@ class SearchTlsSupportTest {
     void pinnedMode_rejectsWrongLeafCertificate() throws Exception {
         try (TlsTestServer server = TlsTestServer.start(false)) {
             configureOpenSearchTls(ConfigState.OPEN_SEARCH_TLS_PINNED);
-            savePin(ConfigState.SearchDestination.OPEN_SEARCH, "wrong", new byte[] {1, 2, 3});
+            savePin(ConfigState.SearchDestination.OPEN_SEARCH, "wrong", TlsPinTestSupport.encoded());
 
             assertThatThrownBy(() -> executeGet("localhost", server.port(), SearchAuth.none()))
                     .isInstanceOf(IOException.class);
@@ -200,7 +204,10 @@ class SearchTlsSupportTest {
             OpenSearchClient firstAgain = SearchConnector.getClient(
                     "https://localhost:" + server.port(), SearchAuth.none());
 
-            savePin(ConfigState.SearchDestination.OPEN_SEARCH, "second", certificate);
+            savePin(ConfigState.SearchDestination.OPEN_SEARCH, "same-bytes-different-source", certificate);
+            assertThat(SearchConnector.getClient("https://localhost:" + server.port(), SearchAuth.none()))
+                    .isSameAs(first);
+            savePin(ConfigState.SearchDestination.OPEN_SEARCH, "second", TlsPinTestSupport.encoded());
             OpenSearchClient second = SearchConnector.getClient(
                     "https://localhost:" + server.port(), SearchAuth.none());
 
@@ -242,9 +249,9 @@ class SearchTlsSupportTest {
     }
 
     private static void savePin(
-            ConfigState.SearchDestination destination, String fingerprint, byte[] encodedCertificate) {
-        SecureCredentialStore.savePinnedTlsCertificate(
-                destination.configKey(), "fixture.pem", fingerprint, encodedCertificate);
+            ConfigState.SearchDestination destination, String source, byte[] encodedCertificate) {
+        SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(),
+                SecureCredentialStore.PinnedTlsCertificate.fromCertificate(source, encodedCertificate));
     }
 
     private static ConfigState.State stateWithTlsModes(

@@ -95,7 +95,8 @@ class SearchPinnedTrustPolicyTest {
                         RuntimeConfig.updateState(state(destination, mode, url));
                         byte[] pin = selection.equals("different") ? Files.readAllBytes(Path.of(args[0]))
                                 : server.certificateBytes();
-                        SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(), "fixture", selection, pin);
+                        SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(),
+                                SecureCredentialStore.PinnedTlsCertificate.fromCertificate("fixture", pin));
                         boolean expected = !selection.equals("different");
                         for (String path : List.of("classic", "async", "sdk", "connection", "bulk")) {
                             boolean accepted;

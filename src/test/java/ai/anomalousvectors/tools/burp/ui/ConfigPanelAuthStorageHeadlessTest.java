@@ -23,12 +23,15 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
 import javax.swing.JRadioButton;
+import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.ToolTipManager;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static ai.anomalousvectors.tools.burp.testutils.Reflect.call;
 import static ai.anomalousvectors.tools.burp.testutils.Reflect.get;
@@ -37,9 +40,11 @@ import ai.anomalousvectors.tools.burp.ui.controller.ConfigController;
 import ai.anomalousvectors.tools.burp.ui.primitives.AutoSizingPasswordField;
 import ai.anomalousvectors.tools.burp.ui.primitives.AutoSizingTextField;
 import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.config.ConfigJsonMapper;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
+import ai.anomalousvectors.tools.burp.utils.search.TlsPinTestSupport;
 
 class ConfigPanelAuthStorageHeadlessTest {
 
@@ -259,8 +264,8 @@ class ConfigPanelAuthStorageHeadlessTest {
                                     "client-cert.pem",
                                     "client-key.pem",
                                     "c:/tls/opensearch.pem",
-                                    "fingerprint-123",
-                                    "ZmFrZWNlcnQ=")),
+                                    TlsPinTestSupport.fingerprint(),
+                                    TlsPinTestSupport.base64())),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
                     ConfigState.DEFAULT_FINDINGS_SEVERITIES,
@@ -284,8 +289,91 @@ class ConfigPanelAuthStorageHeadlessTest {
 
             SecureCredentialStore.PinnedTlsCertificate pinned = SecureCredentialStore.loadPinnedTlsCertificate();
             assertThat(pinned.sourcePath()).isEqualTo("c:/tls/opensearch.pem");
-            assertThat(pinned.fingerprintSha256()).isEqualTo("fingerprint-123");
-            assertThat(pinned.encodedBytes()).containsExactly("fakecert".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertThat(pinned.fingerprintSha256()).isEqualTo(TlsPinTestSupport.fingerprint());
+            assertThat(pinned.encodedBytes()).containsExactly(TlsPinTestSupport.encoded());
+        });
+    }
+
+    @Test
+    void configurationImportKeepsPreviousPinsUntilConnectionSettingsPublish() throws Exception {
+        withCleanSession(() -> {
+            for (var destination : ConfigState.SearchDestination.values()) {
+                SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(),
+                        TlsPinTestSupport.certificate("original.pem"));
+            }
+            ConfigPanel panel = newPanelOnEdt();
+            java.util.concurrent.atomic.AtomicInteger observations = new java.util.concurrent.atomic.AtomicInteger();
+            try {
+                var previous = RuntimeConfig.getState();
+                JComboBox<?> tls = getComboBox(panel, "openSearchTlsModeCombo");
+                runEdt(() -> tls.addActionListener(event -> {
+                    observations.incrementAndGet();
+                    assertThat(RuntimeConfig.getState()).isSameAs(previous);
+                    for (var destination : ConfigState.SearchDestination.values()) {
+                        assertThat(SecureCredentialStore.loadPinnedTlsCertificate(destination.configKey()).sourcePath())
+                                .isEqualTo("original.pem");
+                    }
+                }));
+                var imported = ConfigJsonMapper.parseState("""
+                        {"sinks":{"database":{"enabled":true,"type":"openSearch",
+                        "openSearch":{"url":"https://new.example","tlsMode":"insecure","auth":{"type":"None"}}}}}
+                        """);
+                runEdt(() -> panel.onImportResult(imported));
+                assertThat(observations.get()).isPositive();
+                assertThat(RuntimeConfig.openSearchUrl()).isEqualTo("https://new.example");
+                for (var destination : ConfigState.SearchDestination.values()) {
+                    assertThat(SecureCredentialStore.loadPinnedTlsCertificate(destination.configKey()).encodedBytes()).isEmpty();
+                }
+            } finally {
+                runEdt(panel::closeForUnload);
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(ConfigState.SearchDestination.class)
+    void invalidPinInAnyDestinationRejectsImportBeforeControlsOrSessionChange(
+            ConfigState.SearchDestination destination) throws Exception {
+        withCleanSession(() -> {
+            ConfigPanel panel = newPanelOnEdt();
+            try {
+                for (var target : ConfigState.SearchDestination.values()) {
+                    SecureCredentialStore.savePinnedTlsCertificate(target.configKey(),
+                            TlsPinTestSupport.certificate(target.configKey()));
+                }
+                ConfigState.State previous = (ConfigState.State) call(panel, "buildCurrentState");
+                var runtime = RuntimeConfig.getState();
+                String bad = "00".repeat(32);
+                var open = new ConfigState.OpenSearchOptions("None", "", "", "", "pin.pem",
+                        destination == ConfigState.SearchDestination.OPEN_SEARCH ? bad : TlsPinTestSupport.fingerprint(),
+                        TlsPinTestSupport.base64());
+                var amazon = new ConfigState.OpenSearchAmazonOptions("None", "", "", "", "", "",
+                        ConfigState.DEPLOYMENT_HOSTED, "verify", "pin.pem",
+                        destination == ConfigState.SearchDestination.OPEN_SEARCH_AMAZON ? bad : TlsPinTestSupport.fingerprint(),
+                        TlsPinTestSupport.base64());
+                var elastic = new ConfigState.ElasticsearchOptions("None", "", "", "",
+                        ConfigState.DEPLOYMENT_AUTO, "verify", "pin.pem",
+                        destination == ConfigState.SearchDestination.ELASTICSEARCH ? bad : TlsPinTestSupport.fingerprint(),
+                        TlsPinTestSupport.base64());
+                var sinks = new ConfigState.Sinks(false, "changed-path", false, false,
+                        true, ConfigState.DEFAULT_FILE_TOTAL_CAP_GB, true, ConfigState.DEFAULT_FILE_MAX_DISK_USED_PERCENT,
+                        false, "https://changed.example", "", "", "verify", open,
+                        destination.configKey(), "https://changed.example", amazon, "https://changed.example", elastic);
+                var invalid = new ConfigState.State(List.of(), "all", List.of(), sinks,
+                        ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
+                        ConfigState.DEFAULT_FINDINGS_SEVERITIES, null);
+                runEdt(() -> panel.onImportResult(invalid));
+                assertThat(call(panel, "buildCurrentState")).isEqualTo(previous);
+                assertThat(RuntimeConfig.getState()).isSameAs(runtime);
+                for (var target : ConfigState.SearchDestination.values()) {
+                    assertThat(SecureCredentialStore.loadPinnedTlsCertificate(target.configKey()).sourcePath())
+                            .isEqualTo(target.configKey());
+                }
+                JTextArea status = JTextArea.class.cast(get(panel, "controlStatus"));
+                assertThat(status.getText()).contains("Configuration import failed", destination.displayName(), "does not match");
+            } finally {
+                runEdt(panel::closeForUnload);
+            }
         });
     }
 

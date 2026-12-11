@@ -7,6 +7,8 @@ import java.io.IOException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ai.anomalousvectors.tools.burp.utils.search.TlsPinTestSupport;
+
 /**
  * Verifies error surfacing: invalid JSON should propagate an IOException.
  */
@@ -196,13 +198,15 @@ class JsonParseErrorTest {
                     "auth": { "type": "None" },
                     "pinnedTlsCertificate": {
                       "sourcePath": "cert.pem",
-                      "sha256": "abc123"
+                      "fingerprintSha256": "%s",
+                      "encodedBase64": "%s",
+                      "sha256": "unknown-field"
                     }
                   }
                 }
               }
             }
-            """;
+            """.formatted(TlsPinTestSupport.fingerprint(), TlsPinTestSupport.base64());
         ConfigParseResult result = ConfigJsonMapper.parse(json);
         assertThat(result.state().sinks().openSearchOptions().pinnedTlsCertificateSourcePath()).isEqualTo("cert.pem");
         assertThat(result.report().warnings())

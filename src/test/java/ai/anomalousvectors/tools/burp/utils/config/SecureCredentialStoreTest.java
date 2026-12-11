@@ -7,6 +7,8 @@ import java.util.Locale;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import ai.anomalousvectors.tools.burp.utils.search.TlsPinTestSupport;
+
 class SecureCredentialStoreTest {
 
     @Test
@@ -88,16 +90,19 @@ class SecureCredentialStoreTest {
     @Test
     void pinnedTlsCertificate_roundTrip_saveAndLoad_returnsDefensiveCopy() {
         withCleanStore(() -> {
-            byte[] encoded = new byte[] { 1, 2, 3, 4 };
-            SecureCredentialStore.savePinnedTlsCertificate("server.pem", "AA:BB", encoded);
+            byte[] encoded = TlsPinTestSupport.encoded();
+            String fingerprint = TlsPinTestSupport.fingerprint();
+            SecureCredentialStore.savePinnedTlsCertificate("server.pem", fingerprint, encoded);
+            encoded[0] = 9;
 
             SecureCredentialStore.PinnedTlsCertificate cert = SecureCredentialStore.loadPinnedTlsCertificate();
             cert.encodedBytes()[0] = 9;
 
             SecureCredentialStore.PinnedTlsCertificate reloaded = SecureCredentialStore.loadPinnedTlsCertificate();
             assertThat(reloaded.sourcePath()).isEqualTo("server.pem");
-            assertThat(reloaded.fingerprintSha256()).isEqualTo("AA:BB");
-            assertThat(reloaded.encodedBytes()).containsExactly(1, 2, 3, 4);
+            assertThat(reloaded.fingerprintSha256()).isEqualTo(fingerprint);
+            assertThat(reloaded.encodedBytes()).isEqualTo(
+                    TlsPinTestSupport.encoded());
         });
     }
 

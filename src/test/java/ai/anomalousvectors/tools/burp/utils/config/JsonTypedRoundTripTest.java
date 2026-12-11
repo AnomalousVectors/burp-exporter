@@ -8,6 +8,8 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 
+import ai.anomalousvectors.tools.burp.utils.search.TlsPinTestSupport;
+
 class JsonTypedRoundTripTest {
 
     @Test
@@ -159,8 +161,8 @@ class JsonTypedRoundTripTest {
                 "client-cert.pem",
                 "client-key.pem",
                 "c:/tls/opensearch.pem",
-                "fingerprint-123",
-                "ZmFrZWNlcnQ=");
+                TlsPinTestSupport.fingerprint(),
+                TlsPinTestSupport.base64());
         var state = new ConfigState.State(
                 List.of("settings"),
                 "all",
@@ -223,8 +225,8 @@ class JsonTypedRoundTripTest {
         assertThat(parsed.sinks().openSearchOptions().certPath()).isEqualTo("client-cert.pem");
         assertThat(parsed.sinks().openSearchOptions().certKeyPath()).isEqualTo("client-key.pem");
         assertThat(parsed.sinks().openSearchOptions().pinnedTlsCertificateSourcePath()).isEqualTo("c:/tls/opensearch.pem");
-        assertThat(parsed.sinks().openSearchOptions().pinnedTlsCertificateFingerprintSha256()).isEqualTo("fingerprint-123");
-        assertThat(parsed.sinks().openSearchOptions().pinnedTlsCertificateEncodedBase64()).isEqualTo("ZmFrZWNlcnQ=");
+        assertThat(parsed.sinks().openSearchOptions().pinnedTlsCertificateFingerprintSha256()).isEqualTo(TlsPinTestSupport.fingerprint());
+        assertThat(parsed.sinks().openSearchOptions().pinnedTlsCertificateEncodedBase64()).isEqualTo(TlsPinTestSupport.base64());
     }
 
     @Test

@@ -14,7 +14,8 @@
  * adaptation belongs to {@link ai.anomalousvectors.tools.burp.utils.search}.</p>
  *
  * <p>Configuration snapshots are immutable, but reports and mutable builders have separate
- * ownership contracts. {@link SecureCredentialStore} owns session credentials; saved/exported
+ * ownership contracts. {@link SecureCredentialStore} owns session credentials and validated,
+ * immutable certificate pins whose cache identities derive from certificate bytes; saved/exported
  * configuration uses the JSON mapper's secret-handling rules. UI and file-dialog work remain
  * outside this package.</p>
  */

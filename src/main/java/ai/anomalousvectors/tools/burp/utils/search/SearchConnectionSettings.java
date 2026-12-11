@@ -149,12 +149,11 @@ public final class SearchConnectionSettings {
     /** Returns whether the captured trust policy intentionally bypasses certificate checks. */
     public boolean insecure() { return SearchTlsSupport.isInsecureMode(tlsMode); }
 
-    /** Returns the captured pin fingerprint for cache identity and trust status. */
+    /** Returns the captured certificate's computed SHA-256 for cache identity and trust status. */
     public String pinFingerprint() { return pin.fingerprintSha256(); }
 
     SecureCredentialStore.PinnedTlsCertificate pin() {
-        return new SecureCredentialStore.PinnedTlsCertificate(pin.sourcePath(), pin.fingerprintSha256(),
-                pin.encodedBytes().clone());
+        return pin;
     }
 
     ConfigState.OpenSearchAmazonOptions amazonOptions() { return amazonOptions; }
