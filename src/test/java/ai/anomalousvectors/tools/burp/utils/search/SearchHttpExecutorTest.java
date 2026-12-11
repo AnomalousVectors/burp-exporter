@@ -65,16 +65,17 @@ class SearchHttpExecutorTest {
             SearchAuth auth = SearchAuth.certificate(
                     pem.certificatePath().toString(), pem.privateKeyPath().toString(), "");
             String baseUrl = "https://localhost:" + server.port();
+            var settings = SearchConnectionSettings.explicit(baseUrl, auth);
 
-            String version = SearchHttpExecutor.execute(baseUrl, new HttpGet("/"), auth, response -> {
+            String version = SearchHttpExecutor.execute(settings, new HttpGet("/"), response -> {
                 assertThat(response.getCode()).isEqualTo(200);
                 assertThat(SearchResponseBodies.read(response)).contains("fixture");
                 return response.getVersion().toString();
             });
 
             assertThat(version).isEqualTo("HTTP/1.1");
-            connector.verify(() -> SearchConnector.getAsyncHttpClient(baseUrl, auth));
-            connector.verify(() -> SearchConnector.getClassicHttpClient(baseUrl, auth), never());
+            connector.verify(() -> SearchConnector.getAsyncHttpClient(settings));
+            connector.verify(() -> SearchConnector.getClassicHttpClient(settings), never());
         }
     }
 
@@ -152,24 +153,28 @@ class SearchHttpExecutorTest {
         String baseUrl = url(server);
         String body = "{\"name\":\"\u00e9\"}";
         SearchAuth auth = SearchAuth.none();
+        var previous = RuntimeConfig.getState();
+        RuntimeConfig.updateState(SearchConnectionSettingsTest.state(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON,
+                baseUrl, ConfigState.OPEN_SEARCH_AMAZON_AUTH_STATIC, "", ConfigState.OPEN_SEARCH_TLS_VERIFY));
+        var settings = SearchConnectionSettings.explicit(baseUrl, auth);
         var request = new HttpUriRequestBase("PUT", java.net.URI.create("/index"));
         request.setEntity(new StringEntity(body, ContentType.APPLICATION_JSON));
         try (var signing = mockStatic(AmazonOpenSearchSigV4.class);
                 var connector = mockStatic(SearchConnector.class, CALLS_REAL_METHODS)) {
-            signing.when(AmazonOpenSearchSigV4::isEnabledForRuntime).thenReturn(true);
-            signing.when(() -> AmazonOpenSearchSigV4.sign(request, "PUT", baseUrl, "/index",
+            signing.when(() -> AmazonOpenSearchSigV4.sign(request, "PUT", settings, "/index",
                     body.getBytes(StandardCharsets.UTF_8))).thenAnswer(invocation -> {
                         request.setHeader("X-Fixture-Signed", "yes");
                         return null;
                     });
-            int status = SearchHttpExecutor.execute(baseUrl, request, auth, response -> response.getCode());
+            int status = SearchHttpExecutor.execute(settings, request, response -> response.getCode());
             assertThat(status).isEqualTo(200);
-            signing.verify(() -> AmazonOpenSearchSigV4.sign(request, "PUT", baseUrl, "/index",
+            signing.verify(() -> AmazonOpenSearchSigV4.sign(request, "PUT", settings, "/index",
                     body.getBytes(StandardCharsets.UTF_8)));
-            connector.verify(() -> SearchConnector.getClassicHttpClient(baseUrl, auth));
-            connector.verify(() -> SearchConnector.getAsyncHttpClient(baseUrl, auth), never());
+            connector.verify(() -> SearchConnector.getClassicHttpClient(settings));
+            connector.verify(() -> SearchConnector.getAsyncHttpClient(settings), never());
             assertThat(received.get()).isEqualTo(body);
         } finally {
+            RuntimeConfig.updateState(previous);
             server.stop(0);
         }
     }

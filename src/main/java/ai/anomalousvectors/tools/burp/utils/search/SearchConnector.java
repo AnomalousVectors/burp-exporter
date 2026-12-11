@@ -31,7 +31,6 @@ import org.opensearch.client.transport.httpclient5.ApacheHttpClient5Options;
 import org.opensearch.client.transport.httpclient5.HttpAsyncResponseConsumerFactory;
 
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
-import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 
 /**
  * Factory/cache for search database transport clients.
@@ -97,16 +96,20 @@ public final class SearchConnector {
      * @throws SearchClientBuildException when the client cannot be constructed
      */
     public static OpenSearchClient getClient(String baseUrl, SearchAuth auth) {
-        ConfigState.SearchDestination destination = RuntimeConfig.searchDestinationKind();
-        boolean insecure = isInsecureEnabled(destination);
-        SearchAuth resolvedAuth = auth == null ? SearchAuth.none() : auth;
-        SearchEndpoint endpoint = SearchEndpoint.parse(baseUrl);
-        String key = cacheKey(endpoint, resolvedAuth, insecure,
-                SearchTlsSupport.currentTlsMode(destination),
-                SearchTlsSupport.pinnedCertificateFingerprint(destination));
+        return getClientFor(SearchConnectionSettings.explicit(baseUrl, auth));
+    }
+
+    /**
+     * Returns a shared SDK client whose cache identity and construction use the same snapshot.
+     * @param settings sensitive operation settings
+     * @return cached client owned by this connector
+     */
+    public static OpenSearchClient getClientFor(SearchConnectionSettings settings) {
+        SearchEndpoint endpoint = SearchEndpoint.parse(settings.baseUrl());
+        String key = cacheKey(endpoint, settings);
         synchronized (clientLifecycleLock) {
             return clientCache.computeIfAbsent(
-                    key, k -> buildClient(endpoint, resolvedAuth, insecure, destination)).client();
+                    key, k -> buildClient(endpoint, settings)).client();
         }
     }
 
@@ -133,16 +136,20 @@ public final class SearchConnector {
      * @throws SearchClientBuildException when TLS or client construction fails
      */
     public static CloseableHttpClient getClassicHttpClient(String baseUrl, SearchAuth auth) {
-        ConfigState.SearchDestination destination = RuntimeConfig.searchDestinationKind();
-        boolean insecure = isInsecureEnabled(destination);
-        SearchAuth resolvedAuth = auth == null ? SearchAuth.none() : auth;
-        SearchEndpoint endpoint = SearchEndpoint.parse(baseUrl);
-        String key = cacheKey(endpoint, resolvedAuth, insecure,
-                SearchTlsSupport.currentTlsMode(destination),
-                SearchTlsSupport.pinnedCertificateFingerprint(destination));
+        return getClassicHttpClient(SearchConnectionSettings.explicit(baseUrl, auth));
+    }
+
+    /**
+     * Returns a shared classic client built only from the captured authentication and trust.
+     * @param settings sensitive operation settings
+     * @return pooled client owned by this connector
+     */
+    public static CloseableHttpClient getClassicHttpClient(SearchConnectionSettings settings) {
+        SearchEndpoint endpoint = SearchEndpoint.parse(settings.baseUrl());
+        String key = cacheKey(endpoint, settings);
         synchronized (clientLifecycleLock) {
             return classicClientCache.computeIfAbsent(
-                    key, k -> buildClassicClient(endpoint, resolvedAuth, insecure, destination));
+                    key, k -> buildClassicClient(endpoint, settings));
         }
     }
 
@@ -158,19 +165,23 @@ public final class SearchConnector {
      * @throws SearchClientBuildException when TLS or client construction fails
      */
     public static CloseableHttpAsyncClient getAsyncHttpClient(String baseUrl, SearchAuth auth) {
-        ConfigState.SearchDestination destination = RuntimeConfig.searchDestinationKind();
-        boolean insecure = isInsecureEnabled(destination);
-        SearchAuth resolvedAuth = auth == null ? SearchAuth.none() : auth;
-        SearchEndpoint endpoint = SearchEndpoint.parse(baseUrl);
-        String key = "async|" + cacheKey(endpoint, resolvedAuth, insecure,
-                SearchTlsSupport.currentTlsMode(destination),
-                SearchTlsSupport.pinnedCertificateFingerprint(destination));
+        return getAsyncHttpClient(SearchConnectionSettings.explicit(baseUrl, auth));
+    }
+
+    /**
+     * Returns a shared async client without rereading live connection settings during construction.
+     * @param settings sensitive operation settings
+     * @return started client owned by this connector
+     */
+    public static CloseableHttpAsyncClient getAsyncHttpClient(SearchConnectionSettings settings) {
+        SearchEndpoint endpoint = SearchEndpoint.parse(settings.baseUrl());
+        String key = "async|" + cacheKey(endpoint, settings);
         synchronized (clientLifecycleLock) {
             return asyncClientCache.computeIfAbsent(key, k -> {
                 try {
                     HttpHost host = new HttpHost(endpoint.scheme(), endpoint.host(), endpoint.port());
                     SearchAsyncResource<CloseableHttpAsyncClient> resource =
-                            SearchRawGet.buildAsyncClientForBulk(host, resolvedAuth, insecure, destination);
+                            SearchRawGet.buildAsyncClientForBulk(host, settings);
                     try {
                         resource.client().start();
                         return resource;
@@ -201,19 +212,18 @@ public final class SearchConnector {
                 || SearchTlsSupport.isInsecureMode(destination);
     }
 
-    private static String cacheKey(SearchEndpoint endpoint, SearchAuth auth,
-                                   boolean insecure, String tlsMode, String pinnedFingerprint) {
-        String authKey = auth == null ? SearchAuth.none().cacheKey() : auth.cacheKey();
-        return endpoint.baseUrl() + "|" + authKey + "|insecure=" + insecure + "|tls=" + tlsMode + "|pin="
-                + pinnedFingerprint;
+    private static String cacheKey(SearchEndpoint endpoint, SearchConnectionSettings settings) {
+        return endpoint.baseUrl() + "|" + settings.auth().cacheKey()
+                + "|destination=" + settings.destination().configKey()
+                + "|insecure=" + settings.insecure() + "|tls=" + settings.tlsMode() + "|pin="
+                + settings.pinFingerprint();
     }
 
     private static SearchAsyncResource<OpenSearchClient> buildClient(
             SearchEndpoint endpoint,
-            SearchAuth auth,
-            boolean insecure,
-            ConfigState.SearchDestination destination) {
+            SearchConnectionSettings settings) {
         try {
+            SearchAuth auth = settings.auth();
             HttpHost host = new HttpHost(endpoint.scheme(), endpoint.host(), endpoint.port());
             JsonpMapper mapper = new JacksonJsonpMapper();
 
@@ -233,7 +243,7 @@ public final class SearchConnector {
                     PoolingAsyncClientConnectionManagerBuilder.create();
             if (useHttps) {
                 try {
-                    SearchHttpTlsSupport.configureAsyncTls(connManagerBuilder, auth, insecure, destination);
+                    SearchHttpTlsSupport.configureAsyncTls(connManagerBuilder, settings);
                 } catch (IOException | GeneralSecurityException e) {
                     throw new SearchClientBuildException("Failed to build OpenSearch TLS context", e);
                 }
@@ -261,10 +271,9 @@ public final class SearchConnector {
 
     private static CloseableHttpClient buildClassicClient(
             SearchEndpoint endpoint,
-            SearchAuth auth,
-            boolean insecure,
-            ConfigState.SearchDestination destination) {
+            SearchConnectionSettings settings) {
         try {
+            SearchAuth auth = settings.auth();
             boolean useHttps = "https".equals(endpoint.scheme());
 
             PoolingHttpClientConnectionManagerBuilder connManagerBuilder =
@@ -273,7 +282,7 @@ public final class SearchConnector {
                                     .setConnectTimeout(CLASSIC_CONNECT_TIMEOUT)
                                     .build());
             if (useHttps) {
-                SearchHttpTlsSupport.configureClassicTls(connManagerBuilder, auth, insecure, destination);
+                SearchHttpTlsSupport.configureClassicTls(connManagerBuilder, settings);
             } else {
                 connManagerBuilder.setDefaultTlsConfig(org.apache.hc.client5.http.config.TlsConfig.custom()
                         .setVersionPolicy(org.apache.hc.core5.http2.HttpVersionPolicy.NEGOTIATE)

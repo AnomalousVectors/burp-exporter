@@ -155,8 +155,9 @@ class SearchRedirectPolicyTest {
     }
 
     private static SearchConnectionStatus elasticsearchProbe(RedirectServer server, SearchAuth auth) {
-        return SearchConnectionStatus.class.cast(Reflect.callStatic(
-                SearchConnectionTester.class, "testElasticsearchConnection", server.baseUrl(), auth));
+        return SearchConnectionTester.safeTestConnection(SearchConnectionSettings.capture(
+                ai.anomalousvectors.tools.burp.utils.config.ConfigState.SearchDestination.ELASTICSEARCH,
+                server.baseUrl(), auth));
     }
 
     private record ObservedRequest(String method, String body, String authorization) { }

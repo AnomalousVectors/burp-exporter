@@ -151,6 +151,58 @@ class AmazonOpenSearchSigV4Test {
     }
 
     @Test
+    void capturedStaticSigningKeepsCredentialsRegionDeploymentAndEndpointTogether() {
+        prepareStaticAmazonRuntime("first-session", ConfigState.DEPLOYMENT_HOSTED,
+                "https://search-example.us-east-1.es.amazonaws.com");
+        try {
+            var captured = SearchConnectionSettings.current();
+            prepareStaticAmazonRuntime("second-session", ConfigState.DEPLOYMENT_SERVERLESS,
+                    "https://collection.us-west-2.aoss.amazonaws.com");
+            SecureCredentialStore.saveAwsStaticCredentials(
+                    ConfigState.SearchDestination.OPEN_SEARCH_AMAZON.configKey(), "SECONDACCESSKEY",
+                    "secondSecret", "second-session");
+            HttpGet first = new HttpGet("/index?x=1");
+            AmazonOpenSearchSigV4.sign(first, "GET", captured, "/index?x=1", new byte[0]);
+            assertThat(first.getFirstHeader("Authorization").getValue())
+                    .contains("Credential=AKIATESTACCESSKEY12/", "/us-east-1/es/aws4_request")
+                    .doesNotContain("SECONDACCESSKEY", "/aoss/");
+            assertThat(first.getFirstHeader("Host").getValue())
+                    .isEqualTo("search-example.us-east-1.es.amazonaws.com");
+            assertThat(first.getFirstHeader("X-Amz-Security-Token").getValue()).isEqualTo("first-session");
+            HttpGet second = new HttpGet("/");
+            AmazonOpenSearchSigV4.sign(second, "GET", SearchConnectionSettings.current(), "/", new byte[0]);
+            assertThat(second.getFirstHeader("Authorization").getValue())
+                    .contains("Credential=SECONDACCESSKEY/", "/aoss/aws4_request");
+            assertThat(second.getFirstHeader("X-Amz-Security-Token").getValue()).isEqualTo("second-session");
+        } finally {
+            restore();
+        }
+    }
+
+    @Test
+    void capturedProfileSelectionSurvivesLiveProfileSwitch() throws Exception {
+        Path first = TestPathSupport.createFile("snapshot-profile-first", ".ini");
+        Path second = TestPathSupport.createFile("snapshot-profile-second", ".ini");
+        try {
+            Files.writeString(first, "[test-profile]\naws_access_key_id = FIRSTPROFILE\naws_secret_access_key = first-secret\n");
+            Files.writeString(second, "[test-profile]\naws_access_key_id = SECONDPROFILE\naws_secret_access_key = second-secret\n");
+            prepareProfileAmazonRuntime(first);
+            var captured = SearchConnectionSettings.current();
+            prepareProfileAmazonRuntime(second);
+            HttpGet old = new HttpGet("/");
+            AmazonOpenSearchSigV4.sign(old, "GET", captured, "/", new byte[0]);
+            assertThat(old.getFirstHeader("Authorization").getValue()).contains("Credential=FIRSTPROFILE/");
+            HttpGet current = new HttpGet("/");
+            AmazonOpenSearchSigV4.sign(current, "GET", SearchConnectionSettings.current(), "/", new byte[0]);
+            assertThat(current.getFirstHeader("Authorization").getValue()).contains("Credential=SECONDPROFILE/");
+        } finally {
+            restore();
+            Files.deleteIfExists(first);
+            Files.deleteIfExists(second);
+        }
+    }
+
+    @Test
     void sign_staticSessionCredentials_usesServerlessScopeAndSecurityToken() {
         String endpoint = "https://collection.us-east-1.aoss.amazonaws.com";
         prepareStaticAmazonRuntime(

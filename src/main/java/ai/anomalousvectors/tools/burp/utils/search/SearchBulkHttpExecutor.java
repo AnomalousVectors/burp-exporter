@@ -19,7 +19,6 @@ import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
-import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 
@@ -120,6 +119,7 @@ final class SearchBulkHttpExecutor {
             byte[] body,
             int responseLimit,
             BulkResponseHandler<T> handler) throws IOException {
+        SearchConnectionSettings settings = SearchConnectionSettings.runtime(baseUrl);
         byte[] ndjson = body == null ? new byte[0] : body;
         OfferedLoadGovernor.Permit permit = OfferedLoadGovernor.acquire(ndjson.length);
         try (permit) {
@@ -127,30 +127,30 @@ final class SearchBulkHttpExecutor {
             if (ndjson.length > liveBudget) {
                 throw new LiveBudgetChangedException(ndjson.length, liveBudget);
             }
-            ConfigState.SearchDestination destination = RuntimeConfig.searchDestinationKind();
-            SearchAuth auth = SearchAuth.fromRuntime(destination);
+            SearchAuth auth = settings.auth();
             String path = SearchClassicHttpSupport.bulkPathForIndex(indexName);
             if (auth.mode() == SearchAuth.Mode.CERTIFICATE) {
-                return executeCertificateBulkPost(baseUrl, indexName, path, ndjson, auth, responseLimit, handler);
+                return executeCertificateBulkPost(settings, indexName, path, ndjson, responseLimit, handler);
             }
             HttpHost host = SearchClassicHttpSupport.hostForBaseUrl(baseUrl);
             HttpPost post = new HttpPost(path);
             post.setEntity(new ByteArrayEntity(ndjson, ContentType.create("application/x-ndjson")));
-            ChunkedBulkSender.addPreemptiveAuthHeader(post);
-            if (AmazonOpenSearchSigV4.isEnabledForRuntime()) {
-                AmazonOpenSearchSigV4.sign(post, "POST", baseUrl, path, ndjson);
+            auth.applyTo(post);
+            if (settings.signed()) {
+                AmazonOpenSearchSigV4.sign(post, "POST", settings, path, ndjson);
             }
-            CloseableHttpClient client = SearchConnector.getClassicHttpClient(baseUrl, auth);
+            CloseableHttpClient client = SearchConnector.getClassicHttpClient(settings);
             long requestId = beginRequest(
                     indexName,
                     path,
                     ndjson.length,
-                    auth,
+                    settings,
                     String.valueOf(SearchConnector.CLASSIC_BULK_RESPONSE_TIMEOUT.toMilliseconds()));
             long startedNanos = System.nanoTime();
             try {
                 return client.execute(host, post, response -> {
-                    noteResponse(requestId, indexName, path, ndjson.length, response.getCode(), startedNanos);
+                    noteResponse(settings.destination(), requestId, indexName, path, ndjson.length,
+                            response.getCode(), startedNanos);
                     return handler.handleResponse(response, requestId);
                 });
             } catch (IOException | RuntimeException e) {
@@ -160,22 +160,22 @@ final class SearchBulkHttpExecutor {
     }
 
     private static <T> T executeCertificateBulkPost(
-            String baseUrl,
+            SearchConnectionSettings settings,
             String indexName,
             String path,
             byte[] ndjson,
-            SearchAuth auth,
             int responseLimit,
             BulkResponseHandler<T> handler) throws IOException {
-        URI uri = SearchEndpoint.parse(baseUrl).resolve(path);
-        long requestId = beginRequest(indexName, path, ndjson.length, auth, "120000");
+        URI uri = SearchEndpoint.parse(settings.baseUrl()).resolve(path);
+        long requestId = beginRequest(indexName, path, ndjson.length, settings, "120000");
         long startedNanos = System.nanoTime();
         try {
             SimpleHttpRequest request = SimpleRequestBuilder.post(uri)
                     .setBody(ndjson, ContentType.create("application/x-ndjson"))
                     .build();
-            return SearchHttpExecutor.executeCertificate(baseUrl, request, auth, responseLimit, response -> {
-                noteResponse(requestId, indexName, path, ndjson.length, response.getCode(), startedNanos);
+            return SearchHttpExecutor.executeCertificate(settings, request, responseLimit, response -> {
+                noteResponse(settings.destination(), requestId, indexName, path, ndjson.length,
+                        response.getCode(), startedNanos);
                 return handler.handleResponse(response, requestId);
             });
         } catch (IOException | RuntimeException e) {
@@ -187,18 +187,19 @@ final class SearchBulkHttpExecutor {
             String indexName,
             String path,
             long bytes,
-            SearchAuth auth,
+            SearchConnectionSettings settings,
             String responseTimeoutMs) {
         long requestId = REQUEST_SEQUENCE.incrementAndGet();
-        if (BulkByteBudget.isAmazonDestination() && ExportRunContext.allowsRunMutation()) {
+        if (settings.destination() == ConfigState.SearchDestination.OPEN_SEARCH_AMAZON
+                && ExportRunContext.allowsRunMutation()) {
             // internalTrace: do not notify the Log panel / exporter forwarder. Panel TRACE + Exporter
             // TRACE defaults create a feedback loop (each bulk logs → exporter doc → another bulk).
-            Logger.internalTrace(RuntimeConfig.searchDestinationLogPrefix()
+            Logger.internalTrace("[" + settings.destination().displayName() + "]"
                     + " Bulk HTTP request started: requestId=" + requestId
                     + " index=" + safe(indexName)
                     + " path=" + path
                     + " bytes=" + bytes
-                    + " auth=" + auth.mode()
+                    + " auth=" + settings.auth().mode()
                     + " responseTimeoutMs=" + responseTimeoutMs
                     + " connectTimeoutMs="
                     + SearchConnector.CLASSIC_CONNECT_TIMEOUT.toMilliseconds()
@@ -210,20 +211,21 @@ final class SearchBulkHttpExecutor {
     }
 
     private static void noteResponse(
+            ConfigState.SearchDestination destination,
             long requestId,
             String indexName,
             String path,
             long bytes,
             int status,
             long startedNanos) {
-        if (!BulkByteBudget.isAmazonDestination() || !ExportRunContext.allowsRunMutation()) {
+        if (destination != ConfigState.SearchDestination.OPEN_SEARCH_AMAZON || !ExportRunContext.allowsRunMutation()) {
             return;
         }
         long elapsedMs = elapsedMs(startedNanos);
         // Slow Amazon responses are the usual chart-gap cause; keep them panel-visible.
         // Fast responses stay internal so they cannot flood the exporter index.
         if (elapsedMs < SLOW_REQUEST_MS) {
-            Logger.internalTrace(RuntimeConfig.searchDestinationLogPrefix()
+            Logger.internalTrace("[" + destination.displayName() + "]"
                     + " Bulk HTTP response received: requestId=" + requestId
                     + " index=" + safe(indexName)
                     + " path=" + path
@@ -233,7 +235,7 @@ final class SearchBulkHttpExecutor {
             return;
         }
         String purposeHint = purposeHintForIndex(indexName);
-        Logger.logInfoPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
+        Logger.logInfoPanelOnly("[" + destination.displayName() + "]"
                 + " Bulk HTTP slow response:"
                 + " requestId=" + requestId
                 + " index=" + safe(indexName)

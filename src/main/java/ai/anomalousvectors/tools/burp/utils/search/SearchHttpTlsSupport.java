@@ -15,10 +15,9 @@ import org.apache.hc.client5.http.ssl.TrustAllStrategy;
 import org.apache.hc.core5.http2.HttpVersionPolicy;
 import org.apache.hc.core5.ssl.SSLContextBuilder;
 
-import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 
 /**
- * Shared TLS configuration for OpenSearch HTTP clients so async test-connection, Java SDK
+ * Shared TLS configuration for search HTTP clients so async test-connection, Java SDK
  * transport, and classic bulk paths present the same trust and client-certificate material.
  */
 final class SearchHttpTlsSupport {
@@ -32,26 +31,19 @@ final class SearchHttpTlsSupport {
      */
     static void configureAsyncTls(
             PoolingAsyncClientConnectionManagerBuilder connManagerBuilder,
-            SearchAuth auth,
-            boolean insecure,
-            ConfigState.SearchDestination destination) throws GeneralSecurityException, IOException {
+            SearchConnectionSettings settings) throws GeneralSecurityException, IOException {
         applyNegotiatedTlsDefaults(connManagerBuilder);
-        SearchAuth resolvedAuth = auth == null ? SearchAuth.none() : auth;
-        SSLContextBuilder sslBuilder = SSLContextBuilder.create();
+        SearchAuth resolvedAuth = settings.auth();
+        boolean pinned = !settings.insecure() && SearchTlsSupport.isPinnedMode(settings.tlsMode());
+        SSLContextBuilder sslBuilder = pinned
+                ? SearchTlsSupport.pinnedSslContextBuilder(settings.pin()) : SSLContextBuilder.create();
         resolvedAuth.loadClientKeyMaterial(sslBuilder);
-        if (insecure) {
+        if (settings.insecure()) {
             SSLContext sslContext = sslBuilder
                     .loadTrustMaterial(TrustAllStrategy.INSTANCE)
                     .build();
             connManagerBuilder.setTlsStrategy(insecureTlsStrategy(sslContext).buildAsync());
-        } else if (SearchTlsSupport.isPinnedMode(destination)) {
-            SSLContextBuilder pinnedBuilder = SearchTlsSupport.pinnedSslContextBuilder(destination);
-            resolvedAuth.loadClientKeyMaterial(pinnedBuilder);
-            SSLContext sslContext = pinnedBuilder.build();
-            connManagerBuilder.setTlsStrategy(ClientTlsStrategyBuilder.create()
-                    .setSslContext(sslContext)
-                    .buildAsync());
-        } else if (resolvedAuth.mode() == SearchAuth.Mode.CERTIFICATE) {
+        } else if (pinned || resolvedAuth.mode() == SearchAuth.Mode.CERTIFICATE) {
             SSLContext sslContext = sslBuilder.build();
             connManagerBuilder.setTlsStrategy(ClientTlsStrategyBuilder.create()
                     .setSslContext(sslContext)
@@ -64,26 +56,19 @@ final class SearchHttpTlsSupport {
      */
     static void configureClassicTls(
             PoolingHttpClientConnectionManagerBuilder connManagerBuilder,
-            SearchAuth auth,
-            boolean insecure,
-            ConfigState.SearchDestination destination) throws GeneralSecurityException, IOException {
+            SearchConnectionSettings settings) throws GeneralSecurityException, IOException {
         applyNegotiatedTlsDefaults(connManagerBuilder);
-        SearchAuth resolvedAuth = auth == null ? SearchAuth.none() : auth;
-        SSLContextBuilder sslBuilder = SSLContextBuilder.create();
+        SearchAuth resolvedAuth = settings.auth();
+        boolean pinned = !settings.insecure() && SearchTlsSupport.isPinnedMode(settings.tlsMode());
+        SSLContextBuilder sslBuilder = pinned
+                ? SearchTlsSupport.pinnedSslContextBuilder(settings.pin()) : SSLContextBuilder.create();
         resolvedAuth.loadClientKeyMaterial(sslBuilder);
-        if (insecure) {
+        if (settings.insecure()) {
             SSLContext sslContext = sslBuilder
                     .loadTrustMaterial(TrustAllStrategy.INSTANCE)
                     .build();
             connManagerBuilder.setTlsSocketStrategy(insecureTlsStrategy(sslContext).buildClassic());
-        } else if (SearchTlsSupport.isPinnedMode(destination)) {
-            SSLContextBuilder pinnedBuilder = SearchTlsSupport.pinnedSslContextBuilder(destination);
-            resolvedAuth.loadClientKeyMaterial(pinnedBuilder);
-            SSLContext sslContext = pinnedBuilder.build();
-            connManagerBuilder.setTlsSocketStrategy(ClientTlsStrategyBuilder.create()
-                    .setSslContext(sslContext)
-                    .buildClassic());
-        } else if (resolvedAuth.mode() == SearchAuth.Mode.CERTIFICATE) {
+        } else if (pinned || resolvedAuth.mode() == SearchAuth.Mode.CERTIFICATE) {
             SSLContext sslContext = sslBuilder.build();
             connManagerBuilder.setTlsSocketStrategy(ClientTlsStrategyBuilder.create()
                     .setSslContext(sslContext)

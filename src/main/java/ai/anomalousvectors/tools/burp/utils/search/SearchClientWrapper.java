@@ -73,13 +73,20 @@ public class SearchClientWrapper {
      * @throws RuntimeException if client-side setup fails before a status can be produced
      */
     public static SearchConnectionStatus testConnection(String baseUrl, SearchAuth auth) {
-        SearchAuth resolvedAuth = auth == null ? SearchAuth.none() : auth;
+        return testConnection(SearchConnectionSettings.capture(
+                ai.anomalousvectors.tools.burp.utils.config.ConfigState.SearchDestination.OPEN_SEARCH,
+                baseUrl, auth == null ? SearchAuth.none() : auth));
+    }
+
+    static SearchConnectionStatus testConnection(SearchConnectionSettings settings) {
+        String baseUrl = settings.baseUrl();
+        SearchAuth resolvedAuth = settings.auth();
         boolean credentialsProvided = resolvedAuth.mode() != SearchAuth.Mode.NONE && resolvedAuth.isComplete();
         Logger.logDebug("[OpenSearch] Testing connection: url=" + DiagnosticText.value(baseUrl)
-                + ", tlsMode=" + SearchTlsSupport.currentTlsMode()
-                + ", pinnedCertificateLoaded=" + SearchTlsSupport.hasPinnedCertificate()
+                + ", tlsMode=" + settings.tlsMode()
+                + ", pinnedCertificateLoaded=" + (settings.pin().encodedBytes().length > 0)
                 + ", credentialsProvided=" + credentialsProvided);
-        SearchRawGet.RawGetResult result = SearchRawGet.performRawGet(baseUrl, resolvedAuth);
+        SearchRawGet.RawGetResult result = SearchRawGet.performRawGet(settings);
 
         // Log request/response only when we actually got an HTTP response from the server.
         // No HTTP was exchanged for client-side failures such as an incomplete SSL handshake, so
@@ -117,7 +124,7 @@ public class SearchClientWrapper {
                     "Connection successful",
                     "Success",
                     credentialsProvided ? "Successful" : "Not used",
-                    SearchTlsSupport.successTrustSummary(baseUrl)
+                    SearchTlsSupport.successTrustSummary(settings)
             );
             Logger.logDebug("[OpenSearch] Connection test succeeded: auth=" + status.authenticationStatus()
                     + ", trust=" + status.trustStatus()
@@ -129,9 +136,9 @@ public class SearchClientWrapper {
                 ? (result.reasonPhrase() != null ? result.reasonPhrase() : "Connection failed")
                 : "HTTP " + result.statusCode() + (result.reasonPhrase() != null && !result.reasonPhrase().isBlank() ? " " + result.reasonPhrase() : "");
         String msg = DiagnosticText.singleLine(rawMessage, 1_024);
-        String trustStatus = SearchTlsSupport.failureTrustSummary(baseUrl, msg);
+        String trustStatus = SearchTlsSupport.failureTrustSummary(settings, msg);
         Logger.logDebug("[OpenSearch] Connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg
-                + " | tlsMode=" + SearchTlsSupport.currentTlsMode()
+                + " | tlsMode=" + settings.tlsMode()
                 + " | trust=" + trustStatus);
         String authStatus = switch (result.statusCode()) {
             case 401, 403 -> "Failed";
@@ -186,16 +193,23 @@ public class SearchClientWrapper {
      * @return non-null structured connection status
      */
     public static SearchConnectionStatus safeTestConnection(String baseUrl, SearchAuth auth) {
+        return safeTestConnection(SearchConnectionSettings.capture(
+                ai.anomalousvectors.tools.burp.utils.config.ConfigState.SearchDestination.OPEN_SEARCH,
+                baseUrl, auth == null ? SearchAuth.none() : auth));
+    }
+
+    static SearchConnectionStatus safeTestConnection(SearchConnectionSettings settings) {
+        String baseUrl = settings.baseUrl();
         try {
-            return testConnection(baseUrl, auth);
+            return testConnection(settings);
         } catch (RuntimeException e) {
             String msg = DiagnosticText.singleLine(
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                     1_024);
-            String trustStatus = SearchTlsSupport.failureTrustSummary(baseUrl, msg);
+            String trustStatus = SearchTlsSupport.failureTrustSummary(settings, msg);
             Logger.logDebug("[OpenSearch] safeTestConnection threw for " + DiagnosticText.value(baseUrl)
                     + ": " + SearchLogFormat.describeExceptionChain(e)
-                    + " | tlsMode=" + SearchTlsSupport.currentTlsMode()
+                    + " | tlsMode=" + settings.tlsMode()
                     + " | trust=" + trustStatus);
             return new SearchConnectionStatus(
                     "OpenSearch",

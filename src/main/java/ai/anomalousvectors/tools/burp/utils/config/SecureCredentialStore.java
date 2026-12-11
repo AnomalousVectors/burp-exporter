@@ -2,6 +2,7 @@ package ai.anomalousvectors.tools.burp.utils.config;
 
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Stores database-destination credentials in memory for the current Burp session only.
@@ -22,6 +23,21 @@ public final class SecureCredentialStore {
     private static final ConcurrentHashMap<String, PinnedTlsCertificate> pinnedTlsCertificates = new ConcurrentHashMap<>();
 
     private SecureCredentialStore() {}
+
+    /**
+     * Copies or publishes related session and runtime values under one short-lived monitor.
+     *
+     * <p>The action must not perform I/O, notify listeners or wait for workers. Credential
+     * mutations use this same monitor; actions may call the store's reentrant save methods.</p>
+     *
+     * @param action bounded in-memory operation
+     * @param <T> result type
+     * @return operation result
+     * @throws NullPointerException if {@code action} is null
+     */
+    public static synchronized <T> T withSnapshot(Supplier<T> action) {
+        return action.get();
+    }
 
     /**
      * Immutable basic credentials pair read from session memory.
@@ -78,7 +94,7 @@ public final class SecureCredentialStore {
     }
 
     /** Saves selected auth type for one database destination in the current Burp session. */
-    public static void saveSelectedAuthType(String destination, String authType) {
+    public static synchronized void saveSelectedAuthType(String destination, String authType) {
         selectedAuthTypes.put(destinationKey(destination), normalizeAuthType(authType));
     }
 
@@ -103,7 +119,7 @@ public final class SecureCredentialStore {
     }
 
     /** Saves basic credentials for one database destination. Empty values clear stored credentials. */
-    public static void saveBasicCredentials(String destination, String username, String password) {
+    public static synchronized void saveBasicCredentials(String destination, String username, String password) {
         String user = credentialValue(username);
         String pass = credentialValue(password);
         if (user.isEmpty() || pass.isEmpty()) {
@@ -129,7 +145,7 @@ public final class SecureCredentialStore {
     }
 
     /** Saves API key for one database destination. */
-    public static void saveApiKeyCredentials(String destination, String token) {
+    public static synchronized void saveApiKeyCredentials(String destination, String token) {
         String apiKeyToken = credentialValue(token);
         if (apiKeyToken.isEmpty()) {
             clearApiKeyCredentials(destination);
@@ -154,7 +170,7 @@ public final class SecureCredentialStore {
     }
 
     /** Saves bearer-token credentials for one database destination. */
-    public static void saveJwtCredentials(String destination, String token) {
+    public static synchronized void saveJwtCredentials(String destination, String token) {
         String jwt = credentialValue(token);
         if (jwt.isEmpty()) {
             clearJwtCredentials(destination);
@@ -179,7 +195,7 @@ public final class SecureCredentialStore {
     }
 
     /** Saves certificate credentials for one database destination. */
-    public static void saveCertificateCredentials(
+    public static synchronized void saveCertificateCredentials(
             String destination, String certPath, String keyPath, String passphrase) {
         String cert = normalizedValue(certPath);
         String key = normalizedValue(keyPath);
@@ -207,7 +223,7 @@ public final class SecureCredentialStore {
     }
 
     /** Saves pinned TLS certificate material for one database destination. */
-    public static void savePinnedTlsCertificate(
+    public static synchronized void savePinnedTlsCertificate(
             String destination, String sourcePath, String fingerprintSha256, byte[] encodedBytes) {
         String path = normalizedValue(sourcePath);
         String fingerprint = normalizedValue(fingerprintSha256);
@@ -243,7 +259,7 @@ public final class SecureCredentialStore {
      * @param secretAccessKey required AWS secret access key
      * @param sessionToken optional temporary session token
      */
-    public static void saveAwsStaticCredentials(
+    public static synchronized void saveAwsStaticCredentials(
             String destination,
             String accessKeyId,
             String secretAccessKey,
@@ -274,7 +290,7 @@ public final class SecureCredentialStore {
     }
 
     /** Clears basic credentials for one database destination. */
-    public static void clearBasicCredentials(String destination) {
+    public static synchronized void clearBasicCredentials(String destination) {
         basicCredentials.remove(destinationKey(destination));
     }
 
@@ -284,7 +300,7 @@ public final class SecureCredentialStore {
     }
 
     /** Clears API key credentials for one database destination. */
-    public static void clearApiKeyCredentials(String destination) {
+    public static synchronized void clearApiKeyCredentials(String destination) {
         apiKeyCredentials.remove(destinationKey(destination));
     }
 
@@ -294,7 +310,7 @@ public final class SecureCredentialStore {
     }
 
     /** Clears bearer-token credentials for one database destination. */
-    public static void clearJwtCredentials(String destination) {
+    public static synchronized void clearJwtCredentials(String destination) {
         jwtCredentials.remove(destinationKey(destination));
     }
 
@@ -304,7 +320,7 @@ public final class SecureCredentialStore {
     }
 
     /** Clears certificate credentials for one database destination. */
-    public static void clearCertificateCredentials(String destination) {
+    public static synchronized void clearCertificateCredentials(String destination) {
         certificateCredentials.remove(destinationKey(destination));
     }
 
@@ -314,7 +330,7 @@ public final class SecureCredentialStore {
     }
 
     /** Clears pinned TLS certificate material for one database destination. */
-    public static void clearPinnedTlsCertificate(String destination) {
+    public static synchronized void clearPinnedTlsCertificate(String destination) {
         pinnedTlsCertificates.remove(destinationKey(destination));
     }
 
@@ -323,12 +339,12 @@ public final class SecureCredentialStore {
      *
      * @param destination destination key; null, blank, or unknown selects upstream OpenSearch
      */
-    public static void clearAwsStaticCredentials(String destination) {
+    public static synchronized void clearAwsStaticCredentials(String destination) {
         awsStaticCredentials.remove(destinationKey(destination));
     }
 
     /** Clears all session-scoped auth values. Intended for tests and extension reload/reset paths. */
-    public static void clearAll() {
+    public static synchronized void clearAll() {
         selectedAuthTypes.clear();
         basicCredentials.clear();
         apiKeyCredentials.clear();

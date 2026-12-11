@@ -23,7 +23,6 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
-import ai.anomalousvectors.tools.burp.testutils.Reflect;
 
 class SearchTlsSupportTest {
 
@@ -182,9 +181,9 @@ class SearchTlsSupportTest {
                 ConfigState.OPEN_SEARCH_TLS_VERIFY));
         System.setProperty("OPENSEARCH_INSECURE", "true");
         try (TlsTestServer server = TlsTestServer.start(false)) {
-            SearchConnectionStatus status = SearchConnectionStatus.class.cast(Reflect.callStatic(
-                    SearchConnectionTester.class, "testElasticsearchConnection",
-                    "https://127.0.0.1:" + server.port(), SearchAuth.none()));
+            SearchConnectionStatus status = SearchConnectionTester.safeTestConnection(
+                    SearchConnectionSettings.capture(ConfigState.SearchDestination.ELASTICSEARCH,
+                            "https://127.0.0.1:" + server.port(), SearchAuth.none()));
             assertThat(status.success()).isTrue();
             assertThat(status.trustStatus()).isEqualTo("Trust-all certificates (insecure)");
         }

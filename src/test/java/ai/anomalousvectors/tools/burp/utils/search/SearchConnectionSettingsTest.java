@@ -1,0 +1,286 @@
+package ai.anomalousvectors.tools.burp.utils.search;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mockStatic;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.stream.Stream;
+
+import com.sun.net.httpserver.HttpServer;
+import org.apache.hc.client5.http.async.methods.SimpleRequestBuilder;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
+import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
+
+/** Exercises live edits at operation boundaries without contacting an external database. */
+class SearchConnectionSettingsTest {
+    @ParameterizedTest
+    @EnumSource(ConfigState.SearchDestination.class)
+    void captureCannotObserveHalfPublishedCredentials(ConfigState.SearchDestination destination) throws Exception {
+        try (Fixture fixture = new Fixture(); var workers = Executors.newFixedThreadPool(2)) {
+            fixture.publish(destination, fixture.firstUrl(), "Basic", "first", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            CountDownLatch credentialsPublished = new CountDownLatch(1);
+            CountDownLatch publishState = new CountDownLatch(1);
+            CountDownLatch readerStarted = new CountDownLatch(1);
+            var writer = workers.submit(() -> RuntimeConfig.updateState(
+                    state(destination, fixture.secondUrl(), "Basic", "second", ConfigState.OPEN_SEARCH_TLS_VERIFY),
+                    () -> {
+                        SecureCredentialStore.saveBasicCredentials(destination.configKey(), "second", "second");
+                        credentialsPublished.countDown();
+                        await(publishState);
+                    }));
+            try {
+                assertThat(credentialsPublished.await(2, TimeUnit.SECONDS)).isTrue();
+                var reader = workers.submit(() -> {
+                    readerStarted.countDown();
+                    return SearchConnectionSettings.current();
+                });
+                assertThat(readerStarted.await(2, TimeUnit.SECONDS)).isTrue();
+                publishState.countDown();
+                writer.get(2, TimeUnit.SECONDS);
+                var captured = reader.get(2, TimeUnit.SECONDS);
+                assertThat(captured.baseUrl()).isEqualTo(fixture.secondUrl());
+                assertThat(captured.auth().authorizationHeaderValue()).isEqualTo(basic("second"));
+            } finally {
+                publishState.countDown();
+            }
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(2, TimeUnit.SECONDS)) throw new AssertionError("Publication was not released");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ConfigState.SearchDestination.class, names = {"OPEN_SEARCH", "ELASTICSEARCH"})
+    void certificateSelectionRetainsItsOwnPathsAndPassphrase(ConfigState.SearchDestination destination)
+            throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.publish(destination, fixture.firstUrl(), "Certificate", "first", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            var first = SearchConnectionSettings.current();
+            fixture.publish(destination, fixture.secondUrl(), "Certificate", "second", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            assertThat(first.auth().cacheKey())
+                    .isEqualTo(SearchAuth.certificate("first-cert.pem", "first-key.pem", "first").cacheKey());
+            assertThat(SearchConnectionSettings.current().auth().cacheKey()).isNotEqualTo(first.auth().cacheKey());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ConfigState.SearchDestination.class)
+    void bulkKeepsEndpointAndCredentialsPairedAcrossPacingEdit(ConfigState.SearchDestination destination)
+            throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.publish(destination, fixture.firstUrl(), "Basic", "first", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            var permit = OfferedLoadGovernor.acquire(0);
+            try (var pacing = mockStatic(OfferedLoadGovernor.class)) {
+                pacing.when(() -> OfferedLoadGovernor.acquire(3)).thenAnswer(invocation -> {
+                    fixture.publish(destination, fixture.secondUrl(), "Basic", "second",
+                            ConfigState.OPEN_SEARCH_TLS_VERIFY);
+                    return permit;
+                });
+                assertThat(SearchBulkHttpExecutor.<Integer>executeBulkPost(fixture.firstUrl(), "traffic", new byte[3],
+                        65_536, (response, id) -> response.getCode())).isEqualTo(200);
+            }
+            assertThat(fixture.firstRequests).containsExactly(basic("first"));
+            assertThat(fixture.secondRequests).isEmpty();
+            assertThat(SearchBulkHttpExecutor.<Integer>executeBulkPost(fixture.secondUrl(), "traffic", new byte[3],
+                    65_536, (response, id) -> response.getCode())).isEqualTo(200);
+            assertThat(fixture.secondRequests).containsExactly(basic("second"));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ConfigState.SearchDestination.class)
+    void staleEndpointFailsBeforeAnyCredentialCanBeSent(ConfigState.SearchDestination destination) throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.publish(destination, fixture.firstUrl(), "Basic", "first", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            fixture.publish(destination, fixture.secondUrl(), "Basic", "second", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            assertThatThrownBy(() -> SearchBulkHttpExecutor.executeBulkPost(fixture.firstUrl(), "traffic",
+                    new byte[0], 65_536, (response, id) -> response.getCode()))
+                    .isInstanceOf(IOException.class).hasMessageContaining("settings changed");
+            assertThat(fixture.firstRequests).isEmpty();
+            assertThat(fixture.secondRequests).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("headerModes")
+    void metadataAndConnectionTestsKeepCapturedHeaderAcrossEdits(ConfigState.SearchDestination destination,
+            String mode) throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.publish(destination, fixture.firstUrl(), mode, "first", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            var first = SearchConnectionSettings.current();
+            fixture.publish(destination, fixture.secondUrl(), mode, "second", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            assertThat(SearchHttpExecutor.<Integer>execute(first, new HttpGet("/metadata"), response -> response.getCode()))
+                    .isEqualTo(200);
+            assertThat(SearchConnectionTester.safeTestConnection(first).success()).isTrue();
+            String expected = switch (mode) {
+                case "Basic" -> basic("first");
+                case "API key" -> "ApiKey first";
+                case "Bearer token" -> "Bearer first";
+                default -> "none";
+            };
+            assertThat(fixture.firstRequests).containsExactly(expected, expected);
+            assertThat(fixture.secondRequests).isEmpty();
+            assertThat(SearchHttpExecutor.<Integer>execute(SearchConnectionSettings.current(), new HttpGet("/metadata"),
+                    response -> response.getCode())).isEqualTo(200);
+            assertThat(fixture.secondRequests).hasSize(1);
+            assertThat(first.toString()).doesNotContain(fixture.firstUrl(), "first", expected);
+        }
+    }
+
+    private static Stream<Arguments> headerModes() {
+        return Stream.of(ConfigState.SearchDestination.values()).flatMap(destination ->
+                (destination == ConfigState.SearchDestination.OPEN_SEARCH_AMAZON
+                        ? Stream.of("None", "Basic") : Stream.of("None", "Basic", "API key", "Bearer token"))
+                        .map(mode -> Arguments.of(destination, mode)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("tlsTransports")
+    void clientIdentityAndConstructionUseCapturedPin(ConfigState.SearchDestination destination, String transport)
+            throws Exception {
+        try (Fixture fixture = new Fixture(); TlsTestServer server = TlsTestServer.start(false)) {
+            String url = "https://localhost:" + server.port();
+            fixture.publish(destination, url, "None", "first", ConfigState.OPEN_SEARCH_TLS_PINNED);
+            SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(), "fixture", "exact",
+                    server.certificateBytes());
+            var pinned = SearchConnectionSettings.current();
+            byte[] detached = pinned.pin().encodedBytes();
+            java.util.Arrays.fill(detached, (byte) 0);
+            fixture.publish(destination, url, "None", "second", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            SecureCredentialStore.clearPinnedTlsCertificate(destination.configKey());
+            Object oldClient = client(transport, pinned);
+            assertThat(client(transport, pinned)).isSameAs(oldClient);
+            assertThat(execute(transport, pinned)).isTrue();
+            var verified = SearchConnectionSettings.current();
+            assertThat(client(transport, verified)).isNotSameAs(oldClient);
+            assertThatThrownBy(() -> execute(transport, verified)).isInstanceOf(Exception.class);
+            assertThat(execute(transport, pinned)).isTrue();
+        }
+    }
+
+    private static Stream<Arguments> tlsTransports() {
+        return Stream.of(ConfigState.SearchDestination.values()).flatMap(destination ->
+                Stream.of("classic", "async", "sdk").map(transport -> Arguments.of(destination, transport)));
+    }
+
+    private static Object client(String transport, SearchConnectionSettings settings) {
+        return switch (transport) {
+            case "classic" -> SearchConnector.getClassicHttpClient(settings);
+            case "async" -> SearchConnector.getAsyncHttpClient(settings);
+            case "sdk" -> SearchConnector.getClientFor(settings);
+            default -> throw new IllegalArgumentException(transport);
+        };
+    }
+
+    private static boolean execute(String transport, SearchConnectionSettings settings) throws Exception {
+        return switch (transport) {
+            case "classic" -> SearchConnector.getClassicHttpClient(settings).execute(
+                    SearchClassicHttpSupport.hostForBaseUrl(settings.baseUrl()), new HttpGet("/"),
+                    response -> { SearchResponseBodies.read(response); return response.getCode() == 200; });
+            case "async" -> SearchConnector.getAsyncHttpClient(settings)
+                    .execute(SimpleRequestBuilder.get(settings.baseUrl()).build(), null)
+                    .get(10, TimeUnit.SECONDS).getCode() == 200;
+            case "sdk" -> SearchConnector.getClientFor(settings).info().name().equals("fixture");
+            default -> throw new IllegalArgumentException(transport);
+        };
+    }
+
+    static ConfigState.State state(ConfigState.SearchDestination destination, String url, String mode,
+            String identity, String tlsMode) {
+        var amazon = new ConfigState.OpenSearchAmazonOptions(mode, identity, "us-east-1", "", "", "",
+                ConfigState.DEPLOYMENT_HOSTED, tlsMode, "", "", "");
+        var elastic = new ConfigState.ElasticsearchOptions(mode, identity, "", "",
+                ConfigState.DEPLOYMENT_AUTO, tlsMode, "", "", "");
+        var open = new ConfigState.OpenSearchOptions(mode, "", "", "", "", "", "");
+        var sinks = new ConfigState.Sinks(false, "", false, false, true, ConfigState.DEFAULT_FILE_TOTAL_CAP_GB,
+                true, ConfigState.DEFAULT_FILE_MAX_DISK_USED_PERCENT, true, url, identity, identity, tlsMode,
+                open, destination.configKey(), url, amazon, url, elastic);
+        return new ConfigState.State(List.of(ConfigKeys.SRC_TRAFFIC), ConfigKeys.SCOPE_ALL, List.of(), sinks,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
+                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null);
+    }
+
+    private static String basic(String identity) {
+        return SearchAuth.basic(identity, identity).authorizationHeaderValue();
+    }
+
+    private static final class Fixture implements AutoCloseable {
+        private final ConfigState.State previous = RuntimeConfig.getState();
+        private final String insecure = System.getProperty("OPENSEARCH_INSECURE");
+        private final List<String> firstRequests = new CopyOnWriteArrayList<>();
+        private final List<String> secondRequests = new CopyOnWriteArrayList<>();
+        private final HttpServer first;
+        private final HttpServer second;
+
+        private Fixture() throws IOException {
+            System.clearProperty("OPENSEARCH_INSECURE");
+            first = server(firstRequests);
+            second = server(secondRequests);
+        }
+
+        private void publish(ConfigState.SearchDestination destination, String url, String mode,
+                String identity, String tlsMode) {
+            RuntimeConfig.updateState(state(destination, url, mode, identity, tlsMode), () -> {
+                SecureCredentialStore.saveBasicCredentials(destination.configKey(), identity, identity);
+                SecureCredentialStore.saveApiKeyCredentials(destination.configKey(), identity);
+                SecureCredentialStore.saveJwtCredentials(destination.configKey(), identity);
+                SecureCredentialStore.saveCertificateCredentials(destination.configKey(),
+                        identity + "-cert.pem", identity + "-key.pem", identity);
+            });
+        }
+
+        private String firstUrl() { return "http://127.0.0.1:" + first.getAddress().getPort(); }
+        private String secondUrl() { return "http://127.0.0.1:" + second.getAddress().getPort(); }
+
+        private static HttpServer server(List<String> requests) throws IOException {
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/", exchange -> {
+                try (exchange) {
+                    String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+                    requests.add(authorization == null ? "none" : authorization);
+                    exchange.getRequestBody().readAllBytes();
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    byte[] body = "{\"name\":\"fixture\",\"version\":{\"number\":\"3.0.0\"}}"
+                            .getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            });
+            server.start();
+            return server;
+        }
+
+        /** Releases clients and fixture servers, then restores runtime selections. */
+        @Override public void close() {
+            SearchConnector.closeAll();
+            first.stop(0);
+            second.stop(0);
+            SecureCredentialStore.clearAll();
+            RuntimeConfig.updateState(previous);
+            if (insecure == null) System.clearProperty("OPENSEARCH_INSECURE");
+            else System.setProperty("OPENSEARCH_INSECURE", insecure);
+        }
+    }
+}

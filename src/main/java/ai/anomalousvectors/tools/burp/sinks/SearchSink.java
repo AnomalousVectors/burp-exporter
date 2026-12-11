@@ -36,6 +36,7 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.SearchMappingResources;
 import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
+import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnector;
 import ai.anomalousvectors.tools.burp.utils.search.SearchDeployment;
 import ai.anomalousvectors.tools.burp.utils.search.SearchIndexMappingAdapter;
@@ -151,16 +152,16 @@ public class SearchSink {
     public static IndexResult createIndexFromResource(String baseUrl, String shortName, String fullIndexName,
             String mappingsResourceRoot, SearchAuth auth) {
         return createIndexFromResource(
-                baseUrl, shortName, fullIndexName, mappingsResourceRoot, auth, null);
+                SearchConnectionSettings.explicit(baseUrl, auth), shortName, fullIndexName, mappingsResourceRoot, null);
     }
 
     private static IndexResult createIndexFromResource(
-            String baseUrl,
+            SearchConnectionSettings connection,
             String shortName,
             String fullIndexName,
             String mappingsResourceRoot,
-            SearchAuth auth,
             Boolean knownExists) {
+        String baseUrl = connection.baseUrl();
         final String defaultRoot = SearchMappingResources.configuredRoot();
         final String resourceRoot = (mappingsResourceRoot == null || mappingsResourceRoot.isBlank())
                 ? defaultRoot
@@ -169,7 +170,7 @@ public class SearchSink {
         String mappingShortName = shortName == null ? "" : shortName.trim().toLowerCase(java.util.Locale.ROOT);
         final String mappingFile = resourceRoot + mappingShortName + ".json";
 
-        String databaseName = RuntimeConfig.searchDestinationDisplayName();
+        String databaseName = connection.destination().displayName();
         Logger.logDebug("[" + databaseName + "] Attempting to create index: " + fullIndexName);
         Logger.logDebug("[" + databaseName + "] Using mapping file: " + mappingFile);
 
@@ -186,22 +187,22 @@ public class SearchSink {
             }
             jsonBody = SearchIndexMappingAdapter.adapt(
                     jsonBody,
-                    RuntimeConfig.searchDestinationKind(),
+                    connection.destination(),
                     baseUrl,
-                    RuntimeConfig.searchDeploymentType());
+                    connection.deploymentType());
 
-            if (RuntimeConfig.searchDestinationKind() == ConfigState.SearchDestination.ELASTICSEARCH
-                    || RuntimeConfig.searchDestinationKind() == ConfigState.SearchDestination.OPEN_SEARCH_AMAZON) {
+            if (connection.destination() == ConfigState.SearchDestination.ELASTICSEARCH
+                    || connection.destination() == ConfigState.SearchDestination.OPEN_SEARCH_AMAZON) {
                 return createIndexWithRawHttp(
-                        baseUrl, shortName, fullIndexName, jsonBody, auth, knownExists);
+                        connection, shortName, fullIndexName, jsonBody, knownExists);
             }
 
-            OpenSearchClient client = SearchConnector.getClient(baseUrl, auth);
+            OpenSearchClient client = SearchConnector.getClientFor(connection);
 
             boolean exists = client.indices().exists(b -> b.index(fullIndexName)).value();
             if (exists) {
                 return validateExistingIndexSettings(
-                        baseUrl, shortName, fullIndexName, jsonBody, auth, databaseName);
+                        connection, shortName, fullIndexName, jsonBody, databaseName);
             }
 
             JsonObject root;
@@ -258,25 +259,24 @@ public class SearchSink {
     }
 
     private static IndexResult createIndexWithRawHttp(
-            String baseUrl,
+            SearchConnectionSettings connection,
             String shortName,
             String fullIndexName,
             String jsonBody,
-            SearchAuth auth,
             Boolean knownExists) {
         try {
-            String databaseName = RuntimeConfig.searchDestinationDisplayName();
+            String databaseName = connection.destination().displayName();
             Boolean exists = knownExists == null
-                    ? indexExistsWithHead(baseUrl, fullIndexName, auth)
+                    ? indexExistsWithHead(connection, fullIndexName)
                     : knownExists;
             if (Boolean.TRUE.equals(exists)) {
                 return validateExistingIndexSettings(
-                        baseUrl, shortName, fullIndexName, jsonBody, auth, databaseName);
+                        connection, shortName, fullIndexName, jsonBody, databaseName);
             }
 
             HttpPut put = new HttpPut("/" + fullIndexName);
             put.setEntity(new StringEntity(jsonBody, ContentType.APPLICATION_JSON));
-            return SearchHttpExecutor.execute(baseUrl, put, auth, response -> {
+            return SearchHttpExecutor.execute(connection, put, response -> {
                 int status = response.getCode();
                 String responseBody;
                 try {
@@ -304,11 +304,10 @@ public class SearchSink {
     }
 
     private static Boolean indexExistsWithHead(
-            String baseUrl,
-            String fullIndexName,
-            SearchAuth auth) throws IOException {
+            SearchConnectionSettings connection,
+            String fullIndexName) throws IOException {
         HttpHead head = new HttpHead("/" + fullIndexName);
-        return SearchHttpExecutor.execute(baseUrl, head, auth, response -> {
+        return SearchHttpExecutor.execute(connection, head, response -> {
             int status = response.getCode();
             if (status == 200) {
                 return true;
@@ -323,9 +322,13 @@ public class SearchSink {
     static Set<String> listExistingIndexNames(
             String baseUrl,
             SearchAuth auth) throws IOException {
+        return listExistingIndexNames(SearchConnectionSettings.explicit(baseUrl, auth));
+    }
+
+    private static Set<String> listExistingIndexNames(SearchConnectionSettings connection) throws IOException {
         String path = "/_cat/indices?format=json&h=index";
         HttpGet get = new HttpGet(path);
-        String body = SearchHttpExecutor.execute(baseUrl, get, auth, response -> {
+        String body = SearchHttpExecutor.execute(connection, get, response -> {
             int status = response.getCode();
             String responseBody;
             try {
@@ -363,9 +366,15 @@ public class SearchSink {
             String expectedMappingJson,
             SearchAuth auth,
             String databaseName) throws IOException {
+        return validateExistingIndexSettings(SearchConnectionSettings.explicit(baseUrl, auth), shortName,
+                fullIndexName, expectedMappingJson, databaseName);
+    }
+
+    private static IndexResult validateExistingIndexSettings(SearchConnectionSettings connection,
+            String shortName, String fullIndexName, String expectedMappingJson, String databaseName) throws IOException {
         String path = "/" + fullIndexName + "/_settings?flat_settings=true";
         HttpGet get = new HttpGet(path);
-        ExistingSettingsResponse settingsResponse = SearchHttpExecutor.execute(baseUrl, get, auth, response -> {
+        ExistingSettingsResponse settingsResponse = SearchHttpExecutor.execute(connection, get, response -> {
             int status = response.getCode();
             String body;
             try {
@@ -400,7 +409,7 @@ public class SearchSink {
 
         String mappingPath = "/" + fullIndexName + "/_mapping";
         HttpGet mappingGet = new HttpGet(mappingPath);
-        ExistingSettingsResponse mappingResponse = SearchHttpExecutor.execute(baseUrl, mappingGet, auth, response -> {
+        ExistingSettingsResponse mappingResponse = SearchHttpExecutor.execute(connection, mappingGet, response -> {
             int status = response.getCode();
             String body;
             try {
@@ -511,13 +520,26 @@ public class SearchSink {
      */
     public static List<IndexResult> createSelectedIndexes(String baseUrl, List<String> selectedSources,
             SearchAuth auth, BooleanSupplier shouldContinue) {
-        String databaseName = RuntimeConfig.searchDestinationDisplayName();
+        return createSelectedIndexes(SearchConnectionSettings.explicit(baseUrl, auth), selectedSources, shouldContinue);
+    }
+
+    /**
+     * Creates or validates selected indexes with one captured connection identity.
+     * <p>Blocks on metadata I/O; cancellation is checked between operations.</p>
+     * @param connection sensitive settings shared by inventory and all index checks
+     * @param selectedSources configured source keys
+     * @param shouldContinue continuation signal; null means continue
+     * @return ordered completed results
+     */
+    public static List<IndexResult> createSelectedIndexes(SearchConnectionSettings connection,
+            List<String> selectedSources, BooleanSupplier shouldContinue) {
+        String databaseName = connection.destination().displayName();
         Logger.logDebug("[" + databaseName + "] createSelectedIndexes sources=" + selectedSources);
 
         LinkedHashSet<String> shortNames = new LinkedHashSet<>(IndexNaming.computeSelectedIndexKeys(selectedSources));
         boolean mayContinue = shouldContinue == null || shouldContinue.getAsBoolean();
         Set<String> existingIndexNames = mayContinue && !shortNames.isEmpty()
-                ? existingServerlessIndexNames(baseUrl, auth, databaseName)
+                ? existingServerlessIndexNames(connection, databaseName)
                 : null;
 
         List<IndexResult> results = new ArrayList<>();
@@ -529,11 +551,10 @@ public class SearchSink {
             String fullIndexName = RuntimeConfig.indexNameForKey(shortName);
             Logger.logInfoPanelOnly("[" + databaseName + "] Creating index for " + displayName + ".");
             IndexResult result = createIndexFromResource(
-                    baseUrl,
+                    connection,
                     shortName,
                     fullIndexName,
                     null,
-                    auth,
                     existingIndexNames == null ? null : existingIndexNames.contains(fullIndexName));
             Logger.logInfoPanelOnly("[" + databaseName + "] Index result for " + displayName + ": " + result.status() + ".");
             results.add(result);
@@ -542,17 +563,16 @@ public class SearchSink {
     }
 
     private static Set<String> existingServerlessIndexNames(
-            String baseUrl,
-            SearchAuth auth,
+            SearchConnectionSettings connection,
             String databaseName) {
         if (!usesServerlessIndexListing(
-                RuntimeConfig.searchDestinationKind(),
-                RuntimeConfig.searchDeploymentType(),
-                baseUrl)) {
+                connection.destination(),
+                connection.deploymentType(),
+                connection.baseUrl())) {
             return null;
         }
         try {
-            Set<String> names = listExistingIndexNames(baseUrl, auth);
+            Set<String> names = listExistingIndexNames(connection);
             Logger.logDebug("[" + databaseName + "] Serverless index inventory returned "
                     + names.size() + " existing index(es).");
             return names;

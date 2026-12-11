@@ -166,16 +166,19 @@ public final class SearchAuth {
      * @return immutable descriptor, possibly incomplete when session credentials are absent
      */
     public static SearchAuth fromRuntime(ConfigState.SearchDestination destination) {
+        return SecureCredentialStore.withSnapshot(() -> fromState(RuntimeConfig.getState(), destination));
+    }
+
+    static SearchAuth fromState(ConfigState.State state, ConfigState.SearchDestination destination) {
         ConfigState.SearchDestination selected = destination == null
                 ? ConfigState.SearchDestination.OPEN_SEARCH
                 : destination;
         if (selected == ConfigState.SearchDestination.ELASTICSEARCH) {
-            return elasticsearchFromRuntime();
+            return elasticsearchFromState(state);
         }
         if (selected == ConfigState.SearchDestination.OPEN_SEARCH_AMAZON) {
-            return amazonOpenSearchFromRuntime();
+            return amazonOpenSearchFromState(state);
         }
-        ConfigState.State state = RuntimeConfig.getState();
         ConfigState.OpenSearchOptions options = state == null || state.sinks() == null
                 ? ConfigState.defaultOpenSearchOptions()
                 : state.sinks().openSearchOptions();
@@ -183,8 +186,8 @@ public final class SearchAuth {
         return switch (ConfigState.normalizeSearchAuthType(authType)) {
             case "Basic" -> new SearchAuth(
                     Mode.BASIC,
-                    RuntimeConfig.openSearchUser(),
-                    RuntimeConfig.openSearchPassword(),
+                    state == null || state.sinks() == null ? "" : state.sinks().openSearchUser(),
+                    state == null || state.sinks() == null ? "" : state.sinks().openSearchPassword(),
                     "",
                     "",
                     "",
@@ -212,8 +215,7 @@ public final class SearchAuth {
         };
     }
 
-    private static SearchAuth elasticsearchFromRuntime() {
-        ConfigState.State state = RuntimeConfig.getState();
+    private static SearchAuth elasticsearchFromState(ConfigState.State state) {
         ConfigState.ElasticsearchOptions options = state == null || state.sinks() == null
                 ? ConfigState.defaultElasticsearchOptions()
                 : state.sinks().elasticSearchOptions();
@@ -238,8 +240,7 @@ public final class SearchAuth {
         };
     }
 
-    private static SearchAuth amazonOpenSearchFromRuntime() {
-        ConfigState.State state = RuntimeConfig.getState();
+    private static SearchAuth amazonOpenSearchFromState(ConfigState.State state) {
         ConfigState.OpenSearchAmazonOptions options = state == null || state.sinks() == null
                 ? ConfigState.defaultOpenSearchAmazonOptions()
                 : state.sinks().openSearchAmazonOptions();

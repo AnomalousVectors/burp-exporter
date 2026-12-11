@@ -27,8 +27,7 @@ class SearchConnectionTesterEndpointTest {
         SearchAuth incomplete = SearchAuth.basic("", "");
         try (var auth = org.mockito.Mockito.mockStatic(SearchAuth.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
             RuntimeConfig.updateState(noAuthenticationState(destination));
-            auth.when(SearchAuth::fromRuntime).thenReturn(incomplete);
-            auth.when(() -> SearchAuth.fromRuntime(destination)).thenReturn(incomplete);
+            auth.when(() -> SearchAuth.fromState(RuntimeConfig.getState(), destination)).thenReturn(incomplete);
             Logger.registerListener(listener);
             SearchConnectionStatus status = SearchConnectionTester.safeTestConnection(
                     destination, "https://opensearch.url:9200");

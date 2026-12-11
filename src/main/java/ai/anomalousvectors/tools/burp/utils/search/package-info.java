@@ -7,6 +7,9 @@
  * keeps the product name where it identifies an actual protocol or deployment requirement.</p>
  *
  * <ul>
+ *   <li>{@link SearchConnectionSettings} captures endpoint, authentication, TLS and AWS signing
+ *       settings per operation. Configuration and session credentials publish together; transport
+ *       construction and I/O run outside that short publication boundary.</li>
  *   <li>{@link PreparedBulkSender} delivers prepared snapshot and retry operations.
  *       {@link ChunkedBulkSender} drains bounded live traffic batches. Compatibility callers of
  *       {@link SearchClientWrapper#doPushBulkWithDetails} prepare documents before using the

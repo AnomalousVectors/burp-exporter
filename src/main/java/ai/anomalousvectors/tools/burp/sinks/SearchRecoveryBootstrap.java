@@ -1,10 +1,11 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
 import java.util.List;
+import java.io.IOException;
 
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
-import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
+import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings;
 
 /** Revalidates selected destination indexes before pending delivery resumes after authorization. */
 public final class SearchRecoveryBootstrap {
@@ -26,10 +27,14 @@ public final class SearchRecoveryBootstrap {
         if (!RuntimeConfig.isExportRunActive(token)) {
             return new RecoveryPreparation(false, "export run is no longer active");
         }
-        List<SearchSink.IndexResult> results = SearchSink.createSelectedIndexes(
-                baseUrl, RuntimeConfig.getState().dataSources(),
-                SearchAuth.fromRuntime(RuntimeConfig.searchDestinationKind()),
-                () -> RuntimeConfig.isExportRunActive(token));
+        List<SearchSink.IndexResult> results;
+        try {
+            results = SearchSink.createSelectedIndexes(
+                    SearchConnectionSettings.runtime(baseUrl), RuntimeConfig.getState().dataSources(),
+                    () -> RuntimeConfig.isExportRunActive(token));
+        } catch (IOException e) {
+            return new RecoveryPreparation(false, e.getMessage());
+        }
         SearchSink.IndexResult failed = results.stream()
                 .filter(result -> result.status() == SearchSink.IndexResult.Status.FAILED)
                 .findFirst().orElse(null);

@@ -182,7 +182,7 @@ class ConfigControllerCertificateImportTest {
         CountDownLatch release = new CountDownLatch(1);
         ConfigController controller = new ConfigController(ui, executor, path -> null,
                 (path, json, replacement) -> {},
-                (destination, url) -> new ai.anomalousvectors.tools.burp.utils.search.SearchConnectionStatus(
+                settings -> new ai.anomalousvectors.tools.burp.utils.search.SearchConnectionStatus(
                         "OpenSearch", true, "", "1", "newer-test", "Success", "Successful", "Verified"),
                 path -> {
                     started.countDown();
@@ -216,7 +216,7 @@ class ConfigControllerCertificateImportTest {
     private static ConfigController controller(ConfigController.Ui ui, ExecutorService executor,
             ConfigController.CertificateImporter importer) {
         return new ConfigController(ui, executor, path -> null, (path, json, replacement) -> { },
-                (destination, url) -> null, importer);
+                settings -> null, importer);
     }
 
     private static SecureCredentialStore.PinnedTlsCertificate certificate(String value) {

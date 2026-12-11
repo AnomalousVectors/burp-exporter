@@ -339,7 +339,26 @@ public final class RuntimeConfig {
      * @param newState state to normalize, or {@code null} to restore runtime defaults
      */
     public static void updateState(ConfigState.State newState) {
-        state = applyCurrentRunDestinationSuppression(normalize(newState));
+        updateState(newState, () -> { });
+    }
+
+    /**
+     * Publishes configuration and its associated session credentials as one in-memory change.
+     *
+     * <p>The credential action must only update session values; no I/O or worker waits are
+     * permitted. State listeners execute after the publication monitor has been released.</p>
+     *
+     * @param newState configuration to normalize; null restores defaults
+     * @param publishCredentials bounded session-credential publication
+     * @throws NullPointerException if {@code publishCredentials} is null
+     */
+    public static void updateState(ConfigState.State newState, Runnable publishCredentials) {
+        ConfigState.State normalized = applyCurrentRunDestinationSuppression(normalize(newState));
+        SecureCredentialStore.withSnapshot(() -> {
+            publishCredentials.run();
+            state = normalized;
+            return null;
+        });
         refreshTrafficExportGate();
         notifyListeners(state);
     }

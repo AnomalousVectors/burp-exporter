@@ -67,7 +67,12 @@ public final class AmazonOpenSearchSigV4 {
      * @return blank when signing can proceed; otherwise a concise validation failure
      */
     public static String validationMessage(String baseUrl) {
-        try (SigningContext context = resolveSigningContext(baseUrl, false)) {
+        return validationMessage(SearchConnectionSettings.capture(
+                ConfigState.SearchDestination.OPEN_SEARCH_AMAZON, baseUrl));
+    }
+
+    static String validationMessage(SearchConnectionSettings settings) {
+        try (SigningContext context = resolveSigningContext(settings, false)) {
             // Creating the context validates settings and provider construction, not authentication.
             java.util.Objects.requireNonNull(context.provider());
             return "";
@@ -97,12 +102,17 @@ public final class AmazonOpenSearchSigV4 {
             String baseUrl,
             String path,
             byte[] body) {
-        if (!isEnabledForRuntime()) {
+        sign(request, method, SearchConnectionSettings.explicit(baseUrl, SearchAuth.none()), path, body);
+    }
+
+    static void sign(HttpRequest request, String method, SearchConnectionSettings settings,
+            String path, byte[] body) {
+        if (!settings.signed()) {
             return;
         }
-        try (SigningContext context = resolveSigningContext(baseUrl, true)) {
+        try (SigningContext context = resolveSigningContext(settings, true)) {
             byte[] payload = body == null ? new byte[0] : body.clone();
-            URI endpoint = SearchEndpoint.parse(baseUrl).uri();
+            URI endpoint = SearchEndpoint.parse(settings.baseUrl()).uri();
             Object unsigned = buildSdkRequest(method, path, endpoint, payload);
             Object signedRequest = signSdkRequest(unsigned, context, payload);
             Object headerMap = invoke(signedRequest, "headers");
@@ -148,11 +158,9 @@ public final class AmazonOpenSearchSigV4 {
         closeRetiredProvider(close);
     }
 
-    private static SigningContext resolveSigningContext(String baseUrl, boolean reuseProfile) {
-        ConfigState.State state = RuntimeConfig.getState();
-        ConfigState.OpenSearchAmazonOptions options = state == null || state.sinks() == null
-                ? ConfigState.defaultOpenSearchAmazonOptions()
-                : state.sinks().openSearchAmazonOptions();
+    private static SigningContext resolveSigningContext(SearchConnectionSettings settings, boolean reuseProfile) {
+        String baseUrl = settings.baseUrl();
+        ConfigState.OpenSearchAmazonOptions options = settings.amazonOptions();
         String region = resolvedRegion(baseUrl, options);
         if (region.isBlank()) {
             throw new IllegalStateException(
@@ -172,7 +180,7 @@ public final class AmazonOpenSearchSigV4 {
                 SearchDeployment.amazonSigningService(deploymentType),
                 ConfigState.OPEN_SEARCH_AMAZON_AUTH_PROFILE.equals(options.authType())
                         ? profileLease(options, reuseProfile)
-                        : new ProviderLease(new ProfileEntry(staticCredentialsProvider())));
+                        : new ProviderLease(new ProfileEntry(staticCredentialsProvider(settings.awsCredentials()))));
     }
 
     private static ProviderLease profileLease(ConfigState.OpenSearchAmazonOptions options, boolean reuse) {
@@ -245,10 +253,7 @@ public final class AmazonOpenSearchSigV4 {
         return SearchDeployment.detectAmazonOpenSearchDeploymentType(baseUrl);
     }
 
-    private static Object staticCredentialsProvider() {
-        SecureCredentialStore.AwsStaticCredentials stored =
-                SecureCredentialStore.loadAwsStaticCredentials(
-                        ConfigState.SearchDestination.OPEN_SEARCH_AMAZON.configKey());
+    private static Object staticCredentialsProvider(SecureCredentialStore.AwsStaticCredentials stored) {
         if (stored.accessKeyId().isEmpty() || stored.secretAccessKey().isEmpty()) {
             throw new IllegalStateException("IAM SigV4 static credentials require access key ID and secret access key.");
         }

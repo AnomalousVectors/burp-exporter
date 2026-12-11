@@ -103,6 +103,7 @@ import ai.anomalousvectors.tools.burp.utils.config.TrafficToolCatalog;
 import ai.anomalousvectors.tools.burp.utils.search.BulkRateLimitBackoff;
 import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
 import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
+import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings;
 import ai.anomalousvectors.tools.burp.utils.search.SearchTlsSupport;
 import ai.anomalousvectors.tools.burp.utils.search.SearchDeployment;
 import ai.anomalousvectors.tools.burp.utils.search.SearchEndpoint;
@@ -1261,10 +1262,11 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                         + RuntimeConfig.searchDestinationDisplayName() + " export will continue.");
             }
         }
-        if (databaseEnabled && !url.isEmpty()) {
-            ConfigState.SearchDestination databaseDestination = RuntimeConfig.searchDestinationKind();
+        SearchConnectionSettings connection = databaseEnabled ? SearchConnectionSettings.current() : null;
+        if (databaseEnabled && connection != null && !url.isEmpty()) {
+            ConfigState.SearchDestination databaseDestination = connection.destination();
             String databaseName = databaseDestination.displayName();
-            SearchAuth openSearchAuth = SearchAuth.fromRuntime(databaseDestination);
+            SearchAuth openSearchAuth = connection.auth();
             if (!openSearchAuth.isComplete()) {
                 String reason = openSearchAuth.validationMessage();
                 if (!RuntimeConfig.isAnyFileExportEnabled()) {
@@ -1277,14 +1279,13 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 databaseEnabled = false;
             }
         }
-        if (databaseEnabled && !url.isEmpty()) {
-            ConfigState.SearchDestination databaseDestination = RuntimeConfig.searchDestinationKind();
+        if (databaseEnabled && connection != null && !url.isEmpty()) {
+            ConfigState.SearchDestination databaseDestination = connection.destination();
             String databaseName = databaseDestination.displayName();
-            SearchAuth openSearchAuth = SearchAuth.fromRuntime(databaseDestination);
             postStartProgress(runToken, uiCallbacks, "Starting: testing " + databaseName + " connection …");
             Logger.logDebug("[" + databaseName + "] Preflight connection test for " + DiagnosticText.value(url));
             var preflight = ai.anomalousvectors.tools.burp.utils.search.SearchConnectionTester.safeTestConnection(
-                    databaseDestination, url);
+                    connection);
             if (!RuntimeConfig.isExportRunActive(runToken)) {
                 return;
             }
@@ -1308,8 +1309,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 postStartProgress(runToken, uiCallbacks, "Starting: creating " + databaseName + " indexes …");
                 Logger.logInfoPanelOnly("[" + databaseName + "] Initializing indexes for selected sources.");
                 Logger.logDebug("[" + databaseName + "] Ensuring indexes for sources: " + sources);
-                List<SearchSink.IndexResult> results = SearchSink.createSelectedIndexes(url, sources,
-                        openSearchAuth, () -> RuntimeConfig.isExportRunActive(runToken));
+                List<SearchSink.IndexResult> results = SearchSink.createSelectedIndexes(connection, sources,
+                        () -> RuntimeConfig.isExportRunActive(runToken));
                 if (!RuntimeConfig.isExportRunActive(runToken)) {
                     return;
                 }
@@ -2027,10 +2028,15 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     }
 
     private void updateRuntimeConfig(ConfigState.UiPreferences uiPreferences) {
+        updateRuntimeConfig(uiPreferences, () -> { });
+    }
+
+    private void updateRuntimeConfig(ConfigState.UiPreferences uiPreferences, Runnable publishCredentials) {
         if (configurationApplicationDepth > 0 || closedForUnload.get()) return;
         ConfigState.State previousState = RuntimeConfig.getState();
         RuntimeConfig.TrafficExportGate previousTrafficGate = RuntimeConfig.trafficExportGate();
-        RuntimeConfig.updateState(uiPreferences == null ? buildCurrentState() : buildCurrentState(uiPreferences));
+        RuntimeConfig.updateState(uiPreferences == null ? buildCurrentState() : buildCurrentState(uiPreferences),
+                publishCredentials);
         RuntimeConfig.TrafficExportGate currentTrafficGate = RuntimeConfig.trafficExportGate();
         if (shouldPurgeQueuedTraffic(previousTrafficGate, currentTrafficGate)) {
             var token = RuntimeConfig.currentExportRunToken();
@@ -2113,14 +2119,12 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private void syncSelectedAuthStateFromUi() {
         if (configurationApplicationDepth > 0) return;
-        persistSelectedAuthSecrets();
-        updateRuntimeConfig();
+        updateRuntimeConfig(null, this::persistSelectedAuthSecrets);
     }
 
     private void syncSelectedAuthStateFromUi(ConfigState.UiPreferences uiPreferences) {
         if (configurationApplicationDepth > 0) return;
-        persistSelectedAuthSecrets();
-        updateRuntimeConfig(uiPreferences);
+        updateRuntimeConfig(uiPreferences, this::persistSelectedAuthSecrets);
     }
 
     /**

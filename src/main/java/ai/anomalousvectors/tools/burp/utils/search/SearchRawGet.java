@@ -74,7 +74,18 @@ public final class SearchRawGet {
      * @return non-null wire result with redacted request/header log fields
      */
     public static RawGetResult performRawGet(String baseUrl, SearchAuth auth) {
-        SearchAuth resolvedAuth = auth == null ? SearchAuth.none() : auth;
+        return performRawGet(SearchConnectionSettings.capture(ConfigState.SearchDestination.OPEN_SEARCH,
+                baseUrl, auth == null ? SearchAuth.none() : auth));
+    }
+
+    /**
+     * Performs a blocking root request using one captured connection configuration.
+     * @param settings sensitive operation settings
+     * @return wire result, including status-zero setup or transport failures
+     */
+    static RawGetResult performRawGet(SearchConnectionSettings settings) {
+        String baseUrl = settings.baseUrl();
+        SearchAuth resolvedAuth = settings.auth();
         String authForLog = resolvedAuth.redactedAuthorizationForLog();
         SearchEndpoint endpoint;
         try {
@@ -89,18 +100,17 @@ public final class SearchRawGet {
             return new RawGetResult(0, null, resolvedAuth.validationMessage(), "", reqLog, java.util.List.of());
         }
         String requestUri = endpoint.resolve("/").toString();
-        boolean insecure = SearchConnector.isInsecureEnabled();
         try {
             HttpHost host = new HttpHost(endpoint.scheme(), endpoint.host(), endpoint.port());
             if ("https".equals(endpoint.scheme())
-                    && SearchTlsSupport.isPinnedMode()
-                    && !SearchTlsSupport.hasPinnedCertificate()) {
+                    && SearchTlsSupport.isPinnedMode(settings.tlsMode())
+                    && settings.pin().encodedBytes().length == 0) {
                 Logger.logDebug("[OpenSearch] TLS mode requires a pinned certificate, but none is imported.");
                 String reqLog = SearchLogFormat.formatRequestForLog("GET", "/", requestUri, null, authForLog);
                 return new RawGetResult(0, null, "Pinned TLS certificate not imported.", "", reqLog, java.util.List.of());
             }
             try (SearchAsyncResource<CloseableHttpAsyncClient> resource =
-                    buildAsyncClient(host, resolvedAuth, insecure)) {
+                    buildAsyncClient(host, settings, RAW_GET_RESPONSE_TIMEOUT)) {
                 CloseableHttpAsyncClient client = resource.client();
                 client.start();
                 SimpleHttpRequest request = SimpleRequestBuilder.get(requestUri).build();
@@ -139,32 +149,14 @@ public final class SearchRawGet {
     private static final Timeout BULK_RESPONSE_TIMEOUT = Timeout.ofMinutes(2);
 
     static SearchAsyncResource<CloseableHttpAsyncClient> buildAsyncClientForBulk(
-            HttpHost host,
-            SearchAuth auth,
-            boolean insecure,
-            ConfigState.SearchDestination destination) throws java.security.GeneralSecurityException {
-        return buildAsyncClient(host, auth, insecure, BULK_RESPONSE_TIMEOUT, destination);
-    }
-
-    private static SearchAsyncResource<CloseableHttpAsyncClient> buildAsyncClient(
-            HttpHost host, SearchAuth auth, boolean insecure)
-            throws java.security.GeneralSecurityException {
-        return buildAsyncClient(host, auth, insecure, RAW_GET_RESPONSE_TIMEOUT);
-    }
-
-    private static SearchAsyncResource<CloseableHttpAsyncClient> buildAsyncClient(
-            HttpHost host, SearchAuth auth, boolean insecure, Timeout responseTimeout)
-            throws java.security.GeneralSecurityException {
-        return buildAsyncClient(
-                host, auth, insecure, responseTimeout, ConfigState.SearchDestination.OPEN_SEARCH);
+            HttpHost host, SearchConnectionSettings settings) throws java.security.GeneralSecurityException {
+        return buildAsyncClient(host, settings, BULK_RESPONSE_TIMEOUT);
     }
 
     private static SearchAsyncResource<CloseableHttpAsyncClient> buildAsyncClient(
             HttpHost host,
-            SearchAuth auth,
-            boolean insecure,
-            Timeout responseTimeout,
-            ConfigState.SearchDestination destination)
+            SearchConnectionSettings settings,
+            Timeout responseTimeout)
             throws java.security.GeneralSecurityException {
         Timeout connectTimeout = Timeout.ofMilliseconds(Math.min(
                 SearchConnector.CLASSIC_CONNECT_TIMEOUT.toMilliseconds(),
@@ -184,7 +176,7 @@ public final class SearchRawGet {
                 .build());
         if ("https".equalsIgnoreCase(host.getSchemeName())) {
             try {
-                SearchHttpTlsSupport.configureAsyncTls(connManagerBuilder, auth, insecure, destination);
+                SearchHttpTlsSupport.configureAsyncTls(connManagerBuilder, settings);
             } catch (java.io.IOException e) {
                 throw new java.security.GeneralSecurityException("Failed to load OpenSearch client certificate.", e);
             }

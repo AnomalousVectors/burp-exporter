@@ -40,7 +40,7 @@ class ConfigConnectionSettingsTest {
     @MethodSource("connectionEdits")
     void completedResultIsInvalidatedByEverySelectedConnectionInput(
             ConfigState.SearchDestination destination, String field) throws Exception {
-        try (Harness fixture = new Harness(destination, (selected, url) -> success())) {
+        try (Harness fixture = new Harness(destination, settings -> success())) {
             fixture.testAndAwait();
             SwingUtilities.invokeAndWait(() -> fixture.edit(field));
             assertThat(fixture.status()).isEqualTo(RETEST);
@@ -69,7 +69,7 @@ class ConfigConnectionSettingsTest {
     @ParameterizedTest
     @EnumSource(ConfigState.SearchDestination.class)
     void unrelatedAndUnchangedControlsPreserveResult(ConfigState.SearchDestination destination) throws Exception {
-        try (Harness fixture = new Harness(destination, (selected, url) -> success())) {
+        try (Harness fixture = new Harness(destination, settings -> success())) {
             fixture.testAndAwait();
             SwingUtilities.invokeAndWait(() -> {
                 fixture.button("settingsCheckbox").doClick();
@@ -95,7 +95,7 @@ class ConfigConnectionSettingsTest {
     @EnumSource(ConfigState.SearchDestination.class)
     void destinationSelectionInvalidatesPreviousProductResult(ConfigState.SearchDestination destination)
             throws Exception {
-        try (Harness fixture = new Harness(destination, (selected, url) -> success())) {
+        try (Harness fixture = new Harness(destination, settings -> success())) {
             fixture.testAndAwait();
             SwingUtilities.invokeAndWait(() -> fixture.select(destination == ConfigState.SearchDestination.ELASTICSEARCH
                     ? ConfigState.SearchDestination.OPEN_SEARCH : ConfigState.SearchDestination.ELASTICSEARCH));
@@ -107,7 +107,7 @@ class ConfigConnectionSettingsTest {
     @EnumSource(ConfigState.SearchDestination.class)
     void importedConnectionChangeInvalidatesButUnrelatedImportPreservesResult(
             ConfigState.SearchDestination destination) throws Exception {
-        try (Harness fixture = new Harness(destination, (selected, url) -> success())) {
+        try (Harness fixture = new Harness(destination, settings -> success())) {
             fixture.testAndAwait();
             SwingUtilities.invokeAndWait(() -> {
                 ConfigState.State state = parsedState(ConfigJsonMapper.build(RuntimeConfig.getState()));
@@ -134,7 +134,7 @@ class ConfigConnectionSettingsTest {
             if (message.contains("Test connection result")) resultLogs.add(message);
         };
         Logger.registerListener(listener);
-        try (Harness fixture = new Harness(destination, (selected, url) -> {
+        try (Harness fixture = new Harness(destination, settings -> {
             started.countDown();
             awaitIgnoringInterrupt(release);
             return success();
@@ -162,7 +162,7 @@ class ConfigConnectionSettingsTest {
     void queuedTestNeverReadsChangedCredentials(ConfigState.SearchDestination destination) throws Exception {
         AtomicInteger probes = new AtomicInteger();
         CountDownLatch release = new CountDownLatch(1);
-        try (Harness fixture = new Harness(destination, (selected, url) -> {
+        try (Harness fixture = new Harness(destination, settings -> {
             probes.incrementAndGet();
             return success();
         })) {
@@ -183,7 +183,7 @@ class ConfigConnectionSettingsTest {
     @ParameterizedTest
     @EnumSource(ConfigState.SearchDestination.class)
     void queuedEdtCompletionCannotReplaceRetestHint(ConfigState.SearchDestination destination) throws Exception {
-        try (Harness fixture = new Harness(destination, (selected, url) -> success())) {
+        try (Harness fixture = new Harness(destination, settings -> success())) {
             SwingUtilities.invokeAndWait(() -> {
                 fixture.controller.testConnectionAsync(destination, "https://original.example");
                 fixture.awaitWorkerWithoutEdt();

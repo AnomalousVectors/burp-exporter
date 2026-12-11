@@ -1,5 +1,7 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
+import java.io.IOException;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -1670,7 +1672,12 @@ public final class IndexingRetryCoordinator {
     }
 
     private static SearchConnectionStatus testConnectionWithRuntimeConfig(String baseUrl) {
-        return SearchConnectionTester.safeTestConnection(RuntimeConfig.searchDestinationKind(), baseUrl);
+        try {
+            return SearchConnectionTester.safeTestConnection(SearchConnectionSettings.runtime(baseUrl));
+        } catch (IOException e) {
+            return new SearchConnectionStatus(RuntimeConfig.searchDestinationDisplayName(), false, "", "",
+                    e.getMessage(), "Failed", "Not tested", "Not tested");
+        }
     }
 
     private void maybeLogDestinationChange(String baseUrl) {

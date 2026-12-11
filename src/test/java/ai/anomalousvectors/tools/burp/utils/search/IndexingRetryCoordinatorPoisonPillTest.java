@@ -1,5 +1,7 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+
 import ai.anomalousvectors.tools.burp.sinks.TrafficRouteBucket;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -71,7 +73,8 @@ class IndexingRetryCoordinatorPoisonPillTest {
         assertThat(TrafficRouteBucket.resolveOpenSearchSourcePermanentDrops("PROXY_HISTORY")).isEqualTo(2);
         assertThat(events)
                 .anySatisfy(e -> assertThat(e)
-                        .contains("[OpenSearch] Dropped 2 permanently rejected document(s) from retry for index test-index"));
+                        .contains(RuntimeConfig.searchDestinationLogPrefix()
+                                + " Dropped 2 permanently rejected document(s) from retry for index test-index"));
     }
 
     @Test

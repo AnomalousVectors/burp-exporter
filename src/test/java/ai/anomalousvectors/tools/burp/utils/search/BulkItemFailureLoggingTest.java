@@ -49,7 +49,8 @@ class BulkItemFailureLoggingTest {
         assertThat(events).anySatisfy(e -> {
             assertThat(e.level()).isEqualToIgnoringCase("debug");
             assertThat(e.message())
-                    .contains("[OpenSearch] Bulk item failure:")
+                    .contains(ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.searchDestinationLogPrefix()
+                            + " Bulk item failure:")
                     .contains("index=tool-burp-traffic")
                     .contains("op=1")
                     .contains("type=mapper_parsing_exception")

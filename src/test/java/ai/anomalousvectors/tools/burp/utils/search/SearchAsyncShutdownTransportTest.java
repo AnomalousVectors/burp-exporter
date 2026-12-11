@@ -93,7 +93,7 @@ class SearchAsyncShutdownTransportTest {
         org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient client;
         try (var resource = SearchRawGet.buildAsyncClientForBulk(
                 org.apache.hc.core5.http.HttpHost.create(url(server)),
-                SearchAuth.none(), false, destination)) {
+                SearchConnectionSettings.capture(destination, url(server), SearchAuth.none()))) {
             client = resource.client();
             client.start();
             assertThat(SearchResponseBodies.execute(client, SimpleRequestBuilder.get(url(server)).build(),

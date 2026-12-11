@@ -25,15 +25,14 @@ import tools.jackson.databind.json.JsonMapper;
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
-import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 
 /**
  * Routes search-destination connection tests to destination-specific client implementations.
  *
  * <p>Tests perform blocking network and credential-provider work and emit DEBUG diagnostics.
  * The caller owns the operator-facing result and any lifecycle or supersession checks.
- * Callers must invoke them from a worker thread, not the EDT. Independent calls are thread-safe,
- * although they read the current session credentials and runtime destination options. Redirects
+ * Callers must invoke them from a worker thread, not the EDT. Each test uses captured connection
+ * settings throughout setup and transport, even when live settings change. Redirects
  * are reported as unsuccessful responses, never followed to another endpoint.</p>
  */
 public final class SearchConnectionTester {
@@ -55,9 +54,21 @@ public final class SearchConnectionTester {
      * @throws NullPointerException if {@code destination} is null
      */
     public static SearchConnectionStatus safeTestConnection(ConfigState.SearchDestination destination, String baseUrl) {
-        SearchEndpoint endpoint;
+        java.util.Objects.requireNonNull(destination, "destination");
+        return safeTestConnection(SearchConnectionSettings.capture(destination, baseUrl));
+    }
+
+    /**
+     * Tests a captured configuration without consulting later connection edits.
+     * <p>Blocks on transport and credential-provider work; invoke off the EDT.</p>
+     * @param settings sensitive settings captured before worker submission
+     * @return destination-neutral connection status, including expected setup failures
+     */
+    public static SearchConnectionStatus safeTestConnection(SearchConnectionSettings settings) {
+        String baseUrl = settings.baseUrl();
+        ConfigState.SearchDestination destination = settings.destination();
         try {
-            endpoint = SearchEndpoint.parse(baseUrl);
+            SearchEndpoint.parse(baseUrl);
         } catch (IllegalArgumentException e) {
             String product = destination.displayName();
             String message = DiagnosticText.singleLine(e.getMessage(), 1_024);
@@ -73,17 +84,16 @@ public final class SearchConnectionTester {
                     "Not tested",
                     "Not tested");
         }
-        String canonicalBaseUrl = endpoint.baseUrl();
         return switch (destination) {
-            case OPEN_SEARCH -> SearchClientWrapper.safeTestConnection(
-                    canonicalBaseUrl, SearchAuth.fromRuntime());
-            case OPEN_SEARCH_AMAZON -> safeTestOpenSearchAmazonConnection(canonicalBaseUrl);
-            case ELASTICSEARCH -> safeTestElasticsearchConnection(canonicalBaseUrl);
+            case OPEN_SEARCH -> SearchClientWrapper.safeTestConnection(settings);
+            case OPEN_SEARCH_AMAZON -> safeTestOpenSearchAmazonConnection(settings);
+            case ELASTICSEARCH -> safeTestElasticsearchConnection(settings);
         };
     }
 
-    private static SearchConnectionStatus safeTestElasticsearchConnection(String baseUrl) {
-        SearchAuth auth = elasticsearchAuthFromSession();
+    private static SearchConnectionStatus safeTestElasticsearchConnection(SearchConnectionSettings settings) {
+        String baseUrl = settings.baseUrl();
+        SearchAuth auth = settings.auth();
         if (!auth.isComplete()) {
             String msg = auth.validationMessage().replace("OpenSearch", "Elasticsearch");
             Logger.logDebug("[Elasticsearch] Test connection skipped: " + msg);
@@ -91,18 +101,20 @@ public final class SearchConnectionTester {
                     "Failed", "Failed", "Not tested");
         }
         try {
-            return testElasticsearchConnection(baseUrl, auth);
+            return testElasticsearchConnection(settings);
         } catch (GeneralSecurityException | IOException | RuntimeException e) {
             String msg = rootMessage(e);
             Logger.logDebug("[Elasticsearch] Test connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg);
             return new SearchConnectionStatus("Elasticsearch", false, "", "", msg,
                     "Failed", "Not tested", SearchTlsSupport.failureTrustSummary(
-                            baseUrl, msg, ConfigState.SearchDestination.ELASTICSEARCH));
+                            settings, msg));
         }
     }
 
-    private static SearchConnectionStatus testElasticsearchConnection(String baseUrl, SearchAuth auth)
+    private static SearchConnectionStatus testElasticsearchConnection(SearchConnectionSettings settings)
             throws GeneralSecurityException, IOException {
+        String baseUrl = SearchEndpoint.parse(settings.baseUrl()).baseUrl();
+        SearchAuth auth = settings.auth();
         Object restClient = null;
         try {
             Class<?> restClientClass = Class.forName("org.elasticsearch.client.RestClient");
@@ -111,8 +123,7 @@ public final class SearchConnectionTester {
             Object hosts = Array.newInstance(httpHostClass, 1);
             Array.set(hosts, 0, host);
             Object builder = restClientClass.getMethod("builder", hosts.getClass()).invoke(null, hosts);
-            String tlsMode = elasticsearchTlsMode();
-            applyElasticsearchSecurity(builder, baseUrl, auth, tlsMode);
+            applyElasticsearchSecurity(builder, settings);
             restClient = builder.getClass().getMethod("build").invoke(builder);
 
             RawHttpResult result = performElasticsearchRootGet(restClient, baseUrl, auth);
@@ -136,9 +147,9 @@ public final class SearchConnectionTester {
                         "Failed", authStatusForHttpFailure(auth, result.statusCode()),
                         result.statusCode() == 0
                                 ? SearchTlsSupport.failureTrustSummary(
-                                        baseUrl, msg, ConfigState.SearchDestination.ELASTICSEARCH)
+                                        settings, msg)
                                 : SearchTlsSupport.successTrustSummary(
-                                        baseUrl, ConfigState.SearchDestination.ELASTICSEARCH));
+                                        settings));
             }
             String version = elasticsearchVersionFromBody(result.body());
             String clusterUuid = clusterUuidFromBody(result.body());
@@ -147,7 +158,7 @@ public final class SearchConnectionTester {
                     + ", version=" + version);
             return new SearchConnectionStatus("Elasticsearch", true, "", version, clusterUuid,
                     "Connection successful", "Success", authStatus,
-                    SearchTlsSupport.successTrustSummary(baseUrl, ConfigState.SearchDestination.ELASTICSEARCH));
+                    SearchTlsSupport.successTrustSummary(settings));
         } catch (ReflectiveOperationException e) {
             throw new IOException("Elasticsearch client invocation failed: " + rootMessage(e), e);
         } finally {
@@ -332,58 +343,55 @@ public final class SearchConnectionTester {
         return SearchDeployment.detectAmazonOpenSearchDeploymentType(baseUrl);
     }
 
-    private static SearchConnectionStatus safeTestOpenSearchAmazonConnection(String baseUrl) {
+    private static SearchConnectionStatus safeTestOpenSearchAmazonConnection(SearchConnectionSettings settings) {
+        String baseUrl = SearchEndpoint.parse(settings.baseUrl()).baseUrl();
+        SearchAuth auth = settings.auth();
         try {
-            ConfigState.State state = RuntimeConfig.getState();
-            ConfigState.OpenSearchAmazonOptions options = state == null || state.sinks() == null
-                    ? ConfigState.defaultOpenSearchAmazonOptions()
-                    : state.sinks().openSearchAmazonOptions();
-            SearchAuth auth = SearchAuth.fromRuntime(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON);
             if (!auth.isComplete()) {
                 String msg = auth.validationMessage().replace("OpenSearch", "Amazon OpenSearch");
                 Logger.logDebug("[Amazon OpenSearch] Test connection skipped: " + msg);
                 return new SearchConnectionStatus("Amazon OpenSearch", false, "", "", msg,
                         "Failed", "Failed", "Not tested");
             }
-            if (AmazonOpenSearchSigV4.isEnabledForRuntime()) {
-                String validation = AmazonOpenSearchSigV4.validationMessage(baseUrl);
+            if (settings.signed()) {
+                String validation = AmazonOpenSearchSigV4.validationMessage(settings);
                 if (!validation.isBlank()) {
                     Logger.logDebug("[Amazon OpenSearch] Test connection skipped: " + validation);
                     return new SearchConnectionStatus("Amazon OpenSearch", false, "", "", validation,
                             "Failed", "Failed", "Not tested");
                 }
             }
-            return testAmazonProbeGet(baseUrl, auth, options);
+            return testAmazonProbeGet(settings);
         } catch (IOException | RuntimeException e) {
             String msg = rootMessage(e);
             Logger.logDebug("[Amazon OpenSearch] Test connection failed for " + DiagnosticText.value(baseUrl) + ": " + msg);
             // Transport/probe IO failures are connectivity/capacity, not authentication rejection.
-            SearchAuth auth = SearchAuth.fromRuntime(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON);
             String authStatus = auth.mode() == SearchAuth.Mode.NONE
-                    && !AmazonOpenSearchSigV4.isEnabledForRuntime()
+                    && !settings.signed()
                     ? "Not used"
                     : "Attempted";
             return new SearchConnectionStatus("Amazon OpenSearch", false, "", "", msg,
                     "Failed", authStatus, SearchTlsSupport.failureTrustSummary(
-                            baseUrl, msg, ConfigState.SearchDestination.OPEN_SEARCH_AMAZON));
+                            settings, msg));
         }
     }
 
     private static SearchConnectionStatus testAmazonProbeGet(
-            String baseUrl,
-            SearchAuth auth,
-            ConfigState.OpenSearchAmazonOptions options) throws IOException {
+            SearchConnectionSettings settings) throws IOException {
+        String baseUrl = SearchEndpoint.parse(settings.baseUrl()).baseUrl();
+        SearchAuth auth = settings.auth();
+        ConfigState.OpenSearchAmazonOptions options = settings.amazonOptions();
         String deployment = resolvedAmazonDeployment(baseUrl, options);
         String path = amazonProbePath(deployment);
-        boolean sigV4 = AmazonOpenSearchSigV4.isEnabledForRuntime();
-        var client = SearchConnector.getClassicHttpClient(baseUrl, auth);
+        boolean sigV4 = settings.signed();
+        var client = SearchConnector.getClassicHttpClient(settings);
         HttpHost host = SearchClassicHttpSupport.hostForBaseUrl(baseUrl);
         HttpGet get = new HttpGet(path);
         auth.applyTo(get);
         String redactedAuth = auth.redactedAuthorizationForLog();
         if (sigV4) {
-            AmazonOpenSearchSigV4.sign(get, "GET", baseUrl, path, new byte[0]);
-            redactedAuth = AmazonOpenSearchSigV4.redactedAuthorizationForLog();
+            AmazonOpenSearchSigV4.sign(get, "GET", settings, path, new byte[0]);
+            redactedAuth = "AWS4-HMAC-SHA256 ***";
         }
         String requestLog = SearchLogFormat.formatRequestForLog("GET", path, baseUrl, null, redactedAuth);
         Logger.logDebug("[Amazon OpenSearch] Request:\n" + SearchLogFormat.indentRaw(requestLog));
@@ -422,7 +430,7 @@ public final class SearchConnectionTester {
                 return new SearchConnectionStatus("Amazon OpenSearch", false, "", "", msg,
                         "Failed", authStatus,
                         SearchTlsSupport.successTrustSummary(
-                                baseUrl, ConfigState.SearchDestination.OPEN_SEARCH_AMAZON));
+                                settings));
             }
             String version = "/".equals(path) ? elasticsearchVersionFromBody(body) : "";
             String clusterUuid = "/".equals(path) ? clusterUuidFromBody(body) : "";
@@ -438,16 +446,15 @@ public final class SearchConnectionTester {
             return new SearchConnectionStatus("Amazon OpenSearch", true, "", version, clusterUuid, message,
                     "Success", authStatus,
                     SearchTlsSupport.successTrustSummary(
-                            baseUrl, ConfigState.SearchDestination.OPEN_SEARCH_AMAZON));
+                            settings));
         });
     }
 
-    private static SearchAuth elasticsearchAuthFromSession() {
-        return SearchAuth.fromRuntime(ConfigState.SearchDestination.ELASTICSEARCH);
-    }
-
-    private static void applyElasticsearchSecurity(Object builder, String baseUrl, SearchAuth auth, String tlsMode)
+    private static void applyElasticsearchSecurity(Object builder, SearchConnectionSettings settings)
             throws ReflectiveOperationException, GeneralSecurityException, IOException {
+        String baseUrl = settings.baseUrl();
+        SearchAuth auth = settings.auth();
+        String tlsMode = settings.tlsMode();
         if (auth != null && auth.usesAuthorizationHeader()) {
             Class<?> headerClass = Class.forName("org.apache.http.Header");
             Class<?> basicHeaderClass = Class.forName("org.apache.http.message.BasicHeader");
@@ -477,7 +484,7 @@ public final class SearchConnectionTester {
         builder.getClass().getMethod("setRequestConfigCallback", requestCallbackClass)
                 .invoke(builder, requestCallback);
         if (requiresElasticsearchTlsCallback(baseUrl, auth, tlsMode)) {
-            SSLContext sslContext = sslContextForElasticsearch(auth, tlsMode);
+            SSLContext sslContext = sslContextForElasticsearch(settings);
             Class<?> callbackClass = Class.forName("org.elasticsearch.client.RestClientBuilder$HttpClientConfigCallback");
             Object callback = Proxy.newProxyInstance(
                     callbackClass.getClassLoader(),
@@ -515,10 +522,12 @@ public final class SearchConnectionTester {
                 || SearchTlsSupport.isPinnedMode(tlsMode);
     }
 
-    private static SSLContext sslContextForElasticsearch(SearchAuth auth, String tlsMode)
+    private static SSLContext sslContextForElasticsearch(SearchConnectionSettings settings)
             throws GeneralSecurityException, IOException {
+        SearchAuth auth = settings.auth();
+        String tlsMode = settings.tlsMode();
         SSLContextBuilder sslBuilder = isPinnedTlsMode(tlsMode)
-                ? SearchTlsSupport.pinnedSslContextBuilder(ConfigState.SearchDestination.ELASTICSEARCH)
+                ? SearchTlsSupport.pinnedSslContextBuilder(settings.pin())
                 : SSLContextBuilder.create();
         if (SearchTlsSupport.isInsecureMode(tlsMode)) {
             sslBuilder.loadTrustMaterial(null, (chain, authType) -> true);
@@ -527,10 +536,6 @@ public final class SearchConnectionTester {
             auth.loadClientKeyMaterial(sslBuilder);
         }
         return sslBuilder.build();
-    }
-
-    private static String elasticsearchTlsMode() {
-        return SearchTlsSupport.currentTlsMode(ConfigState.SearchDestination.ELASTICSEARCH);
     }
 
     private static boolean isPinnedTlsMode(String tlsMode) {

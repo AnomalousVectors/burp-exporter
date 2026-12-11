@@ -226,7 +226,11 @@ public final class SearchTlsSupport {
      */
     public static SSLContextBuilder pinnedSslContextBuilder(ConfigState.SearchDestination destination)
             throws GeneralSecurityException {
-        SecureCredentialStore.PinnedTlsCertificate pinned = pinnedCertificate(destination);
+        return pinnedSslContextBuilder(pinnedCertificate(destination));
+    }
+
+    static SSLContextBuilder pinnedSslContextBuilder(SecureCredentialStore.PinnedTlsCertificate pinned)
+            throws GeneralSecurityException {
         if (pinned.encodedBytes().length == 0) {
             throw new GeneralSecurityException("Pinned TLS certificate not imported.");
         }
@@ -258,13 +262,18 @@ public final class SearchTlsSupport {
      * @return operator-facing trust summary
      */
     public static String successTrustSummary(String baseUrl, ConfigState.SearchDestination destination) {
+        return successTrustSummary(SearchConnectionSettings.capture(destination, baseUrl));
+    }
+
+    static String successTrustSummary(SearchConnectionSettings settings) {
+        String baseUrl = settings.baseUrl();
         if (!isHttps(baseUrl)) {
             return "Not applicable (HTTP)";
         }
-        String mode = currentTlsMode(destination);
+        String mode = settings.tlsMode();
         return switch (mode) {
             case ConfigState.OPEN_SEARCH_TLS_PINNED -> {
-                String fingerprint = pinnedCertificateFingerprint(destination);
+                String fingerprint = settings.pinFingerprint();
                 yield fingerprint.isBlank()
                         ? "Pinned certificate matched"
                         : "Pinned certificate matched (" + fingerprint + ")";
@@ -298,11 +307,16 @@ public final class SearchTlsSupport {
      */
     public static String failureTrustSummary(
             String baseUrl, String detail, ConfigState.SearchDestination destination) {
+        return failureTrustSummary(SearchConnectionSettings.capture(destination, baseUrl), detail);
+    }
+
+    static String failureTrustSummary(SearchConnectionSettings settings, String detail) {
+        String baseUrl = settings.baseUrl();
         if (!isHttps(baseUrl)) {
             return "Not applicable (HTTP)";
         }
-        String mode = currentTlsMode(destination);
-        if (ConfigState.OPEN_SEARCH_TLS_PINNED.equals(mode) && !hasPinnedCertificate(destination)) {
+        String mode = settings.tlsMode();
+        if (ConfigState.OPEN_SEARCH_TLS_PINNED.equals(mode) && settings.pin().encodedBytes().length == 0) {
             return "Pinned certificate not imported";
         }
         String safeDetail = DiagnosticText.singleLine(detail, 512);

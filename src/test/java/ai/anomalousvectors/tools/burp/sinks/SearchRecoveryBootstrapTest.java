@@ -2,7 +2,6 @@ package ai.anomalousvectors.tools.burp.sinks;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mockStatic;
 
 import java.util.List;
@@ -29,8 +28,8 @@ class SearchRecoveryBootstrapTest {
                 var repeater = mockStatic(RepeaterTabsIndexReporter.class)) {
             TrafficExportQueueTestSupport.configureRunningTraffic(List.of("proxy_history", "repeater_tabs"));
             var outcome = SearchSink.IndexResult.Status.valueOf(status);
-            indexes.when(() -> SearchSink.createSelectedIndexes(anyString(), any(),
-                    any(ai.anomalousvectors.tools.burp.utils.search.SearchAuth.class),
+            indexes.when(() -> SearchSink.createSelectedIndexes(
+                    any(ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings.class), any(),
                     any(java.util.function.BooleanSupplier.class)))
                     .thenReturn(List.of(new SearchSink.IndexResult(
                             "traffic", "tool-burp-traffic", outcome, "test detail")));
@@ -67,8 +66,8 @@ class SearchRecoveryBootstrapTest {
             TrafficExportQueueTestSupport.configureRunningTraffic(List.of("proxy"));
             var token = RuntimeConfig.currentExportRunToken();
             AtomicInteger calls = new AtomicInteger();
-            indexes.when(() -> SearchSink.createSelectedIndexes(anyString(), any(),
-                    any(ai.anomalousvectors.tools.burp.utils.search.SearchAuth.class),
+            indexes.when(() -> SearchSink.createSelectedIndexes(
+                    any(ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings.class), any(),
                     any(java.util.function.BooleanSupplier.class)))
                     .thenAnswer(invocation -> {
                         calls.incrementAndGet();

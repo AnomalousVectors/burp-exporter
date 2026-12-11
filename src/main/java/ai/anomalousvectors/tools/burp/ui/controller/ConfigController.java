@@ -21,6 +21,7 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
 import ai.anomalousvectors.tools.burp.utils.search.SearchTlsSupport;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionStatus;
+import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionTester;
 
 /**
@@ -86,12 +87,11 @@ public final class ConfigController implements AutoCloseable {
         /**
          * Probes a destination on a connection-test worker.
          *
-         * @param destination selected database product
-         * @param url destination root endpoint
+         * @param settings connection settings captured before worker submission
          * @return connection, authentication, and trust result
          * @throws Exception when the probe cannot produce a result
          */
-        SearchConnectionStatus test(ConfigState.SearchDestination destination, String url) throws Exception;
+        SearchConnectionStatus test(SearchConnectionSettings settings) throws Exception;
     }
 
     @FunctionalInterface
@@ -427,7 +427,8 @@ public final class ConfigController implements AutoCloseable {
      *
      * <p>A newer request cancels and fences the prior request. The probe has its own bounded
      * transport timeout; a transport that ignores interruption may finish, but its stale result is
-     * discarded.</p>
+     * discarded. Connection settings are captured before submission so a queued worker cannot
+     * combine its original endpoint with later credentials or trust settings.</p>
      *
      * @param destination selected database destination; {@code null} selects OpenSearch
      * @param url base URL of the selected destination
@@ -447,21 +448,22 @@ public final class ConfigController implements AutoCloseable {
             if (activeConnection != null) {
                 activeConnection.cancel(true);
             }
-            activeConnection = executor.submit(() -> runConnectionTest(generation, selected, url));
+            SearchConnectionSettings settings = SearchConnectionSettings.capture(selected, url);
+            activeConnection = executor.submit(() -> runConnectionTest(generation, settings));
         }
         Logger.logDebug("[Config] " + selected.displayName() + " test connection requested.");
     }
 
     private void runConnectionTest(
             long generation,
-            ConfigState.SearchDestination destination,
-            String url) {
+            SearchConnectionSettings settings) {
+        ConfigState.SearchDestination destination = settings.destination();
         synchronized (lifecycleLock) {
             if (closed || generation != connectionGeneration) return;
         }
         String status;
         try {
-            SearchConnectionStatus result = connectionProbe.test(destination, url);
+            SearchConnectionStatus result = connectionProbe.test(settings);
             status = result.formattedStatus();
         } catch (Exception e) {
             status = failedConnectionStatus(destination, rootMessage(e));

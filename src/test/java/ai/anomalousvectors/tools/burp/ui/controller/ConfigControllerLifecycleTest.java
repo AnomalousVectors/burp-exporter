@@ -10,6 +10,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import javax.swing.SwingUtilities;
@@ -28,9 +29,53 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigImportReport;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigJsonMapper;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigParseResult;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
+import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionStatus;
 
 class ConfigControllerLifecycleTest {
+
+    @Test
+    void queuedConnectionProbeUsesTheCredentialsCapturedAtSubmission() throws Exception {
+        var previous = RuntimeConfig.getState();
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        AtomicReference<SearchConnectionSettings> observed = new AtomicReference<>();
+        ConfigController controller = new ConfigController(new TestUi(), executor,
+                path -> emptyImport(mock(ConfigState.State.class)), (path, json, replacement) -> { },
+                settings -> {
+                    observed.set(settings);
+                    return connectionStatus("captured");
+                });
+        try {
+            executor.submit(() -> awaitIgnoringInterrupt(releaseWorker));
+            RuntimeConfig.updateState(connectionState("first"));
+            controller.testConnectionAsync("https://first.example");
+            RuntimeConfig.updateState(connectionState("second"));
+            releaseWorker.countDown();
+            executor.submit(() -> { }).get(2, TimeUnit.SECONDS);
+            assertThat(observed.get().baseUrl()).isEqualTo("https://first.example");
+            assertThat(observed.get().auth().authorizationHeaderValue())
+                    .isEqualTo(SearchAuth.basic("first", "first").authorizationHeaderValue());
+            controller.testConnectionAsync("https://second.example");
+            executor.submit(() -> { }).get(2, TimeUnit.SECONDS);
+            assertThat(observed.get().auth().authorizationHeaderValue())
+                    .isEqualTo(SearchAuth.basic("second", "second").authorizationHeaderValue());
+        } finally {
+            releaseWorker.countDown();
+            controller.close();
+            awaitWorkerCompletions(executor);
+            RuntimeConfig.updateState(previous);
+        }
+    }
+
+    private static ConfigState.State connectionState(String identity) {
+        var previous = RuntimeConfig.getState();
+        return new ConfigState.State(previous.dataSources(), previous.scopeType(), previous.customEntries(),
+                new ConfigState.Sinks(false, "", true, "https://" + identity + ".example", identity, identity, false),
+                previous.settingsSub(), previous.trafficToolTypes(), previous.findingsSeverities(), null);
+    }
 
     @ParameterizedTest
     @EnumSource(ConfigState.SearchDestination.class)
@@ -41,7 +86,7 @@ class ConfigControllerLifecycleTest {
                 "Success", "Successful", "Verified");
         assertConnectionResult(
                 destination,
-                (selected, url) -> result,
+                settings -> result,
                 result.formattedStatus(),
                 "INFO",
                 "Connection: Success; Authentication: Successful; Trust: Verified; "
@@ -57,7 +102,7 @@ class ConfigControllerLifecycleTest {
                 "Failed", "Failed", "Verified");
         assertConnectionResult(
                 destination,
-                (selected, url) -> result,
+                settings -> result,
                 result.formattedStatus(),
                 "WARN",
                 "Connection: Failed; Authentication: Failed; Trust: Verified; "
@@ -76,7 +121,7 @@ class ConfigControllerLifecycleTest {
                 + " version: unknown\nDetails: IllegalStateException: first second third fourth fifth";
         assertConnectionResult(
                 destination,
-                (selected, url) -> { throw new IllegalStateException(detail); },
+                settings -> { throw new IllegalStateException(detail); },
                 panelStatus,
                 "WARN",
                 "Connection: Failed; Authentication: Not tested; Trust: Not tested; "
@@ -94,7 +139,7 @@ class ConfigControllerLifecycleTest {
         assertThat(detail).contains("[truncated;", "id=");
         assertConnectionResult(
                 destination,
-                (selected, url) -> { throw failure; },
+                settings -> { throw failure; },
                 statusPrefix + destination.displayName() + " version: unknown\nDetails: " + detail,
                 "WARN",
                 "Connection: Failed; Authentication: Not tested; Trust: Not tested; "
@@ -152,8 +197,8 @@ class ConfigControllerLifecycleTest {
                 executor,
                 path -> emptyImport(mock(ConfigState.State.class)),
                 (path, json, replacement) -> { },
-                (destination, url) -> {
-                    if (url.contains("first")) {
+                settings -> {
+                    if (settings.baseUrl().contains("first")) {
                         firstStarted.countDown();
                         awaitIgnoringInterrupt(releaseFirst);
                         return connectionStatus("first");
@@ -200,7 +245,7 @@ class ConfigControllerLifecycleTest {
                     return emptyImport(secondState);
                 },
                 (path, json, replacement) -> { },
-                (destination, url) -> connectionStatus("unused"));
+                settings -> connectionStatus("unused"));
         try {
             controller.importConfigAsync(Path.of("first.json"));
             assertThat(firstStarted.await(2, TimeUnit.SECONDS)).isTrue();
@@ -236,7 +281,7 @@ class ConfigControllerLifecycleTest {
         var controller = new ConfigController(ui, executor,
                 path -> emptyImport(mock(ConfigState.State.class)),
                 (path, json, replacement) -> {},
-                (destination, url) -> connectionStatus("unused"));
+                settings -> connectionStatus("unused"));
         List<String> messages = new CopyOnWriteArrayList<>();
         Logger.LogListener listener = (level, message) -> {
             if (message.startsWith("[Config]")) messages.add(level + ":" + message);
@@ -270,7 +315,7 @@ class ConfigControllerLifecycleTest {
         var controller = new ConfigController(ui, executor,
                 path -> ConfigJsonMapper.parse(json),
                 (path, value, replacement) -> {},
-                (destination, url) -> connectionStatus("unused"));
+                settings -> connectionStatus("unused"));
         try {
             controller.importConfigAsync(Path.of("invalid-config.json"));
             awaitWorkerCompletions(executor);
@@ -289,7 +334,7 @@ class ConfigControllerLifecycleTest {
         var controller = new ConfigController(ui, executor,
                 path -> ConfigJsonMapper.parse("{\"sinks\":{\"openSearchEnabled\":true}}"),
                 (path, value, replacement) -> {},
-                (destination, url) -> connectionStatus("unused"));
+                settings -> connectionStatus("unused"));
         try {
             controller.importConfigAsync(Path.of("legacy-config.json"));
             awaitWorkerCompletions(executor);
@@ -319,7 +364,7 @@ class ConfigControllerLifecycleTest {
                                  "%s":{%s}}}}
                                 """.formatted(destination, fields)),
                 (path, json, replacement) -> {},
-                (selected, url) -> connectionStatus("unused"));
+                settings -> connectionStatus("unused"));
         List<String> failures = new CopyOnWriteArrayList<>();
         Logger.LogListener listener = (level, message) -> {
             if (message.startsWith("[Config] Import failed:")) failures.add(level + ":" + message);
@@ -370,7 +415,7 @@ class ConfigControllerLifecycleTest {
                 executor,
                 path -> emptyImport(mock(ConfigState.State.class)),
                 (path, json, replacement) -> { },
-                (destination, url) -> {
+                settings -> {
                     probeStarted.countDown();
                     awaitIgnoringInterrupt(releaseProbe);
                     return connectionStatus("after-close");
@@ -406,7 +451,7 @@ class ConfigControllerLifecycleTest {
                     exportStarted.countDown();
                     awaitIgnoringInterrupt(releaseExport);
                 },
-                (destination, url) -> connectionStatus("unused"));
+                settings -> connectionStatus("unused"));
         try {
             controller.exportConfigAsync(
                     Path.of("export.json"),

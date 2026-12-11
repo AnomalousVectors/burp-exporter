@@ -49,7 +49,22 @@ public final class SearchHttpExecutor {
      */
     public static <T> T execute(String baseUrl, ClassicHttpRequest request, SearchAuth auth,
             HttpClientResponseHandler<T> handler) throws IOException {
-        SearchAuth resolvedAuth = auth == null ? SearchAuth.none() : auth;
+        return execute(SearchConnectionSettings.explicit(baseUrl, auth), request, handler);
+    }
+
+    /**
+     * Executes a request without rereading live endpoint, credentials, trust or signing settings.
+     * @param settings sensitive settings captured for this metadata operation
+     * @param request caller-owned endpoint-relative request with a repeatable body
+     * @param handler handler invoked before response closure
+     * @param <T> handler result type
+     * @return handler result
+     * @throws IOException when setup, transport or response handling fails
+     */
+    public static <T> T execute(SearchConnectionSettings settings, ClassicHttpRequest request,
+            HttpClientResponseHandler<T> handler) throws IOException {
+        String baseUrl = settings.baseUrl();
+        SearchAuth resolvedAuth = settings.auth();
         if (resolvedAuth.mode() == SearchAuth.Mode.CERTIFICATE) {
             SimpleRequestBuilder builder = SimpleRequestBuilder.create(request.getMethod())
                     .setUri(SearchEndpoint.parse(baseUrl).resolve(request.getRequestUri()))
@@ -58,17 +73,17 @@ public final class SearchHttpExecutor {
                 builder.setBody(bodyBytes(request.getEntity()),
                         ContentType.parse(request.getEntity().getContentType()));
             }
-            return executeCertificate(baseUrl, builder.build(), resolvedAuth,
+            return executeCertificate(settings, builder.build(),
                     SearchResponseBodies.METADATA_LIMIT_BYTES, handler);
         }
         resolvedAuth.applyTo(request);
-        if (AmazonOpenSearchSigV4.isEnabledForRuntime()) {
+        if (settings.signed()) {
             byte[] body = request.getEntity() == null ? new byte[0]
                     : bodyBytes(request.getEntity());
-            AmazonOpenSearchSigV4.sign(request, request.getMethod(), baseUrl,
+            AmazonOpenSearchSigV4.sign(request, request.getMethod(), settings,
                     request.getRequestUri(), body);
         }
-        return SearchConnector.getClassicHttpClient(baseUrl, resolvedAuth)
+        return SearchConnector.getClassicHttpClient(settings)
                 .execute(SearchClassicHttpSupport.hostForBaseUrl(baseUrl), request, handler);
     }
 
@@ -79,11 +94,11 @@ public final class SearchHttpExecutor {
     }
 
     // Bulk callers supply their existing byte array directly, avoiding another entity/body copy.
-    static <T> T executeCertificate(String baseUrl, SimpleHttpRequest request, SearchAuth auth,
+    static <T> T executeCertificate(SearchConnectionSettings settings, SimpleHttpRequest request,
             int responseLimit, HttpClientResponseHandler<T> handler) throws IOException {
-        auth.applyTo(request);
+        settings.auth().applyTo(request);
         try {
-            var client = SearchConnector.getAsyncHttpClient(baseUrl, auth);
+            var client = SearchConnector.getAsyncHttpClient(settings);
             SimpleHttpResponse response = SearchResponseBodies.execute(client, request, responseLimit);
             try (ClassicHttpResponse adapted = adapt(response)) {
                 return handler.handleResponse(adapted);

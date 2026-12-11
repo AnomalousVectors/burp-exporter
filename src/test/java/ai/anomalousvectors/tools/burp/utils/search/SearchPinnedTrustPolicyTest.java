@@ -92,7 +92,7 @@ class SearchPinnedTrustPolicyTest {
                         SecureCredentialStore.clearAll();
                         String mode = selection.equals("verify")
                                 ? ConfigState.OPEN_SEARCH_TLS_VERIFY : ConfigState.OPEN_SEARCH_TLS_PINNED;
-                        RuntimeConfig.updateState(state(destination, mode));
+                        RuntimeConfig.updateState(state(destination, mode, url));
                         byte[] pin = selection.equals("different") ? Files.readAllBytes(Path.of(args[0]))
                                 : server.certificateBytes();
                         SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(), "fixture", selection, pin);
@@ -144,7 +144,7 @@ class SearchPinnedTrustPolicyTest {
             };
         }
 
-        private static ConfigState.State state(ConfigState.SearchDestination destination, String mode) {
+        private static ConfigState.State state(ConfigState.SearchDestination destination, String mode, String url) {
             var amazon = new ConfigState.OpenSearchAmazonOptions("None", "", "", "", "", "",
                     ConfigState.DEPLOYMENT_HOSTED, mode, "", "", "");
             var elastic = new ConfigState.ElasticsearchOptions("None", "", "", "",
@@ -152,7 +152,7 @@ class SearchPinnedTrustPolicyTest {
             var open = new ConfigState.OpenSearchOptions("None", "", "", "", "", "", "");
             var sinks = new ConfigState.Sinks(false, "", false, false,
                     true, ConfigState.DEFAULT_FILE_TOTAL_CAP_GB, true, ConfigState.DEFAULT_FILE_MAX_DISK_USED_PERCENT,
-                    true, "", "", "", mode, open, destination.configKey(), "", amazon, "", elastic);
+                    true, url, "", "", mode, open, destination.configKey(), url, amazon, url, elastic);
             return new ConfigState.State(List.of(ConfigKeys.SRC_TRAFFIC), ConfigKeys.SCOPE_ALL, List.of(), sinks,
                     ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
                     ConfigState.DEFAULT_FINDINGS_SEVERITIES, null);

@@ -150,11 +150,11 @@ class SearchResponseBodiesTransportTest {
     @ParameterizedTest
     @CsvSource({"false,200", "true,200", "false,413", "true,413"})
     void legacyConnectionProbeAcceptsMetadataAndRejectsOversizedReplies(boolean gzip, int replyStatus) throws Exception {
-        var probe = SearchConnectionTester.class.getDeclaredMethod(
-                "testElasticsearchConnection", String.class, SearchAuth.class);
-        probe.setAccessible(true);
+        var settings = SearchConnectionSettings.capture(
+                ai.anomalousvectors.tools.burp.utils.config.ConfigState.SearchDestination.ELASTICSEARCH,
+                baseUrl, SearchAuth.none());
         reply = "{\"cluster_uuid\":\"lab\",\"version\":{\"number\":\"9.0.0\"}}".getBytes(StandardCharsets.UTF_8);
-        var valid = (SearchConnectionStatus) probe.invoke(null, baseUrl, SearchAuth.none());
+        var valid = SearchConnectionTester.safeTestConnection(settings);
         assertThat(valid.success()).isTrue();
         assertThat(valid.version()).isEqualTo("9.0.0");
 
@@ -162,7 +162,7 @@ class SearchResponseBodiesTransportTest {
         status = replyStatus;
         compressed = gzip;
         reply = gzip ? gzip(oversized) : oversized.getBytes(StandardCharsets.UTF_8);
-        var rejected = (SearchConnectionStatus) probe.invoke(null, baseUrl, SearchAuth.none());
+        var rejected = SearchConnectionTester.safeTestConnection(settings);
         assertThat(rejected.success()).isFalse();
         assertThat(rejected.message()).contains("reply budget");
     }

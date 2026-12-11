@@ -122,7 +122,6 @@ class TrafficQueueFilesProgressTest {
 
     @Test
     void resumedBulkDeliveryPreservesIdentityWithoutAppendingFilesAgain() throws Exception {
-        configure();
         AtomicReference<String> received = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -137,6 +136,7 @@ class TrafficQueueFilesProgressTest {
         });
         server.start();
         try {
+            configure("http://127.0.0.1:" + server.getAddress().getPort());
             TrafficQueueEntry entry = TrafficQueueEntry.from(document("resume"));
             TrafficQueueEntry.emitFiles(List.of(entry));
             LinkedBlockingQueue<TrafficQueueEntry> pending = new LinkedBlockingQueue<>();
@@ -154,10 +154,14 @@ class TrafficQueueFilesProgressTest {
     }
 
     private void configure() {
+        configure("https://opensearch.url:9200");
+    }
+
+    private void configure(String baseUrl) {
         RuntimeConfig.updateState(new ConfigState.State(
                 List.of("traffic"), "all", List.of(),
                 new ConfigState.Sinks(true, root.toString(), true, true,
-                        true, "https://opensearch.url:9200", "", "", false),
+                        true, baseUrl, "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
                 ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
         RuntimeConfig.setExportRunning(true);
