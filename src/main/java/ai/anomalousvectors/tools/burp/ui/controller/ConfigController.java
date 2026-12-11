@@ -18,6 +18,7 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigImportPolicy;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigJsonMapper;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigParseResult;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
 import ai.anomalousvectors.tools.burp.utils.search.SearchTlsSupport;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionStatus;
@@ -32,7 +33,9 @@ import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionTester;
  * Connection-setting changes also fence pending test results. Certificate imports are fenced
  * independently per destination; only the selected destination may publish their status. Export
  * operations may finish independently, but only the newest control operation may update control status.
- * {@link #close()} cancels queued/running work and prevents later UI or log callbacks.</p>
+ * Start fences pending imports and probes; no destination-changing operation is accepted until
+ * shutdown completes. {@link #close()} unregisters its lifecycle observer, cancels owned work and
+ * prevents later UI or log callbacks.</p>
  */
 public final class ConfigController implements AutoCloseable {
 
@@ -126,6 +129,9 @@ public final class ConfigController implements AutoCloseable {
     private ConfigState.SearchDestination selectedConnectionDestination;
     private Future<?> activeConnection;
     private Future<?> activeImport;
+    private final Runnable destinationLifecycleListener = this::destinationLifecycleChanged;
+    private boolean destinationsLocked;
+    private boolean destinationLifecycleRegistered;
 
     /**
      * Creates a controller with an owned daemon executor and production I/O operations.
@@ -160,6 +166,32 @@ public final class ConfigController implements AutoCloseable {
         this.certificateImporter = Objects.requireNonNull(certificateImporter, "certificateImporter");
     }
 
+    /** Requires lifecycleLock; idle controllers need not retain their UI through a static observer. */
+    private void observeDestinationLifecycle() {
+        if (!destinationLifecycleRegistered) {
+            destinationsLocked = RuntimeConfig.areDestinationsLocked();
+            RuntimeConfig.registerTrafficGateListener(destinationLifecycleListener);
+            destinationLifecycleRegistered = true;
+        }
+    }
+
+    /** Fences pre-Start work even if its I/O completes after a subsequent Stop. */
+    private void destinationLifecycleChanged() {
+        synchronized (lifecycleLock) {
+            boolean locked = RuntimeConfig.areDestinationsLocked();
+            if (!closed && locked && !destinationsLocked) {
+                cancelCertificateImports();
+                invalidateConnection();
+                controlGeneration++;
+                if (activeImport != null) {
+                    activeImport.cancel(true);
+                    activeImport = null;
+                }
+            }
+            destinationsLocked = locked;
+        }
+    }
+
     /**
      * Reads and parses a destination's pinned certificate off the EDT.
      *
@@ -168,7 +200,8 @@ public final class ConfigController implements AutoCloseable {
      * Safe to call from any thread; accepted results are applied on the EDT. Failure preserves the
      * existing pin and is logged; its status cannot replace a newer test result. Closing the controller
      * fences completion even when
-     * file I/O ignores interruption; submissions after close are ignored.</p>
+     * file I/O ignores interruption; submissions after close or while destinations are locked
+     * are ignored.</p>
      *
      * @param destination destination whose pin is replaced; must not be {@code null}
      * @param path certificate file selected by the user
@@ -178,9 +211,11 @@ public final class ConfigController implements AutoCloseable {
         Objects.requireNonNull(destination, "destination");
         Objects.requireNonNull(path, "path");
         synchronized (lifecycleLock) {
-            if (closed) {
+            if (closed || RuntimeConfig.areDestinationsLocked()) {
                 return;
             }
+            observeDestinationLifecycle();
+            if (RuntimeConfig.areDestinationsLocked()) return;
             long generation = nextCertificateGeneration(destination);
             long statusGeneration = connectionGeneration;
             Future<?> previous = activeCertificates.remove(destination);
@@ -197,7 +232,12 @@ public final class ConfigController implements AutoCloseable {
         try {
             SecureCredentialStore.PinnedTlsCertificate certificate = certificateImporter.importCertificate(path);
             postCertificateResult(destination, generation, () -> {
-                SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(), certificate);
+                boolean published = SecureCredentialStore.withSnapshot(() -> {
+                    if (RuntimeConfig.areDestinationsLocked()) return false;
+                    SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(), certificate);
+                    return true;
+                });
+                if (!published) return;
                 Logger.logInfoPanelOnly("[ConfigPanel] Imported " + destination.displayName()
                         + " pinned TLS certificate: fingerprint=" + certificate.fingerprintSha256()
                         + ", source=" + DiagnosticText.value(certificate.sourcePath()));
@@ -225,7 +265,8 @@ public final class ConfigController implements AutoCloseable {
     private void postCertificateResult(ConfigState.SearchDestination destination, long generation, Runnable result) {
         SwingUtilities.invokeLater(() -> {
             synchronized (lifecycleLock) {
-                if (!closed && certificateGenerations.getOrDefault(destination, 0L) == generation) {
+                if (!closed && !RuntimeConfig.areDestinationsLocked()
+                        && certificateGenerations.getOrDefault(destination, 0L) == generation) {
                     activeCertificates.remove(destination);
                     result.run();
                 }
@@ -357,7 +398,8 @@ public final class ConfigController implements AutoCloseable {
      * Reads and parses a configuration file on an owned background thread.
      *
      * <p>A newer import cancels and fences the prior import. Only the newest successful result may
-     * apply state or publish status/log output.</p>
+     * apply state or publish status/log output. Start cancels pending imports; submissions while
+     * destinations are locked are ignored.</p>
      *
      * @param in config file to load
      */
@@ -365,9 +407,11 @@ public final class ConfigController implements AutoCloseable {
         Objects.requireNonNull(in, "in");
         long generation;
         synchronized (lifecycleLock) {
-            if (closed) {
+            if (closed || RuntimeConfig.areDestinationsLocked()) {
                 return;
             }
+            observeDestinationLifecycle();
+            if (RuntimeConfig.areDestinationsLocked()) return;
             generation = ++controlGeneration;
             if (activeImport != null) {
                 activeImport.cancel(true);
@@ -393,6 +437,7 @@ public final class ConfigController implements AutoCloseable {
     }
 
     private void publishImportResult(Path in, ConfigParseResult result) {
+        if (RuntimeConfig.areDestinationsLocked()) return;
         ConfigState.State state = result.state();
         try {
             ui.onImportResult(state);
@@ -427,7 +472,8 @@ public final class ConfigController implements AutoCloseable {
      * <p>A newer request cancels and fences the prior request. The probe has its own bounded
      * transport timeout; a transport that ignores interruption may finish, but its stale result is
      * discarded. Connection settings are captured before submission so a queued worker cannot
-     * combine its original endpoint with later credentials or trust settings.</p>
+     * combine its original endpoint with later credentials or trust settings. Start cancels
+     * pending tests; submissions while destinations are locked are ignored.</p>
      *
      * @param destination selected database destination; {@code null} selects OpenSearch
      * @param url base URL of the selected destination
@@ -438,9 +484,11 @@ public final class ConfigController implements AutoCloseable {
                 : destination;
         long generation;
         synchronized (lifecycleLock) {
-            if (closed) {
+            if (closed || RuntimeConfig.areDestinationsLocked()) {
                 return;
             }
+            observeDestinationLifecycle();
+            if (RuntimeConfig.areDestinationsLocked()) return;
             generation = ++connectionGeneration;
             selectedConnectionDestination = selected;
             hasDatabaseStatus = true;
@@ -518,7 +566,7 @@ public final class ConfigController implements AutoCloseable {
     private void postIfCurrentConnection(long generation, Runnable callback) {
         runOnEdt(() -> {
             synchronized (lifecycleLock) {
-                if (closed || generation != connectionGeneration) {
+                if (closed || RuntimeConfig.areDestinationsLocked() || generation != connectionGeneration) {
                     return;
                 }
             }
@@ -547,6 +595,7 @@ public final class ConfigController implements AutoCloseable {
                 return;
             }
             closed = true;
+            RuntimeConfig.unregisterTrafficGateListener(destinationLifecycleListener);
             cancelCertificateImports();
             connectionGeneration++;
             controlGeneration++;

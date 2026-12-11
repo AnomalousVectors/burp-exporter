@@ -15,7 +15,8 @@ import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
  * <p>Immutable and thread-safe. Capture only copies in-memory values under the session publication
  * monitor; certificate files, profile providers and network I/O are resolved afterward. Instances
  * contain sensitive credentials and must not be serialized, logged or retained beyond their
- * operation. Later operations capture live edits independently.</p>
+ * operation. Destination edits apply between export runs; each operation still captures its own
+ * coherent settings for probes and lifecycle transitions.</p>
  */
 public final class SearchConnectionSettings {
     private final String baseUrl;
@@ -93,7 +94,7 @@ public final class SearchConnectionSettings {
      * Captures runtime settings only when a previously selected endpoint still matches.
      * @param baseUrl endpoint retained by the caller for the pending attempt
      * @return coherent sensitive settings for that endpoint
-     * @throws IOException when a live endpoint change requires a new attempt
+     * @throws IOException when an endpoint change between runs requires a new attempt
      */
     public static SearchConnectionSettings runtime(String baseUrl) throws IOException {
         SearchConnectionSettings settings = SecureCredentialStore.withSnapshot(() -> {

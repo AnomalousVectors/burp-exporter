@@ -245,13 +245,24 @@ public final class RuntimeConfig {
     }
 
     /**
+     * Returns whether destination configuration is reserved by startup, export or shutdown.
+     * @return true until the current lifecycle has completely released its destinations
+     */
+    public static boolean areDestinationsLocked() {
+        return exportRunning || exportStarting || exportStopping;
+    }
+
+    /**
      * Sets whether export shutdown is in progress (Stop clicked, workers still draining).
      *
      * <p>While {@code true}, {@link ai.anomalousvectors.tools.burp.ui.ConfigPanel} ignores
      * background control-status posts so phased stop lines are not overwritten.</p>
      */
     public static void setExportStopping(boolean stopping) {
-        exportStopping = stopping;
+        SecureCredentialStore.withSnapshot(() -> {
+            exportStopping = stopping;
+            return null;
+        });
         notifyTrafficGateListeners();
     }
 
@@ -270,27 +281,30 @@ public final class RuntimeConfig {
      */
     public static void setExportRunning(boolean running) {
         synchronized (EXPORT_RUN_TRANSITION_LOCK) {
-            boolean wasRunning = exportRunning;
-            if (!running) {
-                invalidateExportRun();
-                exportRunning = false;
-                exportStarting = false;
-                fileExportDisabledForCurrentRun = false;
-                databaseDisabledForCurrentRun = false;
-                if (!exportStopping) {
+            if (!running) invalidateExportRun();
+            SecureCredentialStore.withSnapshot(() -> {
+                boolean wasRunning = exportRunning;
+                if (!running) {
+                    exportRunning = false;
+                    exportStarting = false;
+                    fileExportDisabledForCurrentRun = false;
+                    databaseDisabledForCurrentRun = false;
+                    if (!exportStopping) {
+                        clearExportStopForceAbort();
+                        clearResolvedIndexNamesForCurrentRun();
+                    }
+                } else if (!wasRunning) {
+                    activeExportRun.set(new ExportRunToken(exportRunGeneration.incrementAndGet()));
+                    exportRunning = true;
+                    fileExportDisabledForCurrentRun = false;
+                    databaseDisabledForCurrentRun = false;
+                    retainSearchStatsVisibility = false;
                     clearExportStopForceAbort();
-                    clearResolvedIndexNamesForCurrentRun();
+                } else {
+                    exportRunning = true;
                 }
-            } else if (!wasRunning) {
-                activeExportRun.set(new ExportRunToken(exportRunGeneration.incrementAndGet()));
-                exportRunning = true;
-                fileExportDisabledForCurrentRun = false;
-                databaseDisabledForCurrentRun = false;
-                retainSearchStatsVisibility = false;
-                clearExportStopForceAbort();
-            } else {
-                exportRunning = true;
-            }
+                return null;
+            });
             refreshTrafficExportGate();
         }
     }
@@ -334,7 +348,8 @@ public final class RuntimeConfig {
      *
      * <p>A {@code null} input resets to defaults. Active run-level destination suppression is
      * reapplied, the traffic gate is refreshed, and listeners are invoked synchronously on the
-     * calling thread. Listener exceptions propagate after the state has been installed.</p>
+     * calling thread. Destination settings and index naming remain unchanged while
+     * {@link #areDestinationsLocked()} is true. Listener exceptions propagate after publication.</p>
      *
      * @param newState state to normalize, or {@code null} to restore runtime defaults
      */
@@ -346,21 +361,34 @@ public final class RuntimeConfig {
      * Publishes configuration and its associated session credentials as one in-memory change.
      *
      * <p>The credential action must only update session values; no I/O or worker waits are
-     * permitted. State listeners execute after the publication monitor has been released.</p>
+     * permitted. While destinations are locked, their existing settings and index naming are
+     * preserved and the credential action is not invoked. Source, scope and field changes still
+     * apply. State listeners execute after the publication monitor has been released.</p>
      *
      * @param newState configuration to normalize; null restores defaults
      * @param publishCredentials bounded session-credential publication
      * @throws NullPointerException if {@code publishCredentials} is null
      */
     public static void updateState(ConfigState.State newState, Runnable publishCredentials) {
-        ConfigState.State normalized = applyCurrentRunDestinationSuppression(normalize(newState));
+        ConfigState.State normalized = normalize(newState);
+        java.util.Objects.requireNonNull(publishCredentials, "publishCredentials");
         SecureCredentialStore.withSnapshot(() -> {
-            publishCredentials.run();
-            state = normalized;
+            boolean locked = areDestinationsLocked();
+            ConfigState.State applied = locked ? withCurrentDestinations(normalized) : normalized;
+            if (!locked) publishCredentials.run();
+            state = applyCurrentRunDestinationSuppression(applied);
             return null;
         });
         refreshTrafficExportGate();
         notifyListeners(state);
+    }
+
+    /** Preserves destination identity without freezing live source, scope or field selection. */
+    private static ConfigState.State withCurrentDestinations(ConfigState.State incoming) {
+        return new ConfigState.State(incoming.dataSources(), incoming.scopeType(), incoming.customEntries(),
+                state.sinks(), incoming.settingsSub(), incoming.trafficToolTypes(), incoming.findingsSeverities(),
+                incoming.exporterSubOptions(), incoming.exporterStatsIntervalSeconds(), state.indexNameBaseTemplate(),
+                incoming.enabledExportFieldsByIndex(), incoming.uiPreferences());
     }
 
     /** Returns a cached traffic export gate for high-volume listener paths. */
@@ -398,7 +426,10 @@ public final class RuntimeConfig {
      */
     public static void beginExportStart() {
         synchronized (EXPORT_RUN_TRANSITION_LOCK) {
-            exportStarting = true;
+            SecureCredentialStore.withSnapshot(() -> {
+                exportStarting = true;
+                return null;
+            });
             setExportRunning(true);
         }
     }

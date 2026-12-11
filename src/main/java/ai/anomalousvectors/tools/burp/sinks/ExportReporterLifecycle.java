@@ -90,25 +90,32 @@ public final class ExportReporterLifecycle {
      * runtime matches what the Start/Stop controls show.</p>
      */
     public static void stopAndClearPendingExportWork() {
-        ExportRunToken token = RuntimeConfig.currentExportRunToken();
-        if (!token.isValid()) {
-            token = RuntimeConfig.lastInvalidatedExportRunToken();
+        boolean failedStart = RuntimeConfig.isExportStarting() && !RuntimeConfig.isExportStopping();
+        if (failedStart) RuntimeConfig.setExportStopping(true);
+        try {
+            ExportRunToken token = RuntimeConfig.currentExportRunToken();
+            if (!token.isValid()) {
+                token = RuntimeConfig.lastInvalidatedExportRunToken();
+            }
+            if (RuntimeConfig.isExportRunning()) {
+                TrafficExportQueue.awaitPendingWorkDrained(RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS);
+                ParameterIntegrityDetailReporter.stopAndDrain(Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
+            }
+            RuntimeConfig.setExportRunning(false);
+            StartupSnapshotCoordinator.cancelRun(token);
+            stopBackgroundReporters();
+            StartupSnapshotCoordinator.awaitIdle(token, RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS);
+            TrafficLiveAttributionSummary.clearRunState();
+            clearRepeaterRunState();
+            TrafficExportQueue.stopWorker();
+            shutdownSnapshotWorkers(token, Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
+            discardPendingRunState(Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
+            FileExportService.validateRunArtifacts();
+            FileExportService.resetForRuntime();
+        } finally {
+            // Failed startup owns its cleanup phase; an ordinary Stop keeps its existing owner.
+            if (failedStart) RuntimeConfig.setExportStopping(false);
         }
-        if (RuntimeConfig.isExportRunning()) {
-            TrafficExportQueue.awaitPendingWorkDrained(RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS);
-            ParameterIntegrityDetailReporter.stopAndDrain(Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
-        }
-        RuntimeConfig.setExportRunning(false);
-        StartupSnapshotCoordinator.cancelRun(token);
-        stopBackgroundReporters();
-        StartupSnapshotCoordinator.awaitIdle(token, RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS);
-        TrafficLiveAttributionSummary.clearRunState();
-        clearRepeaterRunState();
-        TrafficExportQueue.stopWorker();
-        shutdownSnapshotWorkers(token, Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
-        discardPendingRunState(Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
-        FileExportService.validateRunArtifacts();
-        FileExportService.resetForRuntime();
     }
 
     /**

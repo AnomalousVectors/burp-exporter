@@ -104,6 +104,7 @@ import ai.anomalousvectors.tools.burp.utils.search.BulkRateLimitBackoff;
 import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
 import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings;
+import ai.anomalousvectors.tools.burp.utils.search.SearchConnector;
 import ai.anomalousvectors.tools.burp.utils.search.SearchTlsSupport;
 import ai.anomalousvectors.tools.burp.utils.search.SearchDeployment;
 import ai.anomalousvectors.tools.burp.utils.search.SearchEndpoint;
@@ -590,6 +591,9 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     private java.util.HashMap<String, JPanel> fieldsSubPanels;
     /** Fields panel: index -> header row panel (label + expand button); used for enable/disable when Data Source is toggled. */
     private java.util.HashMap<String, JPanel> fieldsSectionHeaderRows;
+    private JPanel destinationPanel;
+    private transient Runnable destinationLifecycleListener;
+    private transient boolean destinationsLocked;
     /** Creates the panel with its default controller. Caller must invoke on the EDT. */
     public ConfigPanel() { this(null); }
 
@@ -676,7 +680,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
         openSearchAuthFormPanel = buildAuthFormPanel();
         openSearchTlsPanel = buildTlsPanel();
-        add(new ConfigDestinationPanel(
+        destinationPanel = new ConfigDestinationPanel(
                 fileSinkCheckbox,
                 filePathField,
                 fileJsonlCheckbox,
@@ -711,7 +715,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 INDENT,
                 ROW_GAP,
                 StatusViews::configureTextArea
-        ).build(), "gaptop 10, gapbottom 5, wrap");
+        ).build();
+        add(destinationPanel, "gaptop 10, gapbottom 5, wrap");
 
         wireButtonActions();
         add(panelSeparator(), MIG_FILL_WRAP);
@@ -740,6 +745,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         applyEditionRestrictions();
         refreshIndexNameBaseValidationState();
         refreshNumericValidationState();
+        refreshDestinationAvailability();
     }
 
     /**
@@ -751,6 +757,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     @Override
     public void addNotify() {
         super.addNotify();
+        registerDestinationLifecycleListener();
         if (!scopeGridListenerRegistered) {
             scopeGrid.setOnContentChange(this::updateRuntimeConfig);
             scopeGridListenerRegistered = true;
@@ -1203,6 +1210,12 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         if (!RuntimeConfig.isExportRunActive(runToken)) {
             return;
         }
+        // A failed Start or an idle connection test may leave pooled clients behind. Rebuild
+        // before preflight so same-path certificate replacements take effect on every Start.
+        SearchConnector.closeAll();
+        if (!RuntimeConfig.isExportRunActive(runToken)) {
+            return;
+        }
         List<String> runtimeStartIssues = new ArrayList<>(startupIssues);
         if (!databaseSelected && RuntimeConfig.getState() != null && RuntimeConfig.getState().sinks() != null
                 && RuntimeConfig.getState().sinks().databaseEnabled()) {
@@ -1468,9 +1481,14 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private void abortStartOnEdt(String reason, ConfigControlPanel.StartUiCallbacks uiCallbacks) {
         RuntimeConfig.ExportRunToken token = RuntimeConfig.currentExportRunToken();
-        RuntimeConfig.setExportRunning(false);
-        StartupSnapshotCoordinator.cancelRun(token);
-        ExportReporterLifecycle.discardPendingRunState(0L);
+        RuntimeConfig.setExportStopping(true);
+        try {
+            RuntimeConfig.setExportRunning(false);
+            StartupSnapshotCoordinator.cancelRun(token);
+            ExportReporterLifecycle.discardPendingRunState(0L);
+        } finally {
+            RuntimeConfig.setExportStopping(false);
+        }
         Logger.logErrorPanelOnly("[Export] Start aborted: " + reason);
         UrlParameterTruncationLog.flushStartupSummary();
         BodyParameterTruncationLog.flushStartupSummary();
@@ -1484,9 +1502,14 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private void abortStartFromWorker(String reason, ConfigControlPanel.StartUiCallbacks uiCallbacks) {
         RuntimeConfig.ExportRunToken token = RuntimeConfig.currentExportRunToken();
-        RuntimeConfig.setExportRunning(false);
-        StartupSnapshotCoordinator.cancelRun(token);
-        ExportReporterLifecycle.discardPendingRunState(Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
+        RuntimeConfig.setExportStopping(true);
+        try {
+            RuntimeConfig.setExportRunning(false);
+            StartupSnapshotCoordinator.cancelRun(token);
+            ExportReporterLifecycle.discardPendingRunState(Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
+        } finally {
+            RuntimeConfig.setExportStopping(false);
+        }
         Logger.logErrorPanelOnly("[Export] Start aborted: " + reason);
         UrlParameterTruncationLog.flushStartupSummary();
         BodyParameterTruncationLog.flushStartupSummary();
@@ -1848,6 +1871,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      * controls or session credentials change, with a status message and an error log entry.</p>
      *
      * @param state imported configuration; must not be {@code null}
+     * @throws IllegalStateException on the EDT when destinations are reserved by an export
      */
     @Override
     public void onImportResult(ConfigState.State state) {
@@ -1856,6 +1880,9 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private void applyImportedState(ConfigState.State state) {
         if (closedForUnload.get()) return;
+        if (RuntimeConfig.areDestinationsLocked()) {
+            throw new IllegalStateException("Stop the export before importing configuration.");
+        }
         final Map<ConfigState.SearchDestination, SecureCredentialStore.PinnedTlsCertificate> importedPins;
         try {
             ConfigState.Sinks sinks = state.sinks();
@@ -2091,8 +2118,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     }
 
     /**
-     * Rebuilds the Config Control destination status lines when export is active and the operator
-     * changes sink selection or paths live in the panel.
+     * Rebuilds the running destination status after an accepted live source or field change.
      *
      * <p>Startup and Stop phases keep their own phased status text and are not overwritten.</p>
      */
@@ -3185,6 +3211,51 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         importPinnedCertificateButton.setEnabled(openSearchSelected
                 && isHttpsEndpoint(openSearchUrlField)
                 && ConfigState.OPEN_SEARCH_TLS_PINNED.equals(selectedTlsMode()));
+        importOpenSearchAmazonPinnedCertificateButton.setEnabled(amazonSelected
+                && isHttpsEndpoint(openSearchAmazonUrlField)
+                && ConfigState.OPEN_SEARCH_TLS_PINNED.equals(selectedTlsMode(openSearchAmazonTlsModeCombo)));
+        importElasticsearchPinnedCertificateButton.setEnabled(elasticSearchSelected
+                && isHttpsEndpoint(elasticSearchUrlField)
+                && ConfigState.OPEN_SEARCH_TLS_PINNED.equals(selectedTlsMode(elasticSearchTlsModeCombo)));
+        boolean locked = RuntimeConfig.areDestinationsLocked();
+        indexNameBaseTemplateField.setEnabled(!locked);
+        if (locked && destinationPanel != null) disableDestinationInputs(destinationPanel);
+    }
+
+    /** Keeps disabled inputs distinct from readable headings, help and connection status. */
+    private static void disableDestinationInputs(Component component) {
+        if (component instanceof javax.swing.AbstractButton || component instanceof JTextField
+                || component instanceof JComboBox<?>) component.setEnabled(false);
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) disableDestinationInputs(child);
+        }
+    }
+
+    /** Registers one reversible lifecycle observer; all Swing updates remain on the EDT. */
+    private void registerDestinationLifecycleListener() {
+        if (destinationLifecycleListener == null) destinationLifecycleListener = this::refreshDestinationAvailability;
+        RuntimeConfig.registerTrafficGateListener(destinationLifecycleListener);
+        refreshDestinationAvailability();
+    }
+
+    private void refreshDestinationAvailability() {
+        runOnEdt(() -> {
+            if (closedForUnload.get()) return;
+            boolean locked = RuntimeConfig.areDestinationsLocked();
+            if (!locked && destinationsLocked && destinationPanel != null) {
+                setEnabledRecursively(destinationPanel, true);
+            }
+            destinationsLocked = locked;
+            refreshEnabledStates();
+            refreshConfigImportAvailability(this, !locked);
+        });
+    }
+
+    private static void refreshConfigImportAvailability(Component component, boolean enabled) {
+        if ("control.import".equals(component.getName())) component.setEnabled(enabled);
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) refreshConfigImportAvailability(child, enabled);
+        }
     }
 
     private void applySearchDestinationSelection() {
@@ -3559,6 +3630,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         return Tooltips.htmlRaw(
                 "<b>Index Base Name</b>",
                 "Shared base used to derive all search database index names and file basenames.",
+                ConfigDestinationPanel.DESTINATION_LOCK_HINT,
                 "Enter only the shared base. Fixed suffixes are appended automatically:",
                 "&nbsp;&nbsp;<code>-exporter</code>, <code>-findings</code>, <code>-settings</code>, <code>-sitemap</code>, <code>-traffic</code>",
                 "",
@@ -3951,6 +4023,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      * {@link ConfigController#importConfigAsync(java.nio.file.Path)}.</p>
      */
     private void importConfig() {
+        if (RuntimeConfig.areDestinationsLocked()) return;
         JFileChooser chooser = new JFileChooser();
         chooser.setDialogTitle("Import Config");
         chooser.setFileFilter(new FileNameExtensionFilter("JSON files (*.json)", "json"));
@@ -4271,6 +4344,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
             }
         }
         if (configurationChangeLogTimer != null) configurationChangeLogTimer.stop();
+        RuntimeConfig.unregisterTrafficGateListener(destinationLifecycleListener);
         ConfigController current = controller;
         controller = null;
         if (current != null) {
@@ -4288,6 +4362,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      */
     @Override
     public void removeNotify() {
+        RuntimeConfig.unregisterTrafficGateListener(destinationLifecycleListener);
         if (configurationChangeLogTimer != null) configurationChangeLogTimer.stop();
         ConfigController current = controller;
         controller = null;
@@ -4311,6 +4386,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         this.unloadLock = new Object();
         this.controller = new ConfigController(this);
         ControlStatusBridge.register(this::onControlStatus);
+        refreshDestinationAvailability();
     }
 
 }

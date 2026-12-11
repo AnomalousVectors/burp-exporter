@@ -36,6 +36,101 @@ import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionStatus;
 import ai.anomalousvectors.tools.burp.utils.search.TlsPinTestSupport;
 
 class ConfigControllerLifecycleTest {
+    @Test
+    void idleControllerDoesNotRetainItsUiThroughRuntimeObservers() {
+        java.util.List<?> listeners = ai.anomalousvectors.tools.burp.testutils.Reflect.getStatic(
+                RuntimeConfig.class, "trafficGateListeners", java.util.List.class);
+        int before = listeners.size();
+        try (var controller = new ConfigController(new TestUi())) {
+            assertThat(listeners).hasSize(before);
+            controller.cancelCertificateImports();
+            assertThat(listeners).hasSize(before);
+        }
+        assertThat(listeners).hasSize(before);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"configuration", "certificate", "connection"})
+    void startFencesPendingDestinationWorkEvenAfterStop(String operation) throws Exception {
+        ConfigState.State previous = RuntimeConfig.getState();
+        RuntimeConfig.resetExportRunForTests();
+        TestUi ui = new TestUi();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+        ConfigController controller = new ConfigController(ui, executor,
+                path -> {
+                    started.countDown();
+                    awaitIgnoringInterrupt(release);
+                    return emptyImport(previous);
+                }, (path, json, replacement) -> { }, settings -> {
+                    started.countDown();
+                    awaitIgnoringInterrupt(release);
+                    return connectionStatus("stale");
+                }, path -> {
+                    started.countDown();
+                    awaitIgnoringInterrupt(release);
+                    return TlsPinTestSupport.certificate("stale");
+                });
+        var previousPin = ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore.loadPinnedTlsCertificate();
+        try {
+            switch (operation) {
+                case "configuration" -> controller.importConfigAsync(Path.of("stale.json"));
+                case "certificate" -> controller.importPinnedCertificateAsync(
+                        ConfigState.SearchDestination.OPEN_SEARCH, Path.of("stale.pem"));
+                case "connection" -> controller.testConnectionAsync("https://fixture.example");
+                default -> throw new IllegalArgumentException(operation);
+            }
+            assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+            SwingUtilities.invokeAndWait(RuntimeConfig::beginExportStart);
+            SwingUtilities.invokeAndWait(() -> RuntimeConfig.setExportRunning(false));
+            release.countDown();
+            awaitWorkerCompletions(executor);
+            assertThat(ui.importedStates).isEmpty();
+            assertThat(ui.databaseUpdates).isEmpty();
+            assertThat(ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore.loadPinnedTlsCertificate())
+                    .isSameAs(previousPin);
+        } finally {
+            release.countDown();
+            controller.close();
+            awaitWorkerCompletions(executor);
+            RuntimeConfig.resetExportRunForTests();
+            RuntimeConfig.updateState(previous);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"starting", "running", "stopping"})
+    void lockedDestinationsRejectNewImportsAndConnectionTests(String phase) throws Exception {
+        RuntimeConfig.resetExportRunForTests();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        ConfigController controller = new ConfigController(new TestUi(), executor,
+                path -> { calls.incrementAndGet(); return emptyImport(RuntimeConfig.getState()); },
+                (path, json, replacement) -> { },
+                settings -> { calls.incrementAndGet(); return connectionStatus("unused"); },
+                path -> { calls.incrementAndGet(); return TlsPinTestSupport.certificate("unused"); });
+        try {
+            RuntimeConfig.beginExportStart();
+            if (!phase.equals("starting")) RuntimeConfig.setExportStarting(false);
+            if (phase.equals("stopping")) {
+                RuntimeConfig.setExportStopping(true);
+                RuntimeConfig.setExportRunning(false);
+            }
+            controller.importConfigAsync(Path.of("unused.json"));
+            for (var destination : ConfigState.SearchDestination.values()) {
+                controller.importPinnedCertificateAsync(destination, Path.of("unused.pem"));
+                controller.testConnectionAsync(destination, "https://fixture.example");
+            }
+            awaitWorkerCompletions(executor);
+            assertThat(calls).hasValue(0);
+        } finally {
+            controller.close();
+            awaitWorkerCompletions(executor);
+            RuntimeConfig.resetExportRunForTests();
+        }
+    }
+
 
     @Test
     void queuedConnectionProbeUsesTheCredentialsCapturedAtSubmission() throws Exception {

@@ -70,8 +70,8 @@ class ConfigPanelIntegerValidationTest {
                 assertThat(RuntimeConfig.currentExportRunToken()).isSameAs(run);
                 webSockets.verify(ProxyWebSocketLiveHandler::clearRunState, never());
 
-                get(panel, "filePathField", JTextField.class).setText("/path/to/directory/changed");
-                assertThat(RuntimeConfig.getState().sinks().filesPath()).endsWith("/changed");
+                get(panel, "sitemapCheckbox", JCheckBox.class).doClick(0);
+                assertThat(RuntimeConfig.getState().dataSources()).contains("sitemap");
                 assertThat(value(RuntimeConfig.getState(), disk)).isEqualTo(disk ? 42 : 120);
                 webSockets.verify(ProxyWebSocketLiveHandler::clearRunState, atLeastOnce());
 
@@ -82,9 +82,15 @@ class ConfigPanelIntegerValidationTest {
                     throw new AssertionError(failure);
                 }
                 input.setText(disk ? "43" : "121");
-                assertThat(value(RuntimeConfig.getState(), disk)).isEqualTo(disk ? 43 : 121);
+                assertThat(value(RuntimeConfig.getState(), disk)).isEqualTo(disk ? 42 : 121);
                 assertThat(indicator(disk).isVisible()).isFalse();
                 assertThat(RuntimeConfig.currentExportRunToken()).isSameAs(run);
+                if (disk) {
+                    assertThat(input.isEnabled()).isFalse();
+                    RuntimeConfig.setExportRunning(false);
+                    call(panel, "updateRuntimeConfig");
+                    assertThat(value(RuntimeConfig.getState(), true)).isEqualTo(43);
+                }
             }
         });
     }

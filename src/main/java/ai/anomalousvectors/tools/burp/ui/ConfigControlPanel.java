@@ -254,6 +254,7 @@ public final class ConfigControlPanel {
         root.add(header, "gapbottom 6");
 
         JButton importBtn = new Tooltips.HtmlButton("Import Config");
+        importBtn.setName("control.import");
         JButton exportBtn = new Tooltips.HtmlButton("Export Config");
 
         JButton startStopBtn = new Tooltips.HtmlButton(runningButtonLabel(RuntimeConfig.isExportRunning()));

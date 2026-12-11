@@ -123,10 +123,9 @@ class ConfigPanelConfigurationApplicationTest {
                 assertThat(RuntimeConfig.getState().trafficToolTypes()).doesNotContain("proxy");
                 proxy.doClick(0);
                 assertThat(RuntimeConfig.getState().trafficToolTypes()).contains("proxy");
-                JTextField path = get(panel, "filePathField", JTextField.class);
-                path.setText("/path/to/directory/changed");
+                assertThat(get(panel, "filePathField", JTextField.class).isEnabled()).isFalse();
                 assertThat(ConfigJsonMapper.build(RuntimeConfig.getState()))
-                        .contains("/path/to/directory/changed");
+                        .contains("/path/to/directory/before");
                 assertThat(get(panel, "controlStatus", JTextArea.class).getText())
                         .contains("Configuration changes applied.");
             });
@@ -150,7 +149,7 @@ class ConfigPanelConfigurationApplicationTest {
             assertThat(get(panel, "configurationChangeLogTimer")).isNull();
             assertThat(get(panel, "controlStatus", JTextArea.class).getText())
                     .doesNotContain("Configuration changes applied.");
-            get(panel, "filePathField", JTextField.class).setText("/path/to/directory/changed");
+            get(panel, "trafficProxyCheckbox", JCheckBox.class).doClick(0);
             RuntimeConfig.setExportRunning(false);
             RuntimeConfig.setExportRunning(true);
             call(panel, "updateRuntimeConfig");
@@ -174,7 +173,7 @@ class ConfigPanelConfigurationApplicationTest {
                 panel.onImportResult(state("before", "openSearch"));
                 RuntimeConfig.setExportRunning(true);
                 RuntimeConfig.setExportStarting(false);
-                get(panel, "filePathField", JTextField.class).setText("/path/to/directory/changed");
+                get(panel, "trafficProxyCheckbox", JCheckBox.class).doClick(0);
                 Timer timer = get(panel, "configurationChangeLogTimer", Timer.class);
                 switch (transition) {
                     case "unload" -> panel.closeForUnload();

@@ -28,6 +28,8 @@ import net.miginfocom.swing.MigLayout;
  * Connection control and status.</p>
  */
 public final class ConfigDestinationPanel {
+    static final String DESTINATION_LOCK_HINT =
+            "Destination settings stay fixed during an export. Stop the export to change them.";
 
     /**
      * Shared MigLayout columns for destination label/value rows.
@@ -215,7 +217,9 @@ public final class ConfigDestinationPanel {
                         "<b>Destinations</b>",
                         "Choose where Burp Exporter writes selected sources.",
                         "Enable <b>Files</b>, one <b>Database</b> destination, or both.",
-                        "Database choices are Amazon OpenSearch, Elasticsearch, or OpenSearch (recommended)."));
+                        "Database choices are Amazon OpenSearch, Elasticsearch, or OpenSearch (recommended).",
+                        "", DESTINATION_LOCK_HINT));
+        header.setName("destinations.heading");
         header.setFont(header.getFont().deriveFont(Font.BOLD, 18f));
         panel.add(header, "gapbottom 6, wrap");
 

@@ -11,12 +11,12 @@ class RuntimeConfigDestinationGatingTest {
     private final ConfigState.State previous = RuntimeConfig.getState();
 
     private void restoreRuntimeState() {
-        RuntimeConfig.updateState(previous);
         // Start transition clears sticky mid-run destination / Stats retain flags.
         RuntimeConfig.setExportRunning(true);
         RuntimeConfig.setExportRunning(false);
         RuntimeConfig.setExportStarting(false);
         RuntimeConfig.setExportStopping(false);
+        RuntimeConfig.updateState(previous);
     }
 
     @Test
@@ -364,6 +364,12 @@ class RuntimeConfigDestinationGatingTest {
             RuntimeConfig.beginExportStopWorker(Thread.currentThread());
             RuntimeConfig.endExportStopWorker(Thread.currentThread());
             RuntimeConfig.setExportStopping(false);
+            assertThat(RuntimeConfig.getState().indexNameBaseTemplate()).isEqualTo("${now:yyyyMMdd}-tool-burp");
+            ConfigState.State stopped = RuntimeConfig.getState();
+            RuntimeConfig.updateState(new ConfigState.State(stopped.dataSources(), stopped.scopeType(),
+                    stopped.customEntries(), stopped.sinks(), stopped.settingsSub(), stopped.trafficToolTypes(),
+                    stopped.findingsSeverities(), stopped.exporterSubOptions(), stopped.exporterStatsIntervalSeconds(),
+                    "changed-base", stopped.enabledExportFieldsByIndex(), stopped.uiPreferences()));
             assertThat(RuntimeConfig.indexNameForKey("exporter")).isEqualTo("changed-base-exporter");
             assertThat(RuntimeConfig.indexNameForKey("traffic")).isEqualTo("changed-base-traffic");
         } finally {

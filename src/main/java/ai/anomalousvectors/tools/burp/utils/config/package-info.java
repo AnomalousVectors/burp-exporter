@@ -5,7 +5,9 @@
  * ({@link ai.anomalousvectors.tools.burp.utils.config.ConfigJsonMapper}), config key constants,
  * immutable configuration snapshots, session-only credential storage, and
  * {@link ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig} lifecycle coordination.
- * Runtime-state listeners execute synchronously on the thread that changes or registers state.
+ * Destination settings, index naming and credential publication are fixed from Start through
+ * completed Stop; source, scope and field selection remain live. Runtime-state listeners execute
+ * synchronously on the thread that changes or registers state.
  * Individual APIs document any stronger thread or EDT requirement.</p>
  *
  * <p>Import catalogs validate supported keys and edition capabilities. Field catalogs and

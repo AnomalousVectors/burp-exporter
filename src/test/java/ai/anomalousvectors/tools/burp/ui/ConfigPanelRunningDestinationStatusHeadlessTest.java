@@ -21,7 +21,7 @@ import ai.anomalousvectors.tools.burp.ui.controller.ConfigController;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 
 /**
- * Verifies Config Control status reflects live destination changes during an export run.
+ * Verifies destination controls remain fixed while live source selection stays available.
  */
 class ConfigPanelRunningDestinationStatusHeadlessTest {
 
@@ -34,7 +34,7 @@ class ConfigPanelRunningDestinationStatusHeadlessTest {
     }
 
     @Test
-    void toggling_destination_controls_updates_control_status_while_export_running() throws Exception {
+    void destinationsStayLockedThroughShutdownWithoutChangingRunningStatus() throws Exception {
         JCheckBox filesEnable = JCheckBox.class.cast(get(panel, "fileSinkCheckbox"));
         javax.swing.AbstractButton openSearch = javax.swing.AbstractButton.class.cast(get(panel, "openSearchSinkCheckbox"));
         javax.swing.AbstractButton aws = javax.swing.AbstractButton.class.cast(get(panel, "openSearchAmazonDestinationRadio"));
@@ -55,21 +55,27 @@ class ConfigPanelRunningDestinationStatusHeadlessTest {
                 .contains("Files: Running")
                 .contains("OpenSearch: Running");
 
-        SwingUtilities.invokeAndWait(aws::doClick);
-
-        assertThat(controlStatus.getText())
-                .contains("Files: Running")
-                .doesNotContain("\nOpenSearch:");
-
-        SwingUtilities.invokeAndWait(filesEnable::doClick);
-
-        assertThat(controlStatus.getText())
-                .doesNotContain("Files:")
-                .doesNotContain("\nOpenSearch:");
-
         SwingUtilities.invokeAndWait(() -> {
+            assertThat(filesEnable.isEnabled()).isFalse();
+            assertThat(aws.isEnabled()).isFalse();
+            assertThat(javax.swing.JTextField.class.cast(get(panel, "indexNameBaseTemplateField")).isEnabled()).isFalse();
+            assertThat(JCheckBox.class.cast(get(panel, "settingsCheckbox")).isEnabled()).isTrue();
+            assertThat(findByName(panel, "control.import", javax.swing.JButton.class).isEnabled()).isFalse();
+            javax.swing.JLabel heading = findByName(panel, "destinations.heading", javax.swing.JLabel.class);
+            assertThat(heading.isEnabled()).isTrue();
+            assertThat(heading.getToolTipText()).contains(ConfigDestinationPanel.DESTINATION_LOCK_HINT);
+            aws.doClick();
             filesEnable.doClick();
-            openSearch.doClick();
+            assertThat(filesEnable.isSelected()).isTrue();
+            assertThat(openSearch.isSelected()).isTrue();
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            assertThat(filesEnable.isEnabled()).isFalse();
+            RuntimeConfig.setExportStopping(false);
+            assertThat(filesEnable.isEnabled()).isTrue();
+            assertThat(aws.isEnabled()).isTrue();
+            assertThat(findByName(panel, "control.import", javax.swing.JButton.class).isEnabled()).isTrue();
+            assertThat(javax.swing.JTextField.class.cast(get(panel, "indexNameBaseTemplateField")).isEnabled()).isTrue();
         });
 
         assertThat(controlStatus.getText())
@@ -82,6 +88,7 @@ class ConfigPanelRunningDestinationStatusHeadlessTest {
         try {
             SwingUtilities.invokeAndWait(() -> {
                 ConfigPanel p = new ConfigPanel(new ConfigController(new NoopUi()));
+                p.addNotify();
                 if (p.getWidth() <= 0 || p.getHeight() <= 0) {
                     p.setSize(1000, 700);
                 }

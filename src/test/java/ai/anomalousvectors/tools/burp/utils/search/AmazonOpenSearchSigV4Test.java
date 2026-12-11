@@ -125,9 +125,9 @@ class AmazonOpenSearchSigV4Test {
         AmazonOpenSearchSigV4.closeProfileProvider();
         SecureCredentialStore.clearAwsStaticCredentials(
                 ConfigState.SearchDestination.OPEN_SEARCH_AMAZON.configKey());
-        RuntimeConfig.updateState(previous);
         RuntimeConfig.setExportRunning(false);
         RuntimeConfig.setExportStarting(false);
+        RuntimeConfig.updateState(previous);
     }
 
     @Test
@@ -424,7 +424,7 @@ class AmazonOpenSearchSigV4Test {
     }
 
     @Test
-    void profileContentsAndSelectionChangesRetireOldProvidersWithoutLosingRotation() throws Exception {
+    void profileContentsRotateWithinRunButSelectionChangesWaitUntilRestart() throws Exception {
         Path file = TestPathSupport.createFile("aws-cache-rotation", ".credentials");
         Files.writeString(file, "[test-profile]\naws_access_key_id = first\naws_secret_access_key = secret\n");
         prepareProfileAmazonRuntime(file);
@@ -436,6 +436,10 @@ class AmazonOpenSearchSigV4Test {
             Path other = TestPathSupport.createFile("aws-cache-other", ".credentials");
             Files.writeString(other, "[test-profile]\naws_access_key_id = other\naws_secret_access_key = secret\n");
             prepareProfileAmazonRuntime(other);
+            assertThat(signProfile()).contains("Credential=second/");
+            RuntimeConfig.setExportRunning(false);
+            prepareProfileAmazonRuntime(other);
+            RuntimeConfig.setExportRunning(true);
             assertThat(signProfile()).contains("Credential=other/");
             Files.writeString(other, "[different-profile]\naws_access_key_id = wrong\naws_secret_access_key = secret\n");
             assertThatThrownBy(AmazonOpenSearchSigV4Test::signProfile).isInstanceOf(IllegalStateException.class);
