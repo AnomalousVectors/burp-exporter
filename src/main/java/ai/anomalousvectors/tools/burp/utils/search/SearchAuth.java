@@ -341,8 +341,9 @@ public final class SearchAuth {
     /**
      * Returns a cache-safe discriminator that never includes raw secret values.
      *
-     * <p>Secret fields are represented by one-way fingerprints. Certificate and key paths remain
-     * visible in the result, so it is suitable for internal cache keys but not operator logs.</p>
+     * <p>Credentials and certificate paths are represented by one-way fingerprints. Each
+     * certificate field is fingerprinted separately so path contents cannot shift field boundaries.
+     * The result is for internal cache partitioning, not operator logs.</p>
      *
      * @return stable discriminator for transport-cache partitioning
      */
@@ -352,7 +353,7 @@ public final class SearchAuth {
             case BASIC -> "auth=basic:" + fingerprint(username + ":" + password);
             case API_KEY -> "auth=apikey:" + fingerprint(token);
             case BEARER_TOKEN -> "auth=bearer:" + fingerprint(token);
-            case CERTIFICATE -> "auth=certificate:" + certificatePath + "|" + keyPath
+            case CERTIFICATE -> "auth=certificate:" + fingerprint(certificatePath) + "|" + fingerprint(keyPath)
                     + "|pass=" + fingerprint(keyPassphrase);
         };
     }

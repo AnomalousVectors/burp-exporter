@@ -185,6 +185,35 @@ class SearchConnectionSettingsTest {
                 Stream.of("classic", "async", "sdk").map(transport -> Arguments.of(destination, transport)));
     }
 
+    @ParameterizedTest
+    @MethodSource("certificateTransports")
+    void certificatePathBoundariesPartitionCachedClients(ConfigState.SearchDestination destination, String transport)
+            throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            // HTTP isolates cache identity from file loading, including paths invalid on Windows.
+            var first = SearchConnectionSettings.capture(destination, fixture.firstUrl(),
+                    SearchAuth.certificate("client.pem|branch", "key.pem", ""));
+            var second = SearchConnectionSettings.capture(destination, fixture.firstUrl(),
+                    SearchAuth.certificate("client.pem", "branch|key.pem", ""));
+            Object firstClient = client(transport, first);
+            Object secondClient = client(transport, second);
+
+            assertThat(secondClient).isNotSameAs(firstClient);
+            assertThat(client(transport, first)).isSameAs(firstClient);
+            assertThat(client(transport, second)).isSameAs(secondClient);
+            SearchConnector.closeAll();
+            assertThat(client(transport, first)).isNotSameAs(firstClient);
+            assertThat(client(transport, second)).isNotSameAs(secondClient);
+            assertThat(fixture.firstRequests).isEmpty();
+        }
+    }
+
+    private static Stream<Arguments> certificateTransports() {
+        return Stream.of(ConfigState.SearchDestination.OPEN_SEARCH, ConfigState.SearchDestination.ELASTICSEARCH)
+                .flatMap(destination -> Stream.of("classic", "async", "sdk")
+                        .map(transport -> Arguments.of(destination, transport)));
+    }
+
     private static Object client(String transport, SearchConnectionSettings settings) {
         return switch (transport) {
             case "classic" -> SearchConnector.getClassicHttpClient(settings);

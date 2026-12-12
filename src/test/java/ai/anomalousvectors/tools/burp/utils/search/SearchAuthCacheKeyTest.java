@@ -62,6 +62,30 @@ class SearchAuthCacheKeyTest {
         assertThat(first).doesNotContain("same-secret");
     }
 
+    @Test
+    void certificateCacheKey_preservesPathBoundariesContainingSeparators() {
+        assertSecretSeparated(
+                SearchAuth.certificate("client.pem|branch", "key.pem", ""),
+                SearchAuth.certificate("client.pem", "branch|key.pem", ""),
+                "client.pem",
+                "key.pem");
+        assertSecretSeparated(
+                SearchAuth.certificate("client.pem|", "|key.pem", " pass=secret| "),
+                SearchAuth.certificate("client.pem", "||key.pem", " pass=secret| "),
+                "client.pem",
+                " pass=secret| ");
+    }
+
+    @Test
+    void certificateCacheKey_distinguishesEachFieldAndPreservesOpaquePassphrases() {
+        String baseline = SearchAuth.certificate("client.pem", "key.pem", "secret").cacheKey();
+
+        assertThat(SearchAuth.certificate("other.pem", "key.pem", "secret").cacheKey()).isNotEqualTo(baseline);
+        assertThat(SearchAuth.certificate("client.pem", "other.pem", "secret").cacheKey()).isNotEqualTo(baseline);
+        assertThat(SearchAuth.certificate("client.pem", "key.pem", " secret ").cacheKey()).isNotEqualTo(baseline);
+        assertThat(SearchAuth.certificate(" client.pem ", " key.pem ", "secret").cacheKey()).isEqualTo(baseline);
+    }
+
     private static void assertSecretSeparated(
             SearchAuth first,
             SearchAuth second,
