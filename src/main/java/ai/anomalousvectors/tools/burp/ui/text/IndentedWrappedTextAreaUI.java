@@ -10,8 +10,16 @@ import javax.swing.text.View;
  */
 public final class IndentedWrappedTextAreaUI extends BasicTextAreaUI {
 
+    /**
+     * Creates a root or logical-line view with consistent continuation geometry.
+     *
+     * <p>Caller must invoke on the EDT.</p>
+     *
+     * @param elem plain document element represented by the view
+     * @return a wrapping root or its plain-text logical line
+     */
     @Override
     public View create(Element elem) {
-        return new IndentedWrappedPlainView(elem);
+        return IndentedWrappedPlainView.create(elem);
     }
 }

@@ -193,10 +193,9 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
         setPreferredSize(new Dimension(1200, 600));
 
         // Editor + renderer (JTextArea for reliable line wrap; no horizontal scroll bar; continuation indent on wrap)
-        logTextPane = new JTextArea();
+        logTextPane = new LogTextArea();
         logTextPane.setLineWrap(true);
         logTextPane.setWrapStyleWord(true);
-        logTextPane.setUI(new IndentedWrappedTextAreaUI());
         logTextPane.setEditable(false);
         logTextPane.setFont(new Font("Monospaced", Font.PLAIN, 12));
         logTextPane.setBackground(UIManager.getColor("TextArea.background"));
@@ -1170,5 +1169,32 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
         menu.add(copyLine);
         menu.add(copyAll);
         return menu;
+    }
+
+    /** Keeps wrapping and search highlights owned by the log across look-and-feel updates. */
+    private static final class LogTextArea extends JTextArea {
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        private LogTextArea() {
+            // Swing replaces UIResource caret/highlighter state during refresh. Keep selection,
+            // the explicit caret-update policy, and active search matches owned by this view.
+            DefaultCaret caret = new DefaultCaret();
+            caret.setBlinkRate(getCaret().getBlinkRate());
+            setCaret(caret);
+            setHighlighter(new DefaultHighlighter());
+        }
+
+        /**
+         * Refreshes Swing defaults and restores the continuation-indent view.
+         *
+         * <p>Caller must invoke on the EDT. The document and explicitly owned highlighter remain
+         * attached; no log events or search results are rebuilt.</p>
+         */
+        @Override
+        public void updateUI() {
+            super.updateUI();
+            setUI(new IndentedWrappedTextAreaUI());
+        }
     }
 }

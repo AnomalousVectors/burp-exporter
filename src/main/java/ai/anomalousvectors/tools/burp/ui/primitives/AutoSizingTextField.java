@@ -63,11 +63,6 @@ public final class AutoSizingTextField extends JTextField {
      *
      * @return preferred dimension reflecting current text width
      */
-    /**
-     * Creates this field's HTML-enabled tooltip.
-     *
-     * @return tooltip owned by this text field
-     */
     @Override
     public Dimension getPreferredSize() {
         FontMetrics fm = getFontMetrics(getFont());
@@ -77,6 +72,11 @@ public final class AutoSizingTextField extends JTextField {
         return new Dimension(w, height);
     }
 
+    /**
+     * Creates this field's HTML-enabled tooltip.
+     *
+     * @return tooltip owned by this text field
+     */
     @Override
     public JToolTip createToolTip() {
         return Tooltips.createHtmlToolTip(this);
