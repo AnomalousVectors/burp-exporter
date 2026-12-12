@@ -23,9 +23,12 @@ Thanks for your interest in contributing.
 
 For Gradle commands, static analysis checks, and local vs CI OpenSearch integration test notes, see the repository wiki [Contributor Guide](https://github.com/AnomalousVectors/burp-exporter/wiki/Contributor-Guide).
 
-- For code changes, run the full test and build from the repository root:
-  - Add opensearch.url to your host file and point to your configured OpenSearch instance.
-  - Run `./gradlew clean build -POPENSEARCH_USER=admin "-POPENSEARCH_PASSWORD=<yourPassword>"` (on Windows, replace `./gradlew` with `.\gradlew.bat`).
+- Run the quality checks in the Wiki Contributor Guide and the applicable build from the repository root. On Windows, replace `./gradlew` with `.\gradlew.bat`.
+- Without a test cluster, run `./gradlew --no-daemon clean build -PexcludeIntegration`. This runs CI/unit and packaged-JAR checks, excluding integration-tagged tests; it does not replace applicable database integration testing.
+- For changes affecting database export or shared export behavior, also run the full OpenSearch integration suite:
+  - Map `opensearch.url` to a disposable test cluster. Tests can delete indexes whose names begin with `tool-burp`; do not use valuable exported data.
+  - Run `./gradlew clean build "-POPENSEARCH_USER=<user>" "-POPENSEARCH_PASSWORD=<password>"`.
+- State which checks ran and identify excluded or skipped tests in the PR
 - Ensure the extension loads in Burp Suite without errors
 - Validate UI changes visually
 - Include reproduction steps for bug fixes where applicable
