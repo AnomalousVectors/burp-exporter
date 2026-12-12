@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import javax.swing.SwingUtilities;
 
@@ -224,6 +227,33 @@ class StatsClipboardSnapshotTest {
         assertThat(reasons.path("capture_capacity").asLong()).isEqualTo(9L);
         assertThat(reasons.path("preparation_failed").asLong()).isEqualTo(11L);
         assertThat(reasons.path("spill_failure_reject_new").asLong()).isEqualTo(13L);
+    }
+
+    @Test
+    void clipboardAndStopSummaryKeepIndependentMapsDuringConcurrentCollection() throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var clipboard = workers.submit(() -> {
+                if (!start.await(5, TimeUnit.SECONDS)) throw new AssertionError("Collection was not released");
+                return StatsClipboardSnapshot.buildClipboardText();
+            });
+            var summary = workers.submit(() -> {
+                if (!start.await(5, TimeUnit.SECONDS)) throw new AssertionError("Collection was not released");
+                StatsClipboardSnapshot.logSessionStopSummary();
+                return true;
+            });
+            start.countDown();
+            assertThat(clipboard.get(5, TimeUnit.SECONDS)).contains("File Counts", "Database Counts",
+                    "Traffic\t101", "Traffic\t100", "\nProcess\n", "Mis-gate Suspects: 1");
+            assertThat(summary.get(5, TimeUnit.SECONDS)).isTrue();
+        }
+        SwingUtilities.invokeAndWait(() -> {});
+        assertThat(infoMessages).hasSize(2);
+        var payload = JsonMapper.builderWithJackson2Defaults().build().readTree(
+                infoMessages.get(1).substring("[Stats] Session stop ".length()));
+        assertThat(payload.path("kind").asString()).isEqualTo("misc_stats");
+        assertThat(payload.path("sections").path("Parameter Integrity").path("Mis-gate Suspects").asString())
+                .isEqualTo("1");
     }
 
 }

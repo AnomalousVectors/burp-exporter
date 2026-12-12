@@ -6,12 +6,9 @@ import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FontMetrics;
-import java.awt.HeadlessException;
 import java.awt.Insets;
 import java.awt.Point;
 import java.awt.Rectangle;
-import java.awt.Toolkit;
-import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
 import java.awt.event.HierarchyEvent;
 import java.awt.event.HierarchyListener;
@@ -27,6 +24,7 @@ import java.util.prefs.Preferences;
 import java.util.regex.Pattern;
 
 import javax.swing.AbstractAction;
+import javax.swing.Action;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -46,6 +44,7 @@ import javax.swing.JViewport;
 import javax.swing.event.DocumentListener;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.DefaultCaret;
+import javax.swing.text.DefaultEditorKit;
 import javax.swing.text.DefaultHighlighter;
 import javax.swing.text.Highlighter.HighlightPainter;
 
@@ -78,6 +77,9 @@ import net.miginfocom.swing.MigLayout;
  *
  * <p><strong>Threading:</strong> All UI mutations occur on the EDT. Logger coalesces, bounds, and
  * time-slices callbacks so sustained logging cannot monopolize Swing event delivery.</p>
+ *
+ * <p>Renderers, clipboard actions and listener bindings are transient runtime owners. Construct a
+ * new view rather than restoring these bindings through Java serialization.</p>
  */
 public final class LogPanel extends JPanel implements Logger.ReplayableLogListener, Scrollable {
 
@@ -109,6 +111,11 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
     // Editor and renderer (JTextArea for reliable line wrap; no horizontal scroll)
     private final JTextArea logTextPane;
     private final transient LogRenderer renderer;
+    /** Toolbar, menu and keyboard Copy actions share one view lifetime and delivery lane. */
+    private final transient ClipboardCopy.Scope clipboardCopies;
+    private final transient Action copySelectedAction;
+    private final transient Action copyLineAction;
+    private final transient Action copyAllAction;
 
     // Controls
     private final JComboBox<String> levelCombo;
@@ -193,6 +200,16 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
 
     /** Constructs and wires the UI. Caller must invoke on the EDT. */
     public LogPanel() {
+        this(new ClipboardCopy());
+    }
+
+    /** Creates a view on the EDT using the suite tab's shared clipboard owner. */
+    static LogPanel withClipboard(ClipboardCopy clipboard) {
+        return new LogPanel(clipboard);
+    }
+
+    private LogPanel(ClipboardCopy clipboard) {
+        clipboardCopies = clipboard.scope();
         setLayout(new BorderLayout());
         setPreferredSize(new Dimension(1200, 600));
 
@@ -259,7 +276,17 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
 
         JButton clearBtn = new Tooltips.HtmlButton("Clear");
         clearBtn.setName("log.clear");
+        Action copySelectionOrAllAction = copyAction("Copy",
+                Tooltips.html("Copy the selected text, or all visible log text when nothing is selected."), () -> {
+            String selected = logTextPane.getSelectedText();
+            return selected == null || selected.isEmpty() ? visibleLogText() : selected;
+        });
+        copySelectedAction = copyAction("Copy selection", "Copy only the selected log text", logTextPane::getSelectedText);
+        copyLineAction = copyAction("Copy current line", "Copy the logical line at the caret", this::currentLogLine);
+        copyAllAction = copyAction("Copy all", "Copy all visible log text", this::visibleLogText);
+        logTextPane.getActionMap().put(DefaultEditorKit.copyAction, copySelectedAction);
         JButton copyBtn = new Tooltips.HtmlButton("Copy");
+        copyBtn.setAction(copySelectionOrAllAction);
         copyBtn.setName("log.copy");
         ButtonStyles.normalize(searchPrevBtn);
         ButtonStyles.normalize(searchNextBtn);
@@ -419,7 +446,6 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
             Logger.internalTrace("LogPanel: cleared, matches reset");
         });
 
-        copyBtn.addActionListener(e -> copySelectionOrAll());
         // Regex indicators (✓/✖). Binder enforces fixed width and glyph-safe font.
         searchIndicatorBinding = RegexIndicatorBinder.bind(
                 searchField, searchRegexToggle, searchCaseToggle, true, searchRegexIndicator
@@ -453,6 +479,7 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
     @Override
     public void addNotify() {
         super.addNotify();
+        clipboardCopies.attach();
         // Reset visibility gating to a clean baseline. removeNotify() may have flipped
         // viewActive=false in response to a SHOWING_CHANGED event fired during teardown;
         // on re-add we want a fresh evaluation rather than carrying forward stale state.
@@ -562,6 +589,7 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
      */
     @Override
     public void removeNotify() {
+        clipboardCopies.detach();
         // Detach the hierarchy listener before super.removeNotify() so the SHOWING_CHANGED
         // event fired during teardown does not flip our visibility gating to "hidden" (which
         // would persist into the next addNotify() and silently defer log replay).
@@ -1102,74 +1130,33 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
         searchCountLabel.setText(idx1 + "/" + total);
     }
 
-    // ---- Copy/Save ----
-
-    /**
-     * Copies the current selection when present; otherwise copies the entire log.
-     */
-    private void copySelectionOrAll() {
-        String sel = logTextPane.getSelectedText();
-        if (sel != null && !sel.isEmpty()) {
-            Toolkit.getDefaultToolkit()
-                    .getSystemClipboard()
-                    .setContents(new StringSelection(sel), null);
-            return;
-        }
-        copyAll();
+    /** Captures only Swing state here; native clipboard delivery belongs to the shared worker. */
+    private Action copyAction(String label, String tooltip, java.util.concurrent.Callable<String> text) {
+        return clipboardCopies.action(label, tooltip, false, text, result -> {
+            if (result.failure() != null && RuntimeConfig.isExportRunActive(result.runToken())) {
+                Logger.internalDebug("LogPanel copy failed: " + DiagnosticText.exceptionMessage(result.failure()));
+            }
+        });
     }
 
-    /**
-     * Copies only the current selection to the system clipboard.
-     */
-    private void copySelection() {
-        String sel = logTextPane.getSelectedText();
-        if (sel == null || sel.isEmpty()) return;
-        Toolkit.getDefaultToolkit()
-                .getSystemClipboard()
-                .setContents(new StringSelection(sel), null);
+    private String visibleLogText() throws BadLocationException {
+        return logTextPane.getDocument().getText(0, logTextPane.getDocument().getLength());
     }
 
-    /**
-     * Copies the line at the caret position to the system clipboard.
-     */
-    private void copyCurrentLine() {
-        try {
-            int caret = logTextPane.getCaretPosition();
-            String text = logTextPane.getDocument().getText(0, logTextPane.getDocument().getLength());
-            int start = text.lastIndexOf('\n', Math.max(0, caret - 1)) + 1;
-            int end = text.indexOf('\n', caret);
-            if (end < 0) end = text.length();
-            String line = text.substring(start, end);
-            Toolkit.getDefaultToolkit()
-                    .getSystemClipboard()
-                    .setContents(new StringSelection(line), null);
-        } catch (BadLocationException | IllegalStateException | SecurityException | HeadlessException ex) {
-            Logger.internalDebug("LogPanel copy current line failed: " + DiagnosticText.exceptionMessage(ex));
-        }
-    }
-
-    /**
-     * Copies the entire log contents to the system clipboard.
-     */
-    private void copyAll() {
-        try {
-            String all = logTextPane.getDocument().getText(0, logTextPane.getDocument().getLength());
-            Toolkit.getDefaultToolkit()
-                    .getSystemClipboard()
-                    .setContents(new StringSelection(all), null);
-        } catch (BadLocationException | IllegalStateException | SecurityException | HeadlessException ex) {
-            Logger.internalDebug("LogPanel copy all failed: " + DiagnosticText.exceptionMessage(ex));
-        }
+    /** Reads the caret's logical line without first materializing the complete log document. */
+    private String currentLogLine() throws BadLocationException {
+        int line = logTextPane.getLineOfOffset(logTextPane.getCaretPosition());
+        int start = logTextPane.getLineStartOffset(line);
+        int end = logTextPane.getLineEndOffset(line);
+        String text = logTextPane.getDocument().getText(start, end - start);
+        return text.endsWith("\n") ? text.substring(0, text.length() - 1) : text;
     }
 
     private JPopupMenu buildContextMenu() {
         JPopupMenu menu = new JPopupMenu();
-        JMenuItem copySel = new JMenuItem("Copy selection");
-        JMenuItem copyLine = new JMenuItem("Copy current line");
-        JMenuItem copyAll = new JMenuItem("Copy all");
-        copySel.addActionListener(e -> copySelection());
-        copyLine.addActionListener(e -> copyCurrentLine());
-        copyAll.addActionListener(e -> copyAll());
+        JMenuItem copySel = new JMenuItem(copySelectedAction);
+        JMenuItem copyLine = new JMenuItem(copyLineAction);
+        JMenuItem copyAll = new JMenuItem(copyAllAction);
         menu.add(copySel);
         menu.add(copyLine);
         menu.add(copyAll);

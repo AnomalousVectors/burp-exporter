@@ -16,7 +16,8 @@
  * and typed state objects.</p>
  *
  * <p>Caller must construct and mutate Swing views on the EDT. Background owners perform
- * destination and filesystem work; immutable display snapshots and status callbacks carry
- * results back to the views. Pure formatting helpers do not require Swing access.</p>
+ * destination, filesystem and native clipboard work; immutable display snapshots and status callbacks carry
+ * results back to the views. Log and Stats share one bounded clipboard lane, with view-generation
+ * fencing on detach and owner retirement on unload. Pure formatting helpers do not require Swing access.</p>
  */
 package ai.anomalousvectors.tools.burp.ui;

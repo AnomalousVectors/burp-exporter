@@ -1,6 +1,9 @@
 package ai.anomalousvectors.tools.burp.ui;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
@@ -18,6 +21,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -28,6 +34,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Unit tests for {@link CardCopySupport}: TSV and section-text rendering and safe escaping.
  */
 class CardCopySupportTest {
+    private final ClipboardCopy clipboard = new ClipboardCopy(contents -> {});
+    private final ClipboardCopy.Scope copies = LogPanelTestHarness.onEdt(clipboard::scope);
+
+    @AfterEach
+    void closeClipboard() {
+        clipboard.close();
+    }
 
     @Test
     void tableToTsv_rendersHeaderAndRows() {
@@ -74,7 +87,7 @@ class CardCopySupportTest {
             p.add(new JLabel("body-row-2"));
             return p;
         });
-        onEdt(() -> CardCopySupport.attachCopyButton(card, "Misc Stats", () -> "payload"));
+        onEdt(() -> CardCopySupport.attachCopyButton(copies, card, "Misc Stats", () -> "payload"));
 
         Component first = card.getComponent(0);
         assertThat(first).isInstanceOf(JPanel.class);
@@ -100,7 +113,7 @@ class CardCopySupportTest {
             return p;
         });
 
-        onEdt(() -> CardCopySupport.attachCopyButton(card, "Index Counts", () -> "payload"));
+        onEdt(() -> CardCopySupport.attachCopyButton(copies, card, "Index Counts", () -> "payload"));
 
         BorderLayout bl = (BorderLayout) card.getLayout();
         Component north = bl.getLayoutComponent(BorderLayout.NORTH);
@@ -149,14 +162,61 @@ class CardCopySupportTest {
                 p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
                 return p;
             });
-            onEdt(() -> CardCopySupport.attachCopyButton(card, "Misc Stats", () -> "payload"));
+            onEdt(() -> CardCopySupport.attachCopyButton(copies, card, "Misc Stats", () -> "payload"));
             JButton copy = (JButton) onEdt(() -> findNamed(card, "copy.Misc Stats"));
             onEdt(() -> copy.getActionListeners()[0].actionPerformed(new ActionEvent(copy, 0, "copy")));
+            assertThat(LogPanelTestHarness.waitFor(() -> LogPanelTestHarness.onEdt(copy::isEnabled), 5_000)).isTrue();
             assertThat(infoMessages).noneMatch(line -> line.contains("[StatsPanel]"));
         } finally {
             Logger.unregisterListener(listener);
             Logger.resetState();
             RuntimeConfig.setExportRunning(false);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void copyCompletionLogsOnlyForItsStillActiveRun(boolean restart) throws Exception {
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ClipboardCopy owner = new ClipboardCopy(contents -> {
+            writing.countDown();
+            try {
+                if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Copy was not released");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        });
+        List<String> messages = new CopyOnWriteArrayList<>();
+        Logger.LogListener listener = (level, message) -> {
+            if (message.contains("[StatsPanel]")) messages.add(level + " " + message);
+        };
+        Logger.resetState();
+        Logger.registerListener(listener);
+        RuntimeConfig.setExportRunning(true);
+        try {
+            JButton copy = onEdt(() -> {
+                JPanel toolbar = CardCopySupport.buildCopyOnlyToolbar(owner.scope(), "snapshot tooltip", () -> "payload");
+                return (JButton) findNamed(toolbar, "copy.All Stats");
+            });
+            onEdt(() -> copy.doClick(0));
+            assertThat(writing.await(5, TimeUnit.SECONDS)).isTrue();
+            if (restart) {
+                RuntimeConfig.setExportRunning(false);
+                RuntimeConfig.setExportRunning(true);
+            }
+            release.countDown();
+            assertThat(LogPanelTestHarness.waitFor(() -> LogPanelTestHarness.onEdt(copy::isEnabled), 5_000)).isTrue();
+            if (restart) assertThat(messages).isEmpty();
+            else assertThat(messages).containsExactly("INFO [StatsPanel] Copied Stats to clipboard (7 chars).");
+            onEdt(() -> assertThat(copy.getToolTipText()).isEqualTo("snapshot tooltip"));
+        } finally {
+            release.countDown();
+            owner.close();
+            RuntimeConfig.setExportRunning(false);
+            Logger.unregisterListener(listener);
+            Logger.resetState();
         }
     }
 

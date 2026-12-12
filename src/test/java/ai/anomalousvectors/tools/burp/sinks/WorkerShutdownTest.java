@@ -71,6 +71,7 @@ class WorkerShutdownTest {
             Map.entry("sinks/SitemapIndexReporter.java", 1),
             Map.entry("sinks/TrafficExportQueue.java", 1),
             Map.entry("sinks/TrafficHttpHandlerSupport.java", 1),
+            Map.entry("ui/ClipboardCopy.java", 1),
             Map.entry("ui/ConfigPanel.java", 5),
             Map.entry("ui/controller/ConfigController.java", 2),
             Map.entry("ui/LogPanel.java", 1),
@@ -106,7 +107,12 @@ class WorkerShutdownTest {
      * immediate interruption plus generation-fenced callbacks; reattachment creates a new
      * controller. The raw Stop owner starts per Stop, is force-interrupted and joined for at most
      * one second on unload, and is replaced per run. The log forwarder is constructed once per
-     * extension load and receives the same bounded unload shutdown.</p>
+     * extension load and receives the same bounded unload shutdown. Clipboard delivery starts
+     * lazily on an admitted Copy action and keeps one shared lane across the Log and Stats views.
+     * Its idle thread expires, panel detachment fences the view generation, and suite-tab unload
+     * immediately interrupts and retires the executor without waiting for native clipboard I/O.
+     * ClipboardCopyTest covers blocked/non-cooperative preparation, stale completions and refusal
+     * to replace a busy owner; BurpExporterPanelTest exercises the actual unload entry point.</p>
      *
      * <p>Startup coordination, snapshot flush/dual-sink pools, and per-snapshot build pools are
      * run-token owned, cancelled on Stop/unload, bounded by the shared Stop/unload budget, and

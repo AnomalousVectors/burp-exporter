@@ -333,6 +333,8 @@ public final class StatsPanel extends JPanel {
     }
 
     private final Timer refreshTimer;
+    /** Clipboard actions follow this panel's attachment generation. */
+    private final transient ClipboardCopy.Scope clipboardCopies;
     /** Idle-cadence tick counter for {@link #refreshVisibleStats}; reset whenever export runs. */
     private long idleRefreshSkipCounter;
     private final TimeSeriesCollection docsPerSecondDataset;
@@ -613,6 +615,16 @@ public final class StatsPanel extends JPanel {
      * <p>Caller must invoke on the EDT.</p>
      */
     public StatsPanel() {
+        this(new ClipboardCopy());
+    }
+
+    /** Creates a view on the EDT using the suite tab's shared clipboard owner. */
+    static StatsPanel withClipboard(ClipboardCopy clipboard) {
+        return new StatsPanel(clipboard);
+    }
+
+    private StatsPanel(ClipboardCopy clipboard) {
+        clipboardCopies = clipboard.scope();
         setLayout(new BorderLayout());
         setPreferredSize(new Dimension(PANEL_BASE_WIDTH, PANEL_BASE_HEIGHT));
 
@@ -824,9 +836,11 @@ public final class StatsPanel extends JPanel {
         byIndexModel = new DefaultTableModel(
                 SinkCountTableSnapshot.databaseColumns().toArray(), 0);
         byIndexTable = createStatsTable(byIndexModel);
+        byIndexTable.getActionMap().put("copy", clipboardCopies.tableAction(byIndexTable));
         fileByIndexModel = new DefaultTableModel(
                 SinkCountTableSnapshot.fileColumns().toArray(), 0);
         fileByIndexTable = createStatsTable(fileByIndexModel);
+        fileByIndexTable.getActionMap().put("copy", clipboardCopies.tableAction(fileByIndexTable));
         applyColumnHeaderTooltips(byIndexTable, databaseCountsHeaderTooltips());
         applyColumnHeaderTooltips(fileByIndexTable, fileCountsHeaderTooltips());
 
@@ -844,6 +858,7 @@ public final class StatsPanel extends JPanel {
         lowerPanel.setLayout(new javax.swing.BoxLayout(lowerPanel, javax.swing.BoxLayout.Y_AXIS));
         lowerPanel.setOpaque(false);
         JPanel statsCopyToolbar = CardCopySupport.buildCopyOnlyToolbar(
+                clipboardCopies,
                 "Copy File Counts, Database Counts, and Misc Stats to the clipboard",
                 this::renderAllStatsForClipboard);
         lowerPanel.add(statsCopyToolbar);
@@ -3188,6 +3203,7 @@ public final class StatsPanel extends JPanel {
     @Override
     public void addNotify() {
         super.addNotify();
+        clipboardCopies.attach();
         refreshAppearance();
         RuntimeConfig.registerStateListener(runtimeStateListener);
         if (!refreshTimer.isRunning()) {
@@ -3205,6 +3221,7 @@ public final class StatsPanel extends JPanel {
      */
     @Override
     public void removeNotify() {
+        clipboardCopies.detach();
         if (refreshTimer.isRunning()) {
             refreshTimer.stop();
         }

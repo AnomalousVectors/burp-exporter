@@ -20,9 +20,6 @@ import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Insets;
 import java.awt.LayoutManager;
-import java.awt.Toolkit;
-import java.awt.datatransfer.Clipboard;
-import java.awt.datatransfer.StringSelection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -48,18 +45,21 @@ final class CardCopySupport {
     /**
      * Builds a right-aligned copy toolbar for a multi-card panel (for example all Stats cards).
      *
+     * <p>Caller must invoke on the EDT. The supplier runs on the clipboard worker and must not
+     * read Swing state.</p>
+     *
+     * @param copies owning view's clipboard lifetime
      * @param tooltip copy-button tooltip
      * @param textSupplier clipboard payload supplier
      * @return header row for placement above stacked stats cards
      */
-    static JPanel buildCopyOnlyToolbar(String tooltip, Supplier<String> textSupplier) {
+    static JPanel buildCopyOnlyToolbar(ClipboardCopy.Scope copies, String tooltip, Supplier<String> textSupplier) {
         JPanel header = new JPanel(new BorderLayout(8, 0));
         header.setName("statsCopyToolbar");
         header.setOpaque(false);
 
-        JButton copyButton = buildCopyButton("Stats", textSupplier);
+        JButton copyButton = buildCopyButton(copies, "Stats", tooltip, textSupplier, true);
         copyButton.setName("copy.All Stats");
-        copyButton.setToolTipText(tooltip);
 
         JPanel eastBox = new JPanel();
         eastBox.setOpaque(false);
@@ -86,11 +86,11 @@ final class CardCopySupport {
      *   <li>Other layouts: the header is added without position; visual placement may vary.</li>
      * </ul>
      *
-     * <p>{@code textSupplier} is invoked each time the button is pressed so the returned text
-     * always reflects the current state.</p>
+     * <p>Caller must invoke on the EDT. Each accepted action captures {@code textSupplier} on the
+     * EDT before the shared worker writes it to the clipboard.</p>
      */
-    static void attachCopyButton(JPanel card, String title, Supplier<String> textSupplier) {
-        JPanel header = buildHeader(title, textSupplier);
+    static void attachCopyButton(ClipboardCopy.Scope copies, JPanel card, String title, Supplier<String> textSupplier) {
+        JPanel header = buildHeader(copies, title, textSupplier);
         LayoutManager layout = card.getLayout();
         if (layout instanceof BoxLayout) {
             card.add(header, 0);
@@ -118,13 +118,14 @@ final class CardCopySupport {
         card.add(header);
     }
 
-    private static JPanel buildHeader(String title, Supplier<String> textSupplier) {
+    private static JPanel buildHeader(ClipboardCopy.Scope copies, String title, Supplier<String> textSupplier) {
         // The card's own TitledBorder renders the title; we intentionally do NOT repeat it here
         // so the Copy button sits alone on the right without a bold label duplicating the border.
         JPanel header = new JPanel(new BorderLayout(8, 0));
         header.setOpaque(false);
 
-        JButton copyButton = buildCopyButton(title, textSupplier);
+        JButton copyButton = buildCopyButton(copies, title, "Copy the contents of this card to the clipboard",
+                textSupplier, false);
         JPanel eastBox = new JPanel();
         eastBox.setOpaque(false);
         eastBox.setLayout(new BoxLayout(eastBox, BoxLayout.X_AXIS));
@@ -144,45 +145,36 @@ final class CardCopySupport {
         return header;
     }
 
-    private static JButton buildCopyButton(String title, Supplier<String> textSupplier) {
-        JButton copyButton = new JButton(COPY_LABEL);
+    private static JButton buildCopyButton(ClipboardCopy.Scope copies, String title, String tooltip,
+            Supplier<String> textSupplier, boolean backgroundText) {
+        JButton copyButton = new JButton(copies.action(COPY_LABEL, tooltip, backgroundText,
+                () -> java.util.Objects.requireNonNullElse(textSupplier.get(), ""),
+                result -> reportCopy(title, result)));
         copyButton.setName("copy." + title);
-        copyButton.setToolTipText("Copy the contents of this card to the clipboard");
         copyButton.setFocusable(false);
         copyButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         copyButton.setMargin(new Insets(1, 8, 1, 8));
         Font bodyFont = new JLabel().getFont().deriveFont(Font.PLAIN);
         copyButton.setFont(bodyFont);
         FontMetrics fm = copyButton.getFontMetrics(bodyFont);
-        int textWidth = fm.stringWidth(COPY_LABEL);
+        int textWidth = fm.stringWidth("Copying...");
         int buttonWidth = textWidth + 24;
         Dimension preferred = copyButton.getPreferredSize();
         int buttonHeight = Math.max(18, preferred.height - 4);
         Dimension fixed = new Dimension(buttonWidth, buttonHeight);
         copyButton.setPreferredSize(fixed);
         copyButton.setMinimumSize(fixed);
-        copyButton.addActionListener(e -> copyToClipboard(title, textSupplier));
         return copyButton;
     }
 
-    private static void copyToClipboard(String title, Supplier<String> textSupplier) {
-        try {
-            String payload = textSupplier.get();
-            if (payload == null) {
-                payload = "";
-            }
-            StringSelection selection = new StringSelection(payload);
-            Clipboard clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
-            clipboard.setContents(selection, selection);
-            if (RuntimeConfig.isExportRunning()) {
-                Logger.logInfoPanelOnly("[StatsPanel] Copied " + title + " to clipboard ("
-                        + payload.length() + " chars).");
-            }
-        } catch (RuntimeException ex) {
-            if (RuntimeConfig.isExportRunning()) {
-                Logger.logWarnPanelOnly("[StatsPanel] Copy failed for " + title + ": "
-                        + DiagnosticText.exceptionMessage(ex));
-            }
+    private static void reportCopy(String title, ClipboardCopy.Result result) {
+        if (!RuntimeConfig.isExportRunActive(result.runToken())) return;
+        if (result.failure() == null) {
+            Logger.logInfoPanelOnly("[StatsPanel] Copied " + title + " to clipboard ("
+                    + result.characters() + " chars).");
+        } else {
+            Logger.logWarnPanelOnly("[StatsPanel] Copy failed for " + title + ": "
+                    + DiagnosticText.exceptionMessage(result.failure()));
         }
     }
 

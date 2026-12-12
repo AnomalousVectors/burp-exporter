@@ -38,8 +38,8 @@ public final class StatsClipboardSnapshot {
     /**
      * Returns clipboard-equivalent text: File Counts, Database Counts, and Misc Stats sections.
      *
-     * <p>May run on the EDT or a background thread, provided no other method in this class is
-     * executing concurrently.</p>
+     * <p>Collects full process metrics and must run off the EDT. Safe for concurrent calls;
+     * each invocation owns its maps and samples thread-safe counters independently.</p>
      *
      * @return plain-text snapshot matching {@link StatsPanel} Copy output for enabled destinations
      */
@@ -66,8 +66,8 @@ public final class StatsClipboardSnapshot {
     /**
      * Logs session-final file and miscellaneous Stats after final exporter stats are pushed.
      *
-     * <p>May run on the Stop worker, provided no other method in this class is executing
-     * concurrently. Emits INFO lines to the Log panel; JSON encoding failures are converted to a
+     * <p>Runs off the EDT, normally on the Stop worker. Safe alongside clipboard snapshots.
+     * Emits INFO lines to the Log panel; JSON encoding failures are converted to a
      * WARN line and are not thrown.</p>
      */
     public static void logSessionStopSummary() {
