@@ -39,6 +39,8 @@ import javax.swing.SwingConstants;
 import javax.swing.JToolTip;
 import javax.swing.Timer;
 import javax.swing.UIManager;
+import javax.swing.SwingUtilities;
+import javax.swing.plaf.UIResource;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.JTableHeader;
@@ -154,10 +156,7 @@ public final class StatsPanel extends JPanel {
     private static final String DOMAIN_TIME_PATTERN = "HH:mm:ss";
     private static final int DOMAIN_TARGET_LABELS = 14;
     private static final int[] DOMAIN_CANDIDATE_SECONDS = new int[] { 1, 2, 3, 5, 6, 10, 12, 15, 20, 30, 60, 120, 300 };
-    private static final Font CARD_KEY_FONT = cardFont();
-    private static final Font CARD_VALUE_FONT = cardFont();
     private static final float CHART_LINE_STROKE_WIDTH = 1.5f;
-    private static final Color TEXT_FG = uiColor("Label.foreground", new Color(235, 235, 235));
     private static final int LEGEND_ICON_WIDTH = 28;
     private static final int LEGEND_ICON_HEIGHT = 14;
     /**
@@ -214,8 +213,8 @@ public final class StatsPanel extends JPanel {
             Shape markerShape,
             boolean markerFilled) {
 
-        private Color paint() {
-            return isDarkTheme() ? darkColor : lightColor;
+        private Color paint(boolean dark) {
+            return dark ? darkColor : lightColor;
         }
 
         private BasicStroke stroke(float width) {
@@ -349,6 +348,7 @@ public final class StatsPanel extends JPanel {
     private final JFreeChart fileKibChart;
     private final JFreeChart memoryChart;
     private final JPanel chartsPanel;
+    private final JPanel contentPanel;
     private final JPanel chartSectionsPanel;
     private final JPanel fileChartsSectionPanel;
     private final JPanel openSearchChartsSectionPanel;
@@ -461,9 +461,154 @@ public final class StatsPanel extends JPanel {
     private long previousSampleAtMs = -1;
     private int chartStyleIndex = 0;
     private final transient RuntimeConfig.StateListener runtimeStateListener;
+    private transient Appearance appearance = Appearance.read(null, null);
+    private transient boolean appearanceReady;
+    private transient boolean appearanceApplied;
+    private transient boolean appearanceRefreshQueued;
+
+    /** Effective Swing palette; explicit component overrides take precedence over UI defaults. */
+    private record Appearance(Color background, Color row, Color plot, Color grid, Color text,
+                              Color alternate, Font font) {
+        private static Appearance read(StatsPanel panel, JTable table) {
+            Color background = localValue(panel == null ? null : panel.getBackground(),
+                    uiColor("Panel.background", new Color(38, 38, 38)));
+            Color base = localValue(table == null ? null : table.getBackground(),
+                    uiColor("Table.background", background));
+            Color plot = base.equals(background) ? adjust(base, isDark(base) ? 6 : -6) : base;
+            Color grid = uiColor("Separator.foreground", adjust(plot, isDark(background) ? 28 : -28));
+            if (grid.equals(background)) grid = adjust(grid, isDark(background) ? 32 : -32);
+            Color text = localValue(table == null ? null : table.getForeground(),
+                    uiColor("Label.foreground", new Color(235, 235, 235)));
+            Font font = localValue(table == null ? null : table.getFont(), cardFont()).deriveFont(Font.PLAIN);
+            Color alternate = uiColor("Table.alternateRowColor", adjust(base, isDark(base) ? 8 : -8));
+            return new Appearance(background, base, plot, grid, text, alternate, font);
+        }
+
+        private static <T> T localValue(T componentValue, T defaultValue) {
+            return componentValue != null && !(componentValue instanceof UIResource) ? componentValue : defaultValue;
+        }
+    }
 
     /**
-     * Creates the Stats panel and starts the refresh timer.
+     * Refreshes owned chart presentation after Swing installs component defaults.
+     *
+     * <p>Caller must invoke on the EDT. Construction-time dispatch is ignored until charts exist;
+     * attached refreshes are coalesced until component-tree restyling completes.</p>
+     */
+    @Override
+    public void updateUI() {
+        super.updateUI();
+        if (appearanceReady) {
+            if (isDisplayable()) queueAppearanceRefresh();
+            else refreshAppearance();
+        }
+    }
+
+    private void queueAppearanceRefresh() {
+        if (!appearanceReady || !isDisplayable() || appearanceRefreshQueued) return;
+        appearanceRefreshQueued = true;
+        SwingUtilities.invokeLater(() -> {
+            appearanceRefreshQueued = false;
+            if (isDisplayable()) refreshAppearance();
+        });
+    }
+
+    /**
+     * Reconciles theme defaults without changing datasets, ranges, renderers or chart style.
+     *
+     * <p>Caller must invoke on the EDT. The existing timer also checks before its idle gate,
+     * covering defaults-only theme changes without global listeners or another timer.</p>
+     */
+    private void refreshAppearance() {
+        if (!appearanceReady) return;
+        Appearance next = Appearance.read(this, byIndexTable);
+        if (appearanceApplied && next.equals(appearance)) return;
+        appearance = next;
+        appearanceApplied = true;
+        contentPanel.setBackground(appearance.background());
+        chartsPanel.setBackground(appearance.background());
+        for (JPanel panel : List.of(fileDocsChartPanel, fileKibChartPanel,
+                openSearchDocsChartPanel, openSearchKibChartPanel, memoryChartPanel)) {
+            panel.setFont(appearance.font());
+            panel.setBackground(appearance.background());
+        }
+        for (JFreeChart chart : List.of(docsChart, kibChart, fileDocsChart, fileKibChart, memoryChart)) {
+            boolean notify = chart.isNotify();
+            chart.setNotify(false);
+            try {
+                chart.setBackgroundPaint(appearance.background());
+                XYPlot plot = chart.getXYPlot();
+                plot.setBackgroundPaint(appearance.plot());
+                plot.setDomainGridlinePaint(appearance.grid());
+                plot.setRangeGridlinePaint(appearance.grid());
+                plot.setOutlinePaint(appearance.grid());
+                for (ValueAxis axis : List.of(plot.getDomainAxis(), plot.getRangeAxis())) {
+                    axis.setLabelPaint(appearance.text());
+                    axis.setTickLabelPaint(appearance.text());
+                    axis.setAxisLinePaint(appearance.text());
+                    axis.setTickMarkPaint(appearance.text());
+                }
+                if (chart.getTitle() != null) chart.getTitle().setPaint(appearance.text());
+                if (chart.getLegend() != null) {
+                    chart.getLegend().setBackgroundPaint(appearance.background());
+                    chart.getLegend().setItemPaint(appearance.text());
+                }
+                applySeriesPaints((XYLineAndShapeRenderer) plot.getRenderer(), chart == memoryChart);
+                applyChartFonts(chart, chart == memoryChart, appearance.font());
+            } finally {
+                chart.setNotify(notify);
+            }
+        }
+        for (JPanel legend : List.of(sharedLegendPanel, memoryLegendPanel)) {
+            for (Component child : legend.getComponents()) {
+                child.setFont(appearance.font());
+                if (child instanceof JLabel) child.setForeground(appearance.text());
+            }
+            legend.repaint();
+        }
+        for (JLabel header : List.of(fileChartsSectionHeaderLabel, openSearchChartsSectionHeaderLabel)) {
+            header.setForeground(appearance.text());
+            header.setFont(appearance.font());
+        }
+        refreshMetricAppearance();
+        refreshOverviewStyles();
+        revalidate();
+        repaint();
+    }
+
+    private void refreshMetricAppearance() {
+        int keyWidth = 0;
+        for (List<Component> section : miscSectionComponents.values()) {
+            for (Component component : section) {
+                if (component instanceof JPanel row) {
+                    JLabel key = (JLabel) ((BorderLayout) row.getLayout()).getLayoutComponent(BorderLayout.WEST);
+                    keyWidth = Math.max(keyWidth, key.getFontMetrics(appearance.font()).stringWidth(key.getText()));
+                }
+            }
+        }
+        for (List<Component> section : miscSectionComponents.values()) {
+            for (Component component : section) {
+                if (component instanceof JLabel label) {
+                    label.setForeground(appearance.text());
+                    label.setFont(appearance.font().deriveFont(Font.BOLD));
+                } else if (component instanceof JPanel row) {
+                    int rowIndex = (Integer) row.getClientProperty("stats.rowIndex");
+                    row.setBackground(rowBackground(rowIndex));
+                    for (Component child : row.getComponents()) {
+                        child.setForeground(appearance.text());
+                        child.setFont(appearance.font());
+                    }
+                    JLabel key = (JLabel) ((BorderLayout) row.getLayout()).getLayoutComponent(BorderLayout.WEST);
+                    key.setPreferredSize(new Dimension(keyWidth, key.getFontMetrics(appearance.font()).getHeight()));
+                }
+                Dimension preferred = component.getPreferredSize();
+                component.setMaximumSize(new Dimension(Integer.MAX_VALUE, preferred.height));
+            }
+        }
+    }
+
+    /**
+     * Creates the Stats charts, dashboard and owned appearance hooks.
      *
      * <p>Caller must invoke on the EDT.</p>
      */
@@ -521,7 +666,7 @@ public final class StatsPanel extends JPanel {
         chartStyleIndex = Math.clamp(RuntimeConfig.statsChartStyle(), 1, CHART_STYLE_NAMES.length) - 1;
         applyChartStyles();
         refreshSharedLegendPanel();
-        JPanel contentPanel = new JPanel(new BorderLayout(0, 10));
+        contentPanel = new JPanel(new BorderLayout(0, 10));
         contentPanel.setBorder(BorderFactory.createEmptyBorder(6, 8, 8, 8));
         contentPanel.setBackground(UIManager.getColor("Panel.background"));
         contentPanel.add(chartsPanel, BorderLayout.NORTH);
@@ -714,11 +859,18 @@ public final class StatsPanel extends JPanel {
         refreshTimer = new Timer(REFRESH_INTERVAL_MS, e -> timerTick());
         refreshTimer.setRepeats(true);
 
+        appearanceReady = true;
+        for (String property : List.of("background", "foreground", "font")) {
+            addPropertyChangeListener(property, event -> queueAppearanceRefresh());
+            byIndexTable.addPropertyChangeListener(property, event -> queueAppearanceRefresh());
+        }
+        refreshAppearance();
         refreshVisibleStats();
         updateDashboardSectionSizing();
     }
 
     private void refreshVisibleStats() {
+        refreshAppearance();
         sampleRateSeries();
         refreshDashboard();
     }
@@ -738,6 +890,7 @@ public final class StatsPanel extends JPanel {
      * affected by the idle counter.</p>
      */
     private void timerTick() {
+        refreshAppearance();
         if (!RuntimeConfig.isExportRunning()) {
             long tick = idleRefreshSkipCounter++;
             if (tick % IDLE_REFRESH_SKIP_FACTOR != 0) {
@@ -763,16 +916,10 @@ public final class StatsPanel extends JPanel {
                 trafficQueueDocs, trafficQueueBytes, spillDocs, spillBytes, retryDocs, retryBytes);
 
         exportRunningValue.setText(exportRunning ? "Yes" : "No");
-        if (exportRunning) {
-            exportRunningValue.setForeground(SERIES_STYLES[0].paint());
-            exportRunningValue.setFont(CARD_VALUE_FONT.deriveFont(Font.BOLD));
-        } else {
-            applyCriticalOverviewStyle(exportRunningValue, true);
-        }
         long dbExportedBytes = ExportStats.getTotalExportedBytes();
         long fileExportedBytes = FileExportStats.getTotalExportedBytes();
-        exportedSizeValue.setForeground(TEXT_FG);
-        fileTotalExportedValue.setForeground(TEXT_FG);
+        exportedSizeValue.setForeground(appearance.text());
+        fileTotalExportedValue.setForeground(appearance.text());
         sharedBatchSizeValue.setText(formatWhole(BatchSizeController.getInstance().getCurrentBatchSize()));
         int proxyChunkTarget = ExportStats.getCurrentProxyHistoryChunkTarget();
         if (proxyChunkTarget >= 0) {
@@ -857,16 +1004,11 @@ public final class StatsPanel extends JPanel {
         bulkInFlightValue.setText(formatWhole(ExportStats.getBulkInFlight()));
         boolean softOutage = IndexingRetryCoordinator.getInstance().isSoftCapacityOutage();
         softOutageValue.setText(StatsPanelFormatters.formatSoftOutage(softOutage));
-        applyAttentionGaugeStyle(softOutageValue, softOutage);
-        boolean authorizationPaused =
-                IndexingRetryCoordinator.getInstance().isAuthorizationRecoveryPaused();
         authorizationRecoveryValue.setText(StatsPanelFormatters.formatAuthorizationRecovery());
-        applyAttentionGaugeStyle(authorizationRecoveryValue, authorizationPaused);
         ExportAdmissionController.SpillStatus spillStatus =
                 ai.anomalousvectors.tools.burp.sinks.TrafficExportQueue.currentSpillStatus();
         trafficSpillStatusValue.setText(StatsPanelFormatters.formatSpillStatus(spillStatus));
-        applyCriticalOverviewStyle(
-                trafficSpillStatusValue, spillStatus == ExportAdmissionController.SpillStatus.FULL);
+        refreshOverviewStyles();
         bulkByteBudgetValue.setText(
                 StatsPanelFormatters.formatBytesHuman(StatsPanelFormatters.displayedBulkByteBudget()));
         snapshotFlushCapValue.setText(formatWhole(StatsPanelFormatters.displayedSnapshotFlushCap()));
@@ -883,7 +1025,6 @@ public final class StatsPanel extends JPanel {
         supplementalRejectedValue.setText(formatWhole(ExportStats.getDocsSupplementalRejectedNonForm()));
         wireBodyDroppedEntriesValue.setText(formatWhole(ExportStats.getWireBodyParamsDroppedTotal()));
         applySystemMetrics(SystemMetrics.snapshot());
-        applyAllChartFonts();
 
         rebuildByIndexTable();
         rebuildFileByIndexTable();
@@ -892,6 +1033,21 @@ public final class StatsPanel extends JPanel {
         updateSectionVisibility();
         updateDashboardSectionSizing();
         revalidate();
+    }
+
+    private void refreshOverviewStyles() {
+        if (RuntimeConfig.isExportRunning()) {
+            exportRunningValue.setForeground(SERIES_STYLES[0].paint(isDarkTheme()));
+            exportRunningValue.setFont(appearance.font().deriveFont(Font.BOLD));
+        } else {
+            applyCriticalOverviewStyle(exportRunningValue, true);
+        }
+        applyAttentionGaugeStyle(softOutageValue, IndexingRetryCoordinator.getInstance().isSoftCapacityOutage());
+        applyAttentionGaugeStyle(authorizationRecoveryValue,
+                IndexingRetryCoordinator.getInstance().isAuthorizationRecoveryPaused());
+        applyCriticalOverviewStyle(trafficSpillStatusValue,
+                ai.anomalousvectors.tools.burp.sinks.TrafficExportQueue.currentSpillStatus()
+                        == ExportAdmissionController.SpillStatus.FULL);
     }
 
     /**
@@ -977,7 +1133,7 @@ public final class StatsPanel extends JPanel {
      * disabled here; a custom JPanel-based legend ({@link #memoryLegendPanel}) is rendered
      * above the chart so the layout matches the per-sink charts' shared legend at the top.
      */
-    private static JFreeChart createMemoryChart(TimeSeriesCollection dataset) {
+    private JFreeChart createMemoryChart(TimeSeriesCollection dataset) {
         Color chartBackground = chartBackgroundPaint();
         Color plotBackground = plotBackgroundPaint();
         Color gridForeground = gridPaint();
@@ -987,7 +1143,7 @@ public final class StatsPanel extends JPanel {
         chart.setBackgroundPaint(chartBackground);
         chart.setPadding(RectangleInsets.ZERO_INSETS);
         TextTitle titleNode = chart.getTitle();
-        titleNode.setPaint(TEXT_FG);
+        titleNode.setPaint(appearance.text());
         titleNode.setVerticalAlignment(VerticalAlignment.BOTTOM);
         titleNode.setMargin(RectangleInsets.ZERO_INSETS);
         titleNode.setPadding(RectangleInsets.ZERO_INSETS);
@@ -1007,11 +1163,11 @@ public final class StatsPanel extends JPanel {
         range.setLowerMargin(0.0);
         range.setUpperMargin(RANGE_AXIS_UPPER_MARGIN);
         range.setStandardTickUnits(NumberAxis.createIntegerTickUnits());
-        range.setLabelPaint(TEXT_FG);
-        range.setTickLabelPaint(TEXT_FG);
+        range.setLabelPaint(appearance.text());
+        range.setTickLabelPaint(appearance.text());
         if (domain != null) {
-            domain.setLabelPaint(TEXT_FG);
-            domain.setTickLabelPaint(TEXT_FG);
+            domain.setLabelPaint(appearance.text());
+            domain.setTickLabelPaint(appearance.text());
             domain.setTickLabelsVisible(true);
             domain.setLabel(null);
             if (domain instanceof DateAxis dateAxis) {
@@ -1187,7 +1343,7 @@ public final class StatsPanel extends JPanel {
         return tips;
     }
 
-    private static MetricCardState addGroupedMetricCard(JPanel parent, String title, List<MetricSection> sections) {
+    private MetricCardState addGroupedMetricCard(JPanel parent, String title, List<MetricSection> sections) {
         JPanel card = new JPanel(new BorderLayout());
         card.setName("miscStatsCard");
         card.setBorder(BorderFactory.createTitledBorder(title));
@@ -1200,7 +1356,7 @@ public final class StatsPanel extends JPanel {
         for (MetricSection section : sections) {
             for (String key : section.keys()) {
                 JLabel probe = new JLabel(key);
-                probe.setFont(CARD_KEY_FONT);
+                probe.setFont(appearance.font());
                 maxKeyWidth = Math.max(maxKeyWidth, probe.getPreferredSize().width);
             }
         }
@@ -1233,7 +1389,7 @@ public final class StatsPanel extends JPanel {
      * helper just stacks the supplied sections vertically with the same row styling, alternating
      * row backgrounds, and section/row component naming the single-column layout previously used.
      */
-    private static JPanel buildMiscStatsColumn(
+    private JPanel buildMiscStatsColumn(
             List<MetricSection> sections,
             int maxKeyWidth,
             Map<String, JLabel> values,
@@ -1245,8 +1401,8 @@ public final class StatsPanel extends JPanel {
         for (MetricSection section : sections) {
             JLabel sectionLabel = new JLabel(section.title());
             sectionLabel.setName("miscStats.section." + section.title());
-            sectionLabel.setForeground(TEXT_FG);
-            sectionLabel.setFont(CARD_KEY_FONT.deriveFont(Font.BOLD));
+            sectionLabel.setForeground(appearance.text());
+            sectionLabel.setFont(appearance.font().deriveFont(Font.BOLD));
             sectionLabel.setBorder(BorderFactory.createEmptyBorder(rowIndex == 0 ? 0 : 4, 6, 2, 6));
             sectionLabel.setAlignmentX(LEFT_ALIGNMENT);
             Dimension sectionPref = sectionLabel.getPreferredSize();
@@ -1261,18 +1417,19 @@ public final class StatsPanel extends JPanel {
                 row.setName("miscStats.row." + section.title() + "." + i);
                 row.setOpaque(true);
                 row.setBackground(rowBackground(rowIndex));
+                row.putClientProperty("stats.rowIndex", rowIndex);
                 row.setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 6));
                 row.setAlignmentX(LEFT_ALIGNMENT);
 
                 JLabel keyLabel = new Tooltips.HtmlLabel(key);
-                keyLabel.setForeground(TEXT_FG);
-                keyLabel.setFont(CARD_KEY_FONT);
+                keyLabel.setForeground(appearance.text());
+                keyLabel.setFont(appearance.font());
                 keyLabel.setPreferredSize(new Dimension(maxKeyWidth, keyLabel.getPreferredSize().height));
 
                 JLabel valueLabel = new Tooltips.HtmlLabel("-");
                 valueLabel.setHorizontalAlignment(SwingConstants.LEFT);
-                valueLabel.setForeground(TEXT_FG);
-                valueLabel.setFont(CARD_VALUE_FONT);
+                valueLabel.setForeground(appearance.text());
+                valueLabel.setFont(appearance.font());
                 values.put(key, valueLabel);
 
                 row.add(keyLabel, BorderLayout.WEST);
@@ -1288,20 +1445,10 @@ public final class StatsPanel extends JPanel {
         return column;
     }
 
-    private static Color rowBackground(int rowIndex) {
-        Color base = UIManager.getColor("Table.background");
-        if (base == null) {
-            base = UIManager.getColor("Panel.background");
-        }
-        if (base == null) {
-            base = new Color(60, 60, 60);
-        }
-        Color alternate = UIManager.getColor("Table.alternateRowColor");
-        if (alternate == null) {
-            int delta = isDark(base) ? 8 : -8;
-            alternate = adjust(base, delta);
-        }
-        return (rowIndex % 2 == 0) ? base : alternate;
+    private Color rowBackground(int rowIndex) {
+        Color color = (rowIndex % 2 == 0) ? appearance.row() : appearance.alternate();
+        // Alternation is owned by this view, not JPanel's generic background UIResource.
+        return new Color(color.getRGB(), true);
     }
 
     private static boolean isDark(Color color) {
@@ -1333,16 +1480,16 @@ public final class StatsPanel extends JPanel {
     }
 
     private void applyAllChartFonts() {
-        applyChartFonts(docsChart);
-        applyChartFonts(kibChart);
-        applyChartFonts(fileDocsChart);
-        applyChartFonts(fileKibChart);
-        applyChartFonts(memoryChart, true);
+        applyChartFonts(docsChart, false, appearance.font());
+        applyChartFonts(kibChart, false, appearance.font());
+        applyChartFonts(fileDocsChart, false, appearance.font());
+        applyChartFonts(fileKibChart, false, appearance.font());
+        applyChartFonts(memoryChart, true, appearance.font());
         if (openSearchChartsSectionHeaderLabel != null) {
-            openSearchChartsSectionHeaderLabel.setFont(chartBaseFont());
+            openSearchChartsSectionHeaderLabel.setFont(appearance.font());
         }
         if (fileChartsSectionHeaderLabel != null) {
-            fileChartsSectionHeaderLabel.setFont(chartBaseFont());
+            fileChartsSectionHeaderLabel.setFont(appearance.font());
         }
     }
 
@@ -1351,16 +1498,20 @@ public final class StatsPanel extends JPanel {
     }
 
     private static void applyChartFonts(JFreeChart chart, boolean plainTitle) {
+        applyChartFonts(chart, plainTitle, chartBaseFont());
+    }
+
+    private static void applyChartFonts(JFreeChart chart, boolean plainTitle, Font font) {
         if (chart == null) {
             return;
         }
-        Font tick = chartTickFont();
-        Font axisLabel = chartAxisLabelFont();
+        Font tick = font;
+        Font axisLabel = font;
         if (chart.getTitle() != null) {
-            chart.getTitle().setFont(plainTitle ? chartBaseFont() : chartTitleFont());
+            chart.getTitle().setFont(plainTitle ? font : font.deriveFont(Font.BOLD));
         }
         if (chart.getLegend() != null) {
-            chart.getLegend().setItemFont(chartLegendFont());
+            chart.getLegend().setItemFont(font);
         }
         XYPlot plot = chart.getXYPlot();
         if (plot == null) {
@@ -1559,8 +1710,8 @@ public final class StatsPanel extends JPanel {
      * @param critical {@code true} when the gauge represents a red failure state
      */
     private void applyCriticalOverviewStyle(JLabel label, boolean critical) {
-        label.setForeground(critical ? SERIES_STYLES[4].paint() : TEXT_FG);
-        label.setFont(critical ? CARD_VALUE_FONT.deriveFont(Font.BOLD) : CARD_VALUE_FONT);
+        label.setForeground(critical ? SERIES_STYLES[4].paint(isDarkTheme()) : appearance.text());
+        label.setFont(critical ? appearance.font().deriveFont(Font.BOLD) : appearance.font());
     }
 
     /**
@@ -1575,8 +1726,8 @@ public final class StatsPanel extends JPanel {
      * @param attention {@code true} when the gauge represents an active problem
      */
     private void applyAttentionGaugeStyle(JLabel label, boolean attention) {
-        label.setForeground(attention ? SERIES_STYLES[3].paint() : TEXT_FG);
-        label.setFont(attention ? CARD_VALUE_FONT.deriveFont(Font.BOLD) : CARD_VALUE_FONT);
+        label.setForeground(attention ? SERIES_STYLES[3].paint(isDarkTheme()) : appearance.text());
+        label.setFont(attention ? appearance.font().deriveFont(Font.BOLD) : appearance.font());
     }
 
     /**
@@ -1724,9 +1875,9 @@ public final class StatsPanel extends JPanel {
      * @param bold {@code true} for emphasized section titles; {@code false} for plain captions
      *             (File Export, Database Export, JVM heap)
      */
-    private static JLabel createChartSectionHeaderLabel(String text, boolean bold) {
+    private JLabel createChartSectionHeaderLabel(String text, boolean bold) {
         JLabel label = new JLabel(text, SwingConstants.CENTER);
-        label.setForeground(TEXT_FG);
+        label.setForeground(appearance.text());
         label.setFont(bold ? chartTitleFont() : chartBaseFont());
         return label;
     }
@@ -2388,7 +2539,7 @@ public final class StatsPanel extends JPanel {
      * provide the sink context, and the Y-axis label disambiguates Docs/sec vs KiB/sec on the
      * left edge of each individual chart.
      */
-    private static JFreeChart createRateChart(
+    private JFreeChart createRateChart(
             String yLabel,
             TimeSeriesCollection dataset,
             boolean showLegend) {
@@ -2417,8 +2568,8 @@ public final class StatsPanel extends JPanel {
         // Keep Y-axis labels/ticks as whole numbers for readability.
         range.setStandardTickUnits(NumberAxis.createIntegerTickUnits());
         if (domain != null) {
-            domain.setLabelPaint(TEXT_FG);
-            domain.setTickLabelPaint(TEXT_FG);
+            domain.setLabelPaint(appearance.text());
+            domain.setTickLabelPaint(appearance.text());
             domain.setTickLabelsVisible(true);
             domain.setLabel(null);
             if (domain instanceof DateAxis dateAxis) {
@@ -2426,13 +2577,13 @@ public final class StatsPanel extends JPanel {
                 dateAxis.setDateFormatOverride(new SimpleDateFormat(DOMAIN_TIME_PATTERN));
             }
         }
-        range.setLabelPaint(TEXT_FG);
-        range.setTickLabelPaint(TEXT_FG);
+        range.setLabelPaint(appearance.text());
+        range.setTickLabelPaint(appearance.text());
         XYLineAndShapeRenderer renderer = (XYLineAndShapeRenderer) plot.getRenderer();
         renderer.setDefaultStroke(new BasicStroke(CHART_LINE_STROKE_WIDTH, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
         if (chart.getLegend() != null) {
             chart.getLegend().setBackgroundPaint(chartBackground);
-            chart.getLegend().setItemPaint(TEXT_FG);
+            chart.getLegend().setItemPaint(appearance.text());
         }
         applyChartFonts(chart);
         return chart;
@@ -2466,9 +2617,9 @@ public final class StatsPanel extends JPanel {
         XYPlot plot = chart.getXYPlot();
         XYLineAndShapeRenderer renderer = rendererForStyle(chart);
         renderer.setDefaultStroke(memoryLineStroke());
+        applySeriesPaints(renderer, true);
         for (int i = 0; i < MEMORY_SERIES_TO_STYLE.length; i++) {
             int styleIndex = MEMORY_SERIES_TO_STYLE[i];
-            renderer.setSeriesPaint(i, seriesLinePaint(styleIndex));
             renderer.setSeriesStroke(i, seriesStroke(styleIndex));
             renderer.setSeriesShape(i, seriesMarkerShape(styleIndex));
             renderer.setSeriesShapesVisible(i, seriesShapesVisible(styleIndex));
@@ -2477,10 +2628,6 @@ public final class StatsPanel extends JPanel {
         if (chartStyleIndex == 1) {
             XYSplineRenderer slickRenderer = (XYSplineRenderer) renderer;
             slickRenderer.setFillType(XYSplineRenderer.FillType.TO_LOWER_BOUND);
-            for (int i = 0; i < MEMORY_SERIES_TO_STYLE.length; i++) {
-                int styleIndex = MEMORY_SERIES_TO_STYLE[i];
-                slickRenderer.setSeriesFillPaint(i, seriesAreaPaint(styleIndex));
-            }
         }
         plot.setDataset(1, null);
         plot.setRenderer(1, null);
@@ -2500,8 +2647,8 @@ public final class StatsPanel extends JPanel {
         XYPlot plot = chart.getXYPlot();
         XYLineAndShapeRenderer renderer = rendererForStyle(chart);
         renderer.setDefaultStroke(chartStyleIndex == 1 ? smoothChartLineStroke() : chartLineStroke());
+        applySeriesPaints(renderer, false);
         for (int i = 0; i < SERIES_STYLES.length; i++) {
-            renderer.setSeriesPaint(i, seriesLinePaint(i));
             renderer.setSeriesStroke(i, seriesStroke(i));
             renderer.setSeriesShape(i, seriesMarkerShape(i));
             renderer.setSeriesShapesVisible(i, seriesShapesVisible(i));
@@ -2510,9 +2657,6 @@ public final class StatsPanel extends JPanel {
         if (chartStyleIndex == 1) {
             XYSplineRenderer slickRenderer = (XYSplineRenderer) renderer;
             slickRenderer.setFillType(XYSplineRenderer.FillType.TO_LOWER_BOUND);
-            for (int i = 0; i < SERIES_STYLES.length; i++) {
-                slickRenderer.setSeriesFillPaint(i, seriesAreaPaint(i));
-            }
         }
         plot.setDataset(1, null);
         plot.setRenderer(1, null);
@@ -2536,6 +2680,18 @@ public final class StatsPanel extends JPanel {
         XYLineAndShapeRenderer lineRenderer = new XYLineAndShapeRenderer();
         plot.setRenderer(lineRenderer);
         return lineRenderer;
+    }
+
+    /** Recolors the existing renderer without resetting visibility, strokes or dataset bindings. */
+    private void applySeriesPaints(XYLineAndShapeRenderer renderer, boolean memory) {
+        int count = memory ? MEMORY_SERIES_TO_STYLE.length : SERIES_STYLES.length;
+        for (int i = 0; i < count; i++) {
+            int style = memory ? MEMORY_SERIES_TO_STYLE[i] : i;
+            renderer.setSeriesPaint(i, seriesLinePaint(style));
+            if (chartStyleIndex == 1 && renderer instanceof XYSplineRenderer spline) {
+                spline.setSeriesFillPaint(i, seriesAreaPaint(style));
+            }
+        }
     }
 
     private static void setChartDomainLabel(JFreeChart chart, String label) {
@@ -2615,7 +2771,7 @@ public final class StatsPanel extends JPanel {
     private JButton createChartStyleButton() {
         JButton button = new Tooltips.HtmlButton(chartStyleButtonLabel());
         button.setFocusable(false);
-        button.setFont(chartBaseFont());
+        button.setFont(appearance.font());
         Tooltips.apply(button, Tooltips.htmlRaw("Cycle chart styles: <b>Smooth</b>, <b>Simple</b>, and <b>Accessible</b>."));
         button.addActionListener(event -> cycleChartStyle());
         return button;
@@ -2626,8 +2782,8 @@ public final class StatsPanel extends JPanel {
         sharedLegendPanel.add(chartStyleButton);
         for (int i = 0; i < SERIES_STYLES.length; i++) {
             JLabel legendItem = new JLabel(SERIES_STYLES[i].label(), new LegendSampleIcon(i), SwingConstants.LEFT);
-            legendItem.setForeground(TEXT_FG);
-            legendItem.setFont(chartLegendFont());
+            legendItem.setForeground(appearance.text());
+            legendItem.setFont(appearance.font());
             legendItem.setIconTextGap(6);
             sharedLegendPanel.add(legendItem);
         }
@@ -2652,8 +2808,8 @@ public final class StatsPanel extends JPanel {
             JLabel legendItem = new Tooltips.HtmlLabel(labels[i]);
             legendItem.setIcon(new MemoryLegendIcon(i));
             legendItem.setHorizontalAlignment(SwingConstants.LEFT);
-            legendItem.setForeground(TEXT_FG);
-            legendItem.setFont(chartLegendFont());
+            legendItem.setForeground(appearance.text());
+            legendItem.setFont(appearance.font());
             legendItem.setIconTextGap(6);
             Tooltips.apply(legendItem, tooltip);
             memoryLegendPanel.add(legendItem);
@@ -2678,41 +2834,33 @@ public final class StatsPanel extends JPanel {
         return CHART_STYLE_NAMES[chartStyleIndex];
     }
 
-    private static boolean isDarkTheme() {
-        return isDark(uiColor("Panel.background", new Color(38, 38, 38)));
+    private boolean isDarkTheme() {
+        return isDark(appearance.background());
     }
 
-    private static Color chartBackgroundPaint() {
-        return uiColor("Panel.background", new Color(38, 38, 38));
+    private Color chartBackgroundPaint() {
+        return appearance.background();
     }
 
-    private static Color plotBackgroundPaint() {
-        Color plotBackground = uiColor("Table.background", chartBackgroundPaint());
-        if (plotBackground.equals(chartBackgroundPaint())) {
-            return adjust(plotBackground, isDark(plotBackground) ? 6 : -6);
-        }
-        return plotBackground;
+    private Color plotBackgroundPaint() {
+        return appearance.plot();
     }
 
-    private static Color gridPaint() {
-        Color separator = uiColor("Separator.foreground", adjust(plotBackgroundPaint(), isDarkTheme() ? 28 : -28));
-        if (separator.equals(chartBackgroundPaint())) {
-            return adjust(separator, isDarkTheme() ? 32 : -32);
-        }
-        return separator;
+    private Color gridPaint() {
+        return appearance.grid();
     }
 
     private Color seriesSolidColor(int index) {
-        return SERIES_STYLES[index].paint();
+        return SERIES_STYLES[index].paint(isDarkTheme());
     }
 
     private Paint seriesPaint(int index) {
         SeriesStyle base = SERIES_STYLES[index];
         return switch (chartStyleIndex) {
-            case 0 -> withAlpha(base.paint(), smoothSeriesAlpha(index, isDarkTheme() ? 245 : 225, false));
+            case 0 -> withAlpha(base.paint(isDarkTheme()), smoothSeriesAlpha(index, isDarkTheme() ? 245 : 225, false));
             case 1 -> slickGradientAreaPaint(index, base);
-            case 2 -> base.paint();
-            default -> base.paint();
+            case 2 -> base.paint(isDarkTheme());
+            default -> base.paint(isDarkTheme());
         };
     }
 
@@ -2799,13 +2947,13 @@ public final class StatsPanel extends JPanel {
 
     private Paint slickGradientAreaPaint(int seriesIndex, SeriesStyle base) {
         Color top = withAlpha(
-                base.paint(),
+                base.paint(isDarkTheme()),
                 smoothSeriesAlpha(
                         seriesIndex,
                         isDarkTheme() ? SMOOTH_FILL_TOP_ALPHA_DARK : SMOOTH_FILL_TOP_ALPHA_LIGHT,
                         false));
         Color bottom = withAlpha(
-                adjust(base.paint(), isDarkTheme() ? -44 : -34),
+                adjust(base.paint(isDarkTheme()), isDarkTheme() ? -44 : -34),
                 smoothSeriesAlpha(
                         seriesIndex,
                         isDarkTheme() ? SMOOTH_FILL_BOTTOM_ALPHA_DARK : SMOOTH_FILL_BOTTOM_ALPHA_LIGHT,
@@ -3040,6 +3188,7 @@ public final class StatsPanel extends JPanel {
     @Override
     public void addNotify() {
         super.addNotify();
+        refreshAppearance();
         RuntimeConfig.registerStateListener(runtimeStateListener);
         if (!refreshTimer.isRunning()) {
             refreshTimer.start();

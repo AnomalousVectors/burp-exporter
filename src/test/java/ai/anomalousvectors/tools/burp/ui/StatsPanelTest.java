@@ -441,7 +441,7 @@ class StatsPanelTest {
             FlowLayout layout = (FlowLayout) legendPanel.getLayout();
             assertThat(layout.getAlignment()).isEqualTo(FlowLayout.LEFT);
             Font expectedLegendFont = StatsPanel.chartLegendFont();
-            Color expectedTextColor = Color.class.cast(getStatic(StatsPanel.class, "TEXT_FG"));
+            Color expectedTextColor = javax.swing.UIManager.getColor("Label.foreground");
             JButton styleButton = JButton.class.cast(get(panel, "chartStyleButton"));
 
             List<String> labels = new ArrayList<>();
