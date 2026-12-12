@@ -125,7 +125,9 @@ class StatsPanelAppearanceTest {
                 palette.install();
                 SwingUtilities.updateComponentTreeUI(panel);
                 assertPalette(palette);
-                verify.forEach(Runnable::run);
+                for (Runnable verification : verify) {
+                    verification.run();
+                }
                 assertPaletteDefaults(palette);
             }
         });

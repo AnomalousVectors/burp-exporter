@@ -139,7 +139,10 @@ public final class IndentedWrappedPlainView extends BoxView {
                 ends.add(next - start);
                 position = next;
             } while (position < end);
-            rowEnds = ends.stream().mapToInt(Integer::intValue).toArray();
+            rowEnds = new int[ends.size()];
+            for (int row = 0; row < rowEnds.length; row++) {
+                rowEnds[row] = ends.get(row);
+            }
         }
 
         /** {@inheritDoc} */
