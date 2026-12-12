@@ -2,12 +2,14 @@ package ai.anomalousvectors.tools.burp.ui;
 
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.HeadlessException;
 import java.awt.Insets;
 import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
@@ -36,6 +38,8 @@ import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
+import javax.swing.Scrollable;
+import javax.swing.SwingConstants;
 import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.JViewport;
@@ -75,13 +79,13 @@ import net.miginfocom.swing.MigLayout;
  * <p><strong>Threading:</strong> All UI mutations occur on the EDT. Logger coalesces, bounds, and
  * time-slices callbacks so sustained logging cannot monopolize Swing event delivery.</p>
  */
-public final class LogPanel extends JPanel implements Logger.ReplayableLogListener {
+public final class LogPanel extends JPanel implements Logger.ReplayableLogListener, Scrollable {
 
     @Serial
     private static final long serialVersionUID = 1L;
 
     // Toolbar layout snippets for consistency across rebuilds.
-    private static final String MIG_TOOLBAR_INSETS = "insets 6 8 6 8, fillx, novisualpadding, gapx 0";
+    private static final String MIG_TOOLBAR_INSETS = "insets 0, fillx, novisualpadding, gapx 0";
     private static final String MIG_TOOLBAR_SECTION = "insets 0, gapx 6, novisualpadding";
     private static final String MIG_SECTION_GAP = "pushx, growx";
     private static final String GAP0               = "gapx 0";
@@ -209,8 +213,7 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
         highlighterManager = new HighlighterManager(logTextPane, painter);
 
         // Toolbar
-        JPanel toolbar = new JPanel(new MigLayout(MIG_TOOLBAR_INSETS, "", "[]"));
-        toolbar.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, UIManager.getColor("Separator.foreground")));
+        JPanel toolbar = new LogToolbar();
 
         levelCombo = new Tooltips.HtmlComboBox<>(LEVEL_LABELS);
         levelCombo.setName("log.filter.level");
@@ -264,6 +267,8 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
         ButtonStyles.normalize(copyBtn);
         ButtonStyles.normalize(pauseAutoscrollBtn);
         pinPauseButtonWidth();
+        pauseAutoscrollBtn.addPropertyChangeListener("font", event -> pinPauseButtonWidth());
+        pauseAutoscrollBtn.addPropertyChangeListener("border", event -> pinPauseButtonWidth());
 
         assignToolTips(
                 searchPrevBtn,
@@ -273,12 +278,12 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
                 copyBtn
         );
 
-        // Build toolbar: five compact sections with equal flex gaps between them.
+        // Keep related controls together; spare width remains distributed between sections.
         JLabel minLevelLabel = Tooltips.label("Min level:",
                 Tooltips.html("Choose the minimum log level shown in the pane."));
         JPanel minLevelSection = new JPanel(new MigLayout(MIG_TOOLBAR_SECTION, "", "[]"));
         minLevelSection.add(minLevelLabel);
-        minLevelSection.add(levelCombo, "w 110!");
+        minLevelSection.add(levelCombo, "w 110:pref");
 
         JLabel filterLabel = Tooltips.label("Filter:",
                 Tooltips.html("Filter visible log entries by plain text or regex."));
@@ -509,7 +514,7 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
         int textWidth = Math.max(fm.stringWidth(PAUSE_BTN_LABEL), fm.stringWidth(UNPAUSE_BTN_LABEL));
         Insets insets = pauseAutoscrollBtn.getInsets();
         int width = textWidth + insets.left + insets.right;
-        Dimension fixed = new Dimension(width, pauseAutoscrollBtn.getPreferredSize().height);
+        Dimension fixed = new Dimension(width, fm.getHeight() + insets.top + insets.bottom);
         pauseAutoscrollBtn.setMinimumSize(fixed);
         pauseAutoscrollBtn.setPreferredSize(fixed);
     }
@@ -1169,6 +1174,129 @@ public final class LogPanel extends JPanel implements Logger.ReplayableLogListen
         menu.add(copyLine);
         menu.add(copyAll);
         return menu;
+    }
+
+    /**
+     * Returns the initial viewport size requested by this panel.
+     *
+     * @return the panel's preferred size
+     */
+    @Override
+    public Dimension getPreferredScrollableViewportSize() {
+        return getPreferredSize();
+    }
+
+    /**
+     * Returns a font-sized increment for the outer viewport's fallback scrollbars.
+     *
+     * @param visibleRect visible viewport bounds
+     * @param orientation scroll axis
+     * @param direction scroll direction
+     * @return a positive pixel increment
+     */
+    @Override
+    public int getScrollableUnitIncrement(Rectangle visibleRect, int orientation, int direction) {
+        return Math.max(1, getFontMetrics(getFont()).getHeight());
+    }
+
+    /**
+     * Returns one viewport page, retaining a line of overlap.
+     *
+     * @param visibleRect visible viewport bounds
+     * @param orientation scroll axis
+     * @param direction scroll direction
+     * @return a positive pixel increment
+     */
+    @Override
+    public int getScrollableBlockIncrement(Rectangle visibleRect, int orientation, int direction) {
+        int unit = getScrollableUnitIncrement(visibleRect, orientation, direction);
+        int span = orientation == SwingConstants.HORIZONTAL ? visibleRect.width : visibleRect.height;
+        return Math.max(unit, span - unit);
+    }
+
+    /**
+     * Fits the viewport unless an intact toolbar group needs horizontal fallback scrolling.
+     *
+     * @return whether the current viewport can accommodate the panel's minimum width
+     */
+    @Override
+    public boolean getScrollableTracksViewportWidth() {
+        return getParent() instanceof JViewport viewport && viewport.getWidth() >= getMinimumSize().width;
+    }
+
+    /**
+     * Leaves log scrolling to its inner viewport while the complete toolbar fits vertically.
+     *
+     * @return whether the current viewport can accommodate the panel's minimum height
+     */
+    @Override
+    public boolean getScrollableTracksViewportHeight() {
+        return getParent() instanceof JViewport viewport && viewport.getHeight() >= getMinimumSize().height;
+    }
+
+    /**
+     * Wraps intact toolbar groups using their current preferred sizes, including font changes.
+     *
+     * <p>Caller must construct and mutate on the EDT. Only layout constraints and inter-group
+     * spacers change; controls, actions and text documents retain their identity.</p>
+     */
+    private static final class LogToolbar extends JPanel {
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        private LogToolbar() {
+            super(new MigLayout(MIG_TOOLBAR_INSETS + ", nogrid, gapy 6", "", "[]"));
+            setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createMatteBorder(0, 0, 1, 0, UIManager.getColor("Separator.foreground")),
+                    BorderFactory.createEmptyBorder(6, 8, 6, 8)));
+        }
+
+        /** Reconciles wrapping before measuring height for the current width. */
+        @Override
+        public Dimension getPreferredSize() {
+            refreshRows();
+            return super.getPreferredSize();
+        }
+
+        /** Keeps horizontal fallback bounded by the widest indivisible control group. */
+        @Override
+        public Dimension getMinimumSize() {
+            refreshRows();
+            Dimension minimum = super.getMinimumSize();
+            int width = 0;
+            for (int i = 0; i < getComponentCount(); i += 2) {
+                width = Math.max(width, getComponent(i).getMinimumSize().width);
+            }
+            Insets insets = getInsets();
+            return new Dimension(width + insets.left + insets.right, minimum.height);
+        }
+
+        /** Reflows existing groups without a resize listener or a queued UI rebuild. */
+        @Override
+        public void doLayout() {
+            refreshRows();
+            super.doLayout();
+        }
+
+        private void refreshRows() {
+            if (getWidth() <= 0) return;
+            Insets insets = getInsets();
+            int available = Math.max(1, getWidth() - insets.left - insets.right);
+            int rowWidth = 0;
+            MigLayout layout = (MigLayout) getLayout();
+            for (int i = 0; i < getComponentCount(); i += 2) {
+                Component section = getComponent(i);
+                int width = Math.min(available, section.getPreferredSize().width);
+                boolean newline = i > 0 && rowWidth + width > available;
+                String constraints = (newline ? "newline, " : "")
+                        + (i == getComponentCount() - 1 ? "growx" : "");
+                if (!constraints.equals(layout.getComponentConstraints(section))) {
+                    layout.setComponentConstraints(section, constraints);
+                }
+                if (i > 0) getComponent(i - 1).setVisible(!newline);
+                rowWidth = newline ? width : rowWidth + width;
+            }
+        }
     }
 
     /** Keeps wrapping and search highlights owned by the log across look-and-feel updates. */
