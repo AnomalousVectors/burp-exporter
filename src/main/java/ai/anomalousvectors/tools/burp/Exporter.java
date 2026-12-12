@@ -70,46 +70,10 @@ public class Exporter implements BurpExtension {
         try {
             api.extension().setName(ProductInfo.EXTENSION_NAME);
             unloadRegistration = api.extension().registerUnloadingHandler(this::cleanupExtensionState);
-            Logger.initialize(api.logging());
-
-            MontoyaApiProvider.set(api);
-            BurpRuntimeMetadata.prime(api);
-            initializeManagedStorage();
-            logForwarder = new ExporterIndexLogForwarder();
-            Logger.registerListener(logForwarder);
-            BatchSizeController.getInstance().setOnChangeListener(
-                    size -> Logger.logDebug("[BatchSize] Shared batch size: " + size));
-            requestEditorRegistration = api.userInterface().registerHttpRequestEditorProvider(
-                    RepeaterTabsIndexReporter.requestEditorProvider());
-            responseEditorRegistration = api.userInterface().registerHttpResponseEditorProvider(
-                    RepeaterTabsIndexReporter.responseEditorProvider());
-            contextMenuRegistration = api.userInterface().registerContextMenuItemsProvider(
-                    RepeaterTabsIndexReporter.contextMenuItemsProvider());
-
-            if (SwingUtilities.isEventDispatchThread()) {
-                registerUi(api, ProductInfo.SUITE_TAB_TITLE);
-            } else {
-                try {
-                    SwingUtilities.invokeAndWait(() -> registerUi(api, ProductInfo.SUITE_TAB_TITLE));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new RuntimeException("Extension UI registration interrupted", e);
-                } catch (InvocationTargetException e) {
-                    Throwable cause = e.getCause();
-                    if (cause instanceof RuntimeException re) throw re;
-                    if (cause instanceof Error err) throw err;
-                    throw new RuntimeException(cause != null ? cause : e);
-                }
-            }
-
-            httpHandlerRegistration = api.http().registerHttpHandler(new TrafficHttpHandler());
-            TrafficProxyHttpHandler proxyHttpHandler = new TrafficProxyHttpHandler();
-            proxyRequestRegistration = api.proxy().registerRequestHandler(proxyHttpHandler);
-            proxyResponseRegistration = api.proxy().registerResponseHandler(proxyHttpHandler);
-            proxyWebSocketRegistration = api.proxy()
-                    .registerWebSocketCreationHandler(ProxyWebSocketLiveHandler.instance());
-            webSocketCreatedRegistration =
-                    api.websockets().registerWebSocketCreatedHandler(ToolWebSocketLiveHandler.instance());
+            initializeServices(api);
+            registerRepeaterIntegrations(api);
+            registerUiOnEdt(api);
+            registerTrafficHandlers(api);
 
             String initLine = ProductInfo.EXTENSION_NAME + " v" + version + " initialized successfully.";
             initialized = true;
@@ -122,7 +86,74 @@ public class Exporter implements BurpExtension {
         }
     }
 
+    private void initializeServices(MontoyaApi api) {
+        Logger.initialize(api.logging());
+        MontoyaApiProvider.set(api);
+        BurpRuntimeMetadata.prime(api);
+        initializeManagedStorage();
+        logForwarder = new ExporterIndexLogForwarder();
+        Logger.registerListener(logForwarder);
+        BatchSizeController.getInstance().setOnChangeListener(
+                size -> Logger.logDebug("[BatchSize] Shared batch size: " + size));
+    }
+
+    private void registerRepeaterIntegrations(MontoyaApi api) {
+        requestEditorRegistration = api.userInterface().registerHttpRequestEditorProvider(
+                RepeaterTabsIndexReporter.requestEditorProvider());
+        responseEditorRegistration = api.userInterface().registerHttpResponseEditorProvider(
+                RepeaterTabsIndexReporter.responseEditorProvider());
+        contextMenuRegistration = api.userInterface().registerContextMenuItemsProvider(
+                RepeaterTabsIndexReporter.contextMenuItemsProvider());
+    }
+
+    /** Registers Swing components on the EDT while preserving startup failure propagation. */
+    private void registerUiOnEdt(MontoyaApi api) {
+        if (SwingUtilities.isEventDispatchThread()) {
+            registerUi(api, ProductInfo.SUITE_TAB_TITLE);
+        } else {
+            try {
+                SwingUtilities.invokeAndWait(() -> registerUi(api, ProductInfo.SUITE_TAB_TITLE));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException("Extension UI registration interrupted", e);
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof RuntimeException re) throw re;
+                if (cause instanceof Error err) throw err;
+                throw new RuntimeException(cause != null ? cause : e);
+            }
+        }
+    }
+
+    private void registerTrafficHandlers(MontoyaApi api) {
+        httpHandlerRegistration = api.http().registerHttpHandler(new TrafficHttpHandler());
+        TrafficProxyHttpHandler proxyHttpHandler = new TrafficProxyHttpHandler();
+        proxyRequestRegistration = api.proxy().registerRequestHandler(proxyHttpHandler);
+        proxyResponseRegistration = api.proxy().registerResponseHandler(proxyHttpHandler);
+        proxyWebSocketRegistration = api.proxy()
+                .registerWebSocketCreationHandler(ProxyWebSocketLiveHandler.instance());
+        webSocketCreatedRegistration =
+                api.websockets().registerWebSocketCreatedHandler(ToolWebSocketLiveHandler.instance());
+    }
+
+    /** Retires callbacks before releasing shared services; also handles partial startup. */
     private void cleanupExtensionState() {
+        stopUiAndAwaitStopWorker();
+        stopLogForwarder();
+        deregisterBurpIntegrations();
+        releaseExtensionResources();
+        if (initialized) {
+            initialized = false;
+            String unloadLine = ProductInfo.EXTENSION_NAME + " unloaded.";
+            Logger.logInfoPanelAndBurp("[Exporter] " + unloadLine, unloadLine);
+        }
+        Logger.resetState();
+
+        safeDeregister(unloadRegistration);
+        unloadRegistration = null;
+    }
+
+    private void stopUiAndAwaitStopWorker() {
         BurpExporterPanel panel = exporterPanel;
         exporterPanel = null;
         if (panel != null) {
@@ -134,14 +165,18 @@ public class Exporter implements BurpExtension {
                     "[Export] Stop worker did not terminate within the unload handoff budget; "
                             + "continuing bounded unload cleanup.");
         }
+    }
 
+    private void stopLogForwarder() {
         ExporterIndexLogForwarder forwarder = logForwarder;
         if (forwarder != null) {
             Logger.unregisterListener(forwarder);
             forwarder.stop();
             logForwarder = null;
         }
+    }
 
+    private void deregisterBurpIntegrations() {
         safeDeregister(webSocketCreatedRegistration);
         webSocketCreatedRegistration = null;
         safeDeregister(proxyWebSocketRegistration);
@@ -160,7 +195,10 @@ public class Exporter implements BurpExtension {
         contextMenuRegistration = null;
         safeDeregister(suiteTabRegistration);
         suiteTabRegistration = null;
+    }
 
+    /** Publishes final statistics before clearing run/session context and closing transports. */
+    private static void releaseExtensionResources() {
         BatchSizeController.getInstance().setOnChangeListener(null);
         if (ExporterIndexStatsReporter.shouldAttemptFinalPushOnUnload()) {
             ParameterIntegritySessionLog.logFinalExporterStatsPush(
@@ -181,15 +219,6 @@ public class Exporter implements BurpExtension {
                     + "temporary artifacts during unload: failures="
                     + managedCleanup.failures() + ".");
         }
-        if (initialized) {
-            initialized = false;
-            String unloadLine = ProductInfo.EXTENSION_NAME + " unloaded.";
-            Logger.logInfoPanelAndBurp("[Exporter] " + unloadLine, unloadLine);
-        }
-        Logger.resetState();
-
-        safeDeregister(unloadRegistration);
-        unloadRegistration = null;
     }
 
     private static void initializeManagedStorage() {

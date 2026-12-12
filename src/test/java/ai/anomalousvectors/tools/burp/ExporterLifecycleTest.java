@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -18,12 +19,16 @@ import static org.mockito.Mockito.when;
 import java.awt.Component;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.swing.PopupFactory;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 
 import ai.anomalousvectors.tools.burp.sinks.ExportReporterLifecycle;
 import ai.anomalousvectors.tools.burp.sinks.FindingsIndexReporter;
@@ -95,6 +100,85 @@ class ExporterLifecycleTest {
             if (fixture.unloadHandler.get() != null) {
                 fixture.unloadHandler.get().extensionUnloaded();
             }
+            ExportReporterLifecycle.resetForTests();
+            Logger.resetState();
+        }
+    }
+
+    @Test
+    void startupAndUnloadPreserveBurpRegistrationOrder() {
+        ApiFixture fixture = new ApiFixture();
+        try {
+            new Exporter().initialize(fixture.api);
+
+            InOrder startup = inOrder(fixture.extension, fixture.userInterface, fixture.http,
+                    fixture.proxy, fixture.webSockets);
+            startup.verify(fixture.extension).setName(ProductInfo.EXTENSION_NAME);
+            startup.verify(fixture.extension).registerUnloadingHandler(any());
+            startup.verify(fixture.userInterface).registerHttpRequestEditorProvider(any());
+            startup.verify(fixture.userInterface).registerHttpResponseEditorProvider(any());
+            startup.verify(fixture.userInterface).registerContextMenuItemsProvider(any());
+            startup.verify(fixture.userInterface).registerSuiteTab(eq(ProductInfo.SUITE_TAB_TITLE), any());
+            startup.verify(fixture.http).registerHttpHandler(any());
+            startup.verify(fixture.proxy).registerRequestHandler(any());
+            startup.verify(fixture.proxy).registerResponseHandler(any());
+            startup.verify(fixture.proxy).registerWebSocketCreationHandler(any());
+            startup.verify(fixture.webSockets).registerWebSocketCreatedHandler(any());
+
+            fixture.unloadHandler.get().extensionUnloaded();
+
+            InOrder cleanup = inOrder(fixture.webSocketRegistration, fixture.proxyWebSocketRegistration,
+                    fixture.httpRegistration, fixture.proxyResponseRegistration, fixture.proxyRequestRegistration,
+                    fixture.requestEditorRegistration, fixture.responseEditorRegistration,
+                    fixture.contextMenuRegistration, fixture.suiteTabRegistration, fixture.unloadRegistration);
+            cleanup.verify(fixture.webSocketRegistration).deregister();
+            cleanup.verify(fixture.proxyWebSocketRegistration).deregister();
+            cleanup.verify(fixture.httpRegistration).deregister();
+            cleanup.verify(fixture.proxyResponseRegistration).deregister();
+            cleanup.verify(fixture.proxyRequestRegistration).deregister();
+            cleanup.verify(fixture.requestEditorRegistration).deregister();
+            cleanup.verify(fixture.responseEditorRegistration).deregister();
+            cleanup.verify(fixture.contextMenuRegistration).deregister();
+            cleanup.verify(fixture.suiteTabRegistration).deregister();
+            cleanup.verify(fixture.unloadRegistration).deregister();
+        } finally {
+            if (fixture.unloadHandler.get() != null) fixture.unloadHandler.get().extensionUnloaded();
+            ExportReporterLifecycle.resetForTests();
+            Logger.resetState();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"response_editor", "tool_websocket"})
+    void registrationFailureCleansOnlyPreviouslyAcquiredHandles(String failedStage) {
+        ApiFixture fixture = new ApiFixture();
+        try {
+            int acquired;
+            if ("response_editor".equals(failedStage)) {
+                when(fixture.userInterface.registerHttpResponseEditorProvider(any()))
+                        .thenThrow(new IllegalStateException("registration refused"));
+                acquired = 1;
+            } else {
+                when(fixture.webSockets.registerWebSocketCreatedHandler(any()))
+                        .thenThrow(new IllegalStateException("registration refused"));
+                acquired = 8;
+            }
+
+            new Exporter().initialize(fixture.api);
+
+            List<Registration> handles = List.of(fixture.requestEditorRegistration,
+                    fixture.responseEditorRegistration, fixture.contextMenuRegistration, fixture.suiteTabRegistration,
+                    fixture.httpRegistration, fixture.proxyRequestRegistration, fixture.proxyResponseRegistration,
+                    fixture.proxyWebSocketRegistration, fixture.webSocketRegistration);
+            for (int i = 0; i < handles.size(); i++) {
+                verify(handles.get(i), times(i < acquired ? 1 : 0)).deregister();
+            }
+            verify(fixture.unloadRegistration).deregister();
+            verify(fixture.logging, never()).logToOutput(
+                    argThat(message -> message.contains("initialized successfully")));
+            assertThat(MontoyaApiProvider.get()).isNull();
+            assertThat(getStaticList(Logger.class, "LISTENERS")).isEmpty();
+        } finally {
             ExportReporterLifecycle.resetForTests();
             Logger.resetState();
         }
@@ -255,6 +339,9 @@ class ExporterLifecycleTest {
         final Version version = mock(Version.class);
         final Project project = mock(Project.class);
         final Registration unloadRegistration = mock(Registration.class);
+        final Registration requestEditorRegistration = mock(Registration.class);
+        final Registration responseEditorRegistration = mock(Registration.class);
+        final Registration contextMenuRegistration = mock(Registration.class);
         final Registration suiteTabRegistration = mock(Registration.class);
         final Registration httpRegistration = mock(Registration.class);
         final Registration proxyRequestRegistration = mock(Registration.class);
@@ -282,6 +369,9 @@ class ExporterLifecycleTest {
             });
             when(userInterface.registerSuiteTab(eq(ProductInfo.SUITE_TAB_TITLE), any(Component.class)))
                     .thenReturn(suiteTabRegistration);
+            when(userInterface.registerHttpRequestEditorProvider(any())).thenReturn(requestEditorRegistration);
+            when(userInterface.registerHttpResponseEditorProvider(any())).thenReturn(responseEditorRegistration);
+            when(userInterface.registerContextMenuItemsProvider(any())).thenReturn(contextMenuRegistration);
             when(http.registerHttpHandler(any())).thenReturn(httpRegistration);
             when(proxy.registerRequestHandler(any())).thenReturn(proxyRequestRegistration);
             when(proxy.registerResponseHandler(any())).thenReturn(proxyResponseRegistration);
