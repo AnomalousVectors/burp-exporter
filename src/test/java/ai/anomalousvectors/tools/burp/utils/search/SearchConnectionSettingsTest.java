@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mockStatic;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -86,26 +87,39 @@ class SearchConnectionSettingsTest {
     }
 
     @ParameterizedTest
-    @EnumSource(ConfigState.SearchDestination.class)
-    void bulkKeepsEndpointAndCredentialsPairedAcrossPacingEdit(ConfigState.SearchDestination destination)
-            throws Exception {
+    @MethodSource("headerModes")
+    void bulkKeepsEndpointAndCredentialsPairedAcrossPacingEdit(ConfigState.SearchDestination destination,
+            String mode) throws Exception {
         try (Fixture fixture = new Fixture()) {
-            fixture.publish(destination, fixture.firstUrl(), "Basic", "first", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            fixture.publish(destination, fixture.firstUrl(), mode, "first", ConfigState.OPEN_SEARCH_TLS_VERIFY);
             var permit = OfferedLoadGovernor.acquire(0);
             try (var pacing = mockStatic(OfferedLoadGovernor.class)) {
                 pacing.when(() -> OfferedLoadGovernor.acquire(3)).thenAnswer(invocation -> {
-                    fixture.publish(destination, fixture.secondUrl(), "Basic", "second",
+                    fixture.publish(destination, fixture.secondUrl(), mode, "second",
                             ConfigState.OPEN_SEARCH_TLS_VERIFY);
                     return permit;
                 });
                 assertThat(SearchBulkHttpExecutor.<Integer>executeBulkPost(fixture.firstUrl(), "traffic", new byte[3],
                         65_536, (response, id) -> response.getCode())).isEqualTo(200);
             }
-            assertThat(fixture.firstRequests).containsExactly(basic("first"));
+            assertThat(fixture.firstRequests).containsExactly(header(mode, "first"));
             assertThat(fixture.secondRequests).isEmpty();
             assertThat(SearchBulkHttpExecutor.<Integer>executeBulkPost(fixture.secondUrl(), "traffic", new byte[3],
                     65_536, (response, id) -> response.getCode())).isEqualTo(200);
-            assertThat(fixture.secondRequests).containsExactly(basic("second"));
+            assertThat(fixture.secondRequests).containsExactly(header(mode, "second"));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ConfigState.SearchDestination.class)
+    void bulkOmitsAuthorizationWhenBasicCredentialsAreMissing(ConfigState.SearchDestination destination)
+            throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.publish(destination, fixture.firstUrl(), "Basic", "", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            assertThat(SearchBulkHttpExecutor.<Integer>executeBulkPost(fixture.firstUrl(), "traffic", new byte[3],
+                    65_536, (response, id) -> response.getCode())).isEqualTo(200);
+            assertThat(fixture.firstRequests).containsExactly("none");
+            assertThat(fixture.secondRequests).isEmpty();
         }
     }
 
@@ -134,12 +148,7 @@ class SearchConnectionSettingsTest {
             assertThat(SearchHttpExecutor.<Integer>execute(first, new HttpGet("/metadata"), response -> response.getCode()))
                     .isEqualTo(200);
             assertThat(SearchConnectionTester.safeTestConnection(first).success()).isTrue();
-            String expected = switch (mode) {
-                case "Basic" -> basic("first");
-                case "API key" -> "ApiKey first";
-                case "Bearer token" -> "Bearer first";
-                default -> "none";
-            };
+            String expected = header(mode, "first");
             assertThat(fixture.firstRequests).containsExactly(expected, expected);
             assertThat(fixture.secondRequests).isEmpty();
             assertThat(SearchHttpExecutor.<Integer>execute(SearchConnectionSettings.current(), new HttpGet("/metadata"),
@@ -252,7 +261,18 @@ class SearchConnectionSettingsTest {
     }
 
     private static String basic(String identity) {
-        return SearchAuth.basic(identity, identity).authorizationHeaderValue();
+        return "Basic " + Base64.getEncoder().encodeToString((identity + ":" + identity)
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String header(String mode, String identity) {
+        return switch (mode) {
+            case "Basic" -> basic(identity);
+            case "API key" -> "ApiKey " + identity;
+            case "Bearer token" -> "Bearer " + identity;
+            case "None" -> "none";
+            default -> throw new IllegalArgumentException(mode);
+        };
     }
 
     private static final class Fixture implements AutoCloseable {

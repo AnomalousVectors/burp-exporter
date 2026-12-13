@@ -13,7 +13,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
-import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.core5.http.ParseException;
 
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
@@ -555,19 +554,6 @@ public final class ChunkedBulkSender {
                     parsed.breakdown,
                     parsed.failedItems);
         });
-    }
-
-    /**
-     * Applies configured header-based authentication before the first request.
-     *
-     * <p>The sender materializes repeatable NDJSON bytes. Sending configured Basic, API-key or
-     * bearer authorization immediately avoids an unnecessary challenge round trip; certificate
-     * authentication belongs to the transport rather than this header helper.</p>
-     *
-     * @param post mutable request that receives a sensitive Authorization header when configured
-     */
-    static void addPreemptiveAuthHeader(HttpPost post) {
-        SearchAuth.fromRuntime(RuntimeConfig.searchDestinationKind()).applyTo(post);
     }
 
     private static TrafficQueueEntry pollFirstEntry(BlockingQueue<TrafficQueueEntry> queue, long maxWaitMs) {
