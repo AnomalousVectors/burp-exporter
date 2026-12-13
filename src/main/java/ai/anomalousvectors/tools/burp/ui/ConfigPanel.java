@@ -3981,9 +3981,10 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      * Prompts for a save location and exports the current config to JSON asynchronously.
      *
      * <p>EDT only. Uses {@link FileUtil#ensureJsonExtension(java.io.File)} to normalize the file
-     * name and confirms replacement before delegating to
+     * name, then delegates background target inspection and writing to
      * {@link ConfigController#exportConfigAsync(java.nio.file.Path, String,
-     * ai.anomalousvectors.tools.burp.utils.WholeFileSave.Replacement)}.</p>
+     * java.util.function.Function)}. Replacement confirmation remains parented to this panel
+     * on the EDT.</p>
      */
     private void exportConfig() {
         NumericInputIssue numericIssue = numericInputIssue(false);
@@ -4008,12 +4009,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         int result = chooser.showSaveDialog(this);
         if (result != JFileChooser.APPROVE_OPTION) { onControlStatus("Export cancelled."); return; }
         Path out = FileUtil.ensureJsonExtension(chooser.getSelectedFile()).toPath();
-        var replacement = WholeFileSaveDialogs.confirmReplacement(this, out);
-        if (replacement.isEmpty()) {
-            onControlStatus("Export cancelled.");
-            return;
-        }
-        controller().exportConfigAsync(out, json, replacement.get());
+        controller().exportConfigAsync(out, json,
+                kind -> WholeFileSaveDialogs.confirmReplacement(this, out, kind));
     }
 
     /**

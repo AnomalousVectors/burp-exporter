@@ -3,10 +3,13 @@ package ai.anomalousvectors.tools.burp.ui.controller;
 import java.nio.file.Path;
 import java.util.Objects;
 import java.util.EnumMap;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+import java.util.function.LongConsumer;
 
 import javax.swing.SwingUtilities;
 
@@ -85,6 +88,19 @@ public final class ConfigController implements AutoCloseable {
         void exportConfig(Path path, String json, WholeFileSave.Replacement replacement) throws Exception;
     }
 
+    /** Worker-side target inspection, separate from EDT consent and transactional writing. */
+    @FunctionalInterface
+    interface ExportTargetInspector {
+        /**
+         * Reads target metadata without changing the target.
+         *
+         * @param path normalized output path
+         * @return advisory classification for UI consent
+         * @throws Exception when metadata cannot be inspected
+         */
+        WholeFileSave.TargetKind inspect(Path path) throws Exception;
+    }
+
     @FunctionalInterface
     interface ConnectionProbe {
         /**
@@ -115,6 +131,7 @@ public final class ConfigController implements AutoCloseable {
     private final ExecutorService executor;
     private final ConfigImporter importer;
     private final ConfigExporter exporter;
+    private final ExportTargetInspector exportTargetInspector;
     private final ConnectionProbe connectionProbe;
     private final CertificateImporter certificateImporter;
     private final EnumMap<ConfigState.SearchDestination, Long> certificateGenerations =
@@ -158,10 +175,17 @@ public final class ConfigController implements AutoCloseable {
 
     ConfigController(Ui ui, ExecutorService executor, ConfigImporter importer,
             ConfigExporter exporter, ConnectionProbe connectionProbe, CertificateImporter certificateImporter) {
+        this(ui, executor, importer, exporter, connectionProbe, certificateImporter, WholeFileSave::inspectTarget);
+    }
+
+    ConfigController(Ui ui, ExecutorService executor, ConfigImporter importer,
+            ConfigExporter exporter, ConnectionProbe connectionProbe, CertificateImporter certificateImporter,
+            ExportTargetInspector exportTargetInspector) {
         this.ui = Objects.requireNonNull(ui, "ui");
         this.executor = Objects.requireNonNull(executor, "executor");
         this.importer = Objects.requireNonNull(importer, "importer");
         this.exporter = Objects.requireNonNull(exporter, "exporter");
+        this.exportTargetInspector = Objects.requireNonNull(exportTargetInspector, "exportTargetInspector");
         this.connectionProbe = Objects.requireNonNull(connectionProbe, "connectionProbe");
         this.certificateImporter = Objects.requireNonNull(certificateImporter, "certificateImporter");
     }
@@ -355,17 +379,74 @@ public final class ConfigController implements AutoCloseable {
     public void exportConfigAsync(Path out, String json, WholeFileSave.Replacement replacement) {
         Objects.requireNonNull(out, "out");
         Objects.requireNonNull(replacement, "replacement");
-        long generation;
+        submitExport(out, generation -> runExport(generation, out, json, replacement));
+    }
+
+    /**
+     * Inspects a save target off the EDT, obtains EDT consent, then writes transactionally.
+     *
+     * <p>Safe to call from any thread. The confirmation callback runs only on the EDT and must
+     * not perform filesystem I/O. Empty consent cancels the save. A newer control action or
+     * {@link #close()} fences pending prompts and saves not yet confirmed. Confirmed saves retain
+     * the independent completion policy of {@link #exportConfigAsync(Path, String,
+     * WholeFileSave.Replacement)}. No worker waits for the dialog, and save-time checks still
+     * enforce the returned replacement policy.</p>
+     *
+     * @param out destination path after filename normalization
+     * @param json serialized configuration captured for this export
+     * @param confirmation UI callback resolving consent from the advisory target classification
+     * @throws NullPointerException when {@code out} or {@code confirmation} is {@code null}
+     */
+    public void exportConfigAsync(Path out, String json,
+            Function<WholeFileSave.TargetKind, Optional<WholeFileSave.Replacement>> confirmation) {
+        Objects.requireNonNull(out, "out");
+        Objects.requireNonNull(confirmation, "confirmation");
+        submitExport(out, generation -> inspectExportTarget(generation, out, json, confirmation));
+    }
+
+    /** Publishes one export request and submits its first phase under the existing lifecycle. */
+    private void submitExport(Path out, LongConsumer worker) {
         synchronized (lifecycleLock) {
             if (closed) {
                 return;
             }
-            generation = ++controlGeneration;
+            long generation = ++controlGeneration;
             postIfCurrentControl(generation, () -> ui.onControlStatus("Exporting configuration ..."));
-            executor.execute(() -> runExport(generation, out, json, replacement));
+            executor.execute(() -> worker.accept(generation));
         }
         Logger.logDebug("[Config] Export requested: " + DiagnosticText.value(out.toString()));
         Logger.logInfoPanelOnly("[Config] Exporting configuration to " + DiagnosticText.value(out.toString()) + ".");
+    }
+
+    private void inspectExportTarget(long generation, Path out, String json,
+            Function<WholeFileSave.TargetKind, Optional<WholeFileSave.Replacement>> confirmation) {
+        synchronized (lifecycleLock) {
+            if (closed || generation != controlGeneration) return;
+        }
+        try {
+            WholeFileSave.TargetKind kind = exportTargetInspector.inspect(out);
+            postIfCurrentControl(generation, () -> confirmExport(generation, out, json, kind, confirmation));
+        } catch (Exception e) {
+            completeExport(generation, "Export failed: " + userFacingMessage(e), false);
+        }
+    }
+
+    /** Dialogs can run a nested event loop; recheck ownership after consent before submission. */
+    private void confirmExport(long generation, Path out, String json, WholeFileSave.TargetKind kind,
+            Function<WholeFileSave.TargetKind, Optional<WholeFileSave.Replacement>> confirmation) {
+        try {
+            Optional<WholeFileSave.Replacement> replacement = confirmation.apply(kind);
+            synchronized (lifecycleLock) {
+                if (closed || generation != controlGeneration) return;
+                if (replacement.isEmpty()) {
+                    ui.onControlStatus("Export cancelled.");
+                    return;
+                }
+                executor.execute(() -> runExport(generation, out, json, replacement.get()));
+            }
+        } catch (RuntimeException e) {
+            completeExport(generation, "Export failed: " + userFacingMessage(e), false);
+        }
     }
 
     private void runExport(
@@ -383,15 +464,17 @@ public final class ConfigController implements AutoCloseable {
             status = "Export failed: " + userFacingMessage(e);
             success = false;
         }
-        String completedStatus = status;
-        boolean completedSuccessfully = success;
+        completeExport(generation, status, success);
+    }
+
+    private void completeExport(long generation, String status, boolean success) {
         postExportCompletion(generation, () -> {
-            if (completedSuccessfully) {
-                Logger.logInfoPanelOnly("[Config] " + completedStatus);
+            if (success) {
+                Logger.logInfoPanelOnly("[Config] " + status);
             } else {
-                Logger.logErrorPanelOnly("[Config] " + completedStatus);
+                Logger.logErrorPanelOnly("[Config] " + status);
             }
-        }, () -> ui.onControlStatus(completedStatus));
+        }, () -> ui.onControlStatus(status));
     }
 
     /**

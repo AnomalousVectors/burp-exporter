@@ -15,9 +15,10 @@ import java.util.concurrent.TimeUnit;
  * </ul>
  *
  * <p>Both helpers are no-ops on {@code null}, swallow no other exceptions, and restore the
- * current thread's interrupt flag when the wait is interrupted. Callers are expected to have
- * already swapped the owning reference to {@code null} under their own lock so lazy restart
- * (on the next write) is the path forward after shutdown.</p>
+ * current thread's interrupt flag when the wait is interrupted. Each owner is responsible for
+ * retiring or replacing its worker reference under its own lifecycle policy. A bounded wait can
+ * return while the worker is still alive; owners that prohibit overlapping workers must retain
+ * that ownership until termination rather than assume interruption has completed shutdown.</p>
  */
 public final class Workers {
 

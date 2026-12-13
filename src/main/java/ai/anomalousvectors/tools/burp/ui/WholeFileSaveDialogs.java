@@ -1,7 +1,6 @@
 package ai.anomalousvectors.tools.burp.ui;
 
 import java.awt.Component;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 
@@ -15,20 +14,23 @@ final class WholeFileSaveDialogs {
     private WholeFileSaveDialogs() { }
 
     /**
-     * Resolves the replacement policy after validating and, when needed, confirming the target.
+     * Resolves replacement consent from a target inspection performed by the save worker.
      *
-     * <p>Caller must invoke on the EDT. A missing target needs no prompt. Existing non-regular
-     * targets are rejected, and declining replacement returns an empty result.</p>
+     * <p>Caller must invoke on the EDT. This method performs no filesystem I/O. A missing target
+     * needs no prompt. Existing non-regular targets are rejected, and declining replacement
+     * returns an empty result. The writer retains responsibility for save-time validation.</p>
      *
      * @param parent parent component for dialogs
      * @param target resolved final target, including any required extension
+     * @param kind advisory classification obtained off the EDT
      * @return replacement policy, or empty when saving should not proceed
      */
-    static Optional<WholeFileSave.Replacement> confirmReplacement(Component parent, Path target) {
-        if (!Files.exists(target)) {
+    static Optional<WholeFileSave.Replacement> confirmReplacement(
+            Component parent, Path target, WholeFileSave.TargetKind kind) {
+        if (kind == WholeFileSave.TargetKind.MISSING) {
             return Optional.of(WholeFileSave.Replacement.CREATE_NEW);
         }
-        if (!Files.isRegularFile(target)) {
+        if (kind == WholeFileSave.TargetKind.NON_REGULAR) {
             JOptionPane.showMessageDialog(
                     parent,
                     "The selected target is not a regular file:\n" + target,

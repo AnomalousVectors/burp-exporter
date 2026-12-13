@@ -11,10 +11,38 @@ import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import ai.anomalousvectors.tools.burp.testutils.TestPathSupport;
 
 class WholeFileSaveTest {
+
+    @ParameterizedTest
+    @EnumSource(WholeFileSave.TargetKind.class)
+    void inspectTargetClassifiesWithoutChangingTarget(WholeFileSave.TargetKind kind) throws Exception {
+        Path directory = TestPathSupport.createDirectory("whole-save-inspect");
+        Path target = directory.resolve("config.json");
+        if (kind == WholeFileSave.TargetKind.REGULAR_FILE) Files.writeString(target, "original");
+        else if (kind == WholeFileSave.TargetKind.NON_REGULAR) Files.createDirectory(target);
+
+        assertThat(WholeFileSave.inspectTarget(target)).isEqualTo(kind);
+        if (kind == WholeFileSave.TargetKind.REGULAR_FILE) assertThat(Files.readString(target)).isEqualTo("original");
+        else assertThat(Files.exists(target)).isEqualTo(kind != WholeFileSave.TargetKind.MISSING);
+        assertThat(temporaryArtifacts(directory, target)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(WholeFileSave.Replacement.class)
+    void writeUtf8RejectsNonRegularTargetForEitherPolicy(WholeFileSave.Replacement replacement) throws Exception {
+        Path directory = TestPathSupport.createDirectory("whole-save-directory");
+        Path target = Files.createDirectory(directory.resolve("config.json"));
+
+        assertThatThrownBy(() -> WholeFileSave.writeUtf8(target, "replacement", replacement))
+                .isInstanceOf(IOException.class).hasMessageContaining("not a regular file");
+        assertThat(Files.isDirectory(target)).isTrue();
+        assertThat(temporaryArtifacts(directory, target)).isEmpty();
+    }
 
     @Test
     void writeUtf8_createNew_installsCompleteFileWithoutTemporaryArtifact() throws Exception {

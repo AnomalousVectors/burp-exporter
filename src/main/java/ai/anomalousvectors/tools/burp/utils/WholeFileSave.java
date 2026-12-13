@@ -24,6 +24,16 @@ import java.util.Objects;
  */
 public final class WholeFileSave {
 
+    /** Advisory target classification; the writer still validates the target before saving. */
+    public enum TargetKind {
+        /** No target was observed during inspection. */
+        MISSING,
+        /** An existing regular file requires replacement consent. */
+        REGULAR_FILE,
+        /** An existing non-regular target cannot be replaced. */
+        NON_REGULAR
+    }
+
     /** Controls whether an existing regular target may be replaced. */
     public enum Replacement {
         /** Fail if the target exists when replacement begins. */
@@ -47,6 +57,23 @@ public final class WholeFileSave {
     }
 
     private WholeFileSave() { }
+
+    /**
+     * Inspects a save target without creating or changing it.
+     *
+     * <p>Caller must invoke off the EDT because metadata access may block. The result is advisory:
+     * {@link #writeUtf8(Path, String, Replacement)} rechecks the target and enforces the confirmed
+     * replacement policy at save time.</p>
+     *
+     * @param target final target after filename normalization
+     * @return the observed target kind
+     * @throws NullPointerException when {@code target} is {@code null}
+     */
+    public static TargetKind inspectTarget(Path target) {
+        Objects.requireNonNull(target, "target");
+        if (!Files.exists(target)) return TargetKind.MISSING;
+        return Files.isRegularFile(target) ? TargetKind.REGULAR_FILE : TargetKind.NON_REGULAR;
+    }
 
     /**
      * Writes UTF-8 text through a sibling temporary file and installs it at {@code target}.
@@ -103,10 +130,11 @@ public final class WholeFileSave {
     }
 
     private static void validateExistingTarget(Path target, Replacement replacement) throws IOException {
-        if (!Files.exists(target)) {
+        TargetKind kind = inspectTarget(target);
+        if (kind == TargetKind.MISSING) {
             return;
         }
-        if (!Files.isRegularFile(target)) {
+        if (kind == TargetKind.NON_REGULAR) {
             throw new IOException("Save target exists but is not a regular file: " + target);
         }
         if (replacement == Replacement.CREATE_NEW) {
