@@ -43,6 +43,9 @@ import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.http.message.responses.HttpResponse;
 import burp.api.montoya.ui.editor.extension.EditorCreationContext;
+import burp.api.montoya.ui.editor.extension.ExtensionProvidedEditor;
+import burp.api.montoya.ui.editor.extension.ExtensionProvidedHttpRequestEditor;
+import burp.api.montoya.ui.editor.extension.ExtensionProvidedHttpResponseEditor;
 import ai.anomalousvectors.tools.burp.utils.IndexNaming;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
@@ -58,6 +61,129 @@ class RepeaterTabsIndexReporterTest {
 
     private static Object captureState() {
         return getStatic(RepeaterTabsIndexReporter.class, "runState");
+    }
+
+    @Test
+    void hiddenEditorProvidersKeepInitialAndNullBindingsUnmodified() throws Exception {
+        boolean previousRunning = RuntimeConfig.isExportRunning();
+        try {
+            RuntimeConfig.setExportRunning(false);
+            EditorCreationContext context = repeaterEditorContext();
+            SwingUtilities.invokeAndWait(() -> {
+                var requestEditor = RepeaterTabsIndexReporter.requestEditorProvider().provideHttpRequestEditor(context);
+                var responseEditor = RepeaterTabsIndexReporter.responseEditorProvider().provideHttpResponseEditor(context);
+                assertBoundEditorMessages(requestEditor, responseEditor, null);
+                assertThat(requestEditor.isEnabledFor(null)).isFalse();
+                assertThat(responseEditor.isEnabledFor(null)).isFalse();
+                requestEditor.setRequestResponse(null);
+                responseEditor.setRequestResponse(null);
+                assertBoundEditorMessages(requestEditor, responseEditor, null);
+            });
+        } finally {
+            RuntimeConfig.setExportRunning(previousRunning);
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"stopped", "disabled", "startup"})
+    void hiddenEditorProvidersPreserveMessagesAcrossAvailabilityChecksAndRebinding(String scenario)
+            throws Exception {
+        ConfigState.State previousState = RuntimeConfig.getState();
+        boolean previousRunning = RuntimeConfig.isExportRunning();
+        try {
+            TrafficExportQueueTestSupport.configureRunningTraffic(
+                    List.of("disabled".equals(scenario) ? "scanner" : "repeater_tabs"));
+            if ("stopped".equals(scenario)) RuntimeConfig.setExportRunning(false);
+            boolean startup = "startup".equals(scenario);
+            EditorCreationContext context = repeaterEditorContext();
+            Object metadata = repeaterTabMetadata("Provider tab", "Provider group", "provider-slot");
+            String firstRequest = "POST /provider?x=1&x=2 HTTP/1.1\r\nHost: example.test\r\n"
+                    + "Content-Length: 10\r\n\r\n\0π中🙂";
+            String firstResponse = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n\0π中🙂";
+            String secondRequest = "GET /rebound HTTP/1.1\r\nHost: example.test\r\nX-Wire: second\r\n\r\n";
+            String secondResponse = "HTTP/1.1 204 No Content\r\nX-Wire: second\r\n\r\n";
+            List<HttpRequestResponse> exchanges = List.of(
+                    repeaterRequestResponseWithResponse(firstRequest, firstResponse),
+                    repeaterRequestResponseWithResponse(secondRequest, secondResponse));
+            List<String> requests = List.of(firstRequest, secondRequest);
+            List<String> responses = List.of(firstResponse, secondResponse);
+            SwingUtilities.invokeAndWait(() -> {
+                if (startup) {
+                    RepeaterTabsIndexReporter.openCaptureWindowForCurrentRun();
+                    ai.anomalousvectors.tools.burp.testutils.Reflect.setStatic(
+                            RepeaterTabsIndexReporter.class, "currentStartupSelectionMetadata", metadata);
+                }
+                var requestEditor = RepeaterTabsIndexReporter.requestEditorProvider().provideHttpRequestEditor(context);
+                var responseEditor = RepeaterTabsIndexReporter.responseEditorProvider().provideHttpResponseEditor(context);
+                HttpRequestResponse previous = null;
+                for (int index = 0; index < exchanges.size(); index++) {
+                    HttpRequestResponse exchange = exchanges.get(index);
+                    assertThat(requestEditor.isEnabledFor(exchange)).isFalse();
+                    assertThat(responseEditor.isEnabledFor(exchange)).isFalse();
+                    assertBoundEditorMessages(requestEditor, responseEditor, previous);
+                    requestEditor.setRequestResponse(exchange);
+                    responseEditor.setRequestResponse(exchange);
+                    assertBoundEditorMessages(requestEditor, responseEditor, exchange);
+                    assertThat(requestEditor.getRequest().toByteArray().getBytes())
+                            .containsExactly(requests.get(index).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    assertThat(responseEditor.getResponse().toByteArray().getBytes())
+                            .containsExactly(responses.get(index).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    assertThat(RepeaterTabsIndexReporter.capturedItemCount()).isEqualTo(startup ? 1 : 0);
+                    previous = exchange;
+                }
+                requestEditor.setRequestResponse(null);
+                assertThat(requestEditor.getRequest()).isNull();
+                assertThat(responseEditor.getResponse()).isSameAs(exchanges.getLast().response());
+                responseEditor.setRequestResponse(null);
+                assertBoundEditorMessages(requestEditor, responseEditor, null);
+            });
+        } finally {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.updateState(previousState);
+            RuntimeConfig.setExportRunning(previousRunning);
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void hiddenEditorProvidersPreserveIndependentlyAbsentMessages(boolean requestAbsent) throws Exception {
+        boolean previousRunning = RuntimeConfig.isExportRunning();
+        try {
+            RuntimeConfig.setExportRunning(false);
+            HttpRequestResponse exchange = repeaterRequestResponseWithResponse(
+                    "GET /partial HTTP/1.1\r\nHost: example.test\r\n\r\n", "HTTP/1.1 204 No Content\r\n\r\n");
+            if (requestAbsent) when(exchange.request()).thenReturn(null);
+            else when(exchange.response()).thenReturn(null);
+            EditorCreationContext context = repeaterEditorContext();
+            SwingUtilities.invokeAndWait(() -> {
+                var requestEditor = RepeaterTabsIndexReporter.requestEditorProvider().provideHttpRequestEditor(context);
+                var responseEditor = RepeaterTabsIndexReporter.responseEditorProvider().provideHttpResponseEditor(context);
+                requestEditor.setRequestResponse(exchange);
+                responseEditor.setRequestResponse(exchange);
+                assertBoundEditorMessages(requestEditor, responseEditor, exchange);
+                assertThat(requestEditor.isEnabledFor(exchange)).isFalse();
+                assertThat(responseEditor.isEnabledFor(exchange)).isFalse();
+                assertBoundEditorMessages(requestEditor, responseEditor, exchange);
+            });
+        } finally {
+            RuntimeConfig.setExportRunning(previousRunning);
+        }
+    }
+
+    /** Checks the real provider contracts on the EDT without replacing their capture callbacks. */
+    private static void assertBoundEditorMessages(
+            ExtensionProvidedHttpRequestEditor requestEditor,
+            ExtensionProvidedHttpResponseEditor responseEditor,
+            HttpRequestResponse expected) {
+        assertThat(requestEditor.getRequest()).isSameAs(expected == null ? null : expected.request());
+        assertThat(responseEditor.getResponse()).isSameAs(expected == null ? null : expected.response());
+        for (ExtensionProvidedEditor editor : List.of(requestEditor, responseEditor)) {
+            assertThat(editor.isModified()).isFalse();
+            assertThat(editor.selectedData()).isNull();
+            assertThat(editor.caption()).isNotBlank();
+            assertThat(editor.uiComponent()).isInstanceOfSatisfying(JPanel.class,
+                    panel -> assertThat(panel.getComponentCount()).isZero());
+        }
     }
 
     @Test
@@ -1579,7 +1705,9 @@ class RepeaterTabsIndexReporterTest {
 
     @Test
     void buildDocument_includesRepeaterTabAndGroupNames_whenProvided() {
+        ConfigState.State previousState = RuntimeConfig.getState();
         try {
+            RuntimeConfig.updateState(unrestrictedRepeaterDocumentState());
             Map<String, Object> document = objectMap(callStatic(
                     RepeaterTabsIndexReporter.class,
                     "buildDocument",
@@ -1590,13 +1718,16 @@ class RepeaterTabsIndexReporterTest {
             assertThat(burpRepeater(document)).containsEntry("tab_name", "2");
             assertThat(burpRepeater(document)).containsEntry("tab_group", "Group Alpha");
         } finally {
+            RuntimeConfig.updateState(previousState);
             RepeaterTabsIndexReporter.clearSessionState();
         }
     }
 
     @Test
     void buildDocument_sameHttpDifferentTabNames_produceDistinctPreparedDocuments() throws Exception {
+        ConfigState.State previousState = RuntimeConfig.getState();
         try {
+            RuntimeConfig.updateState(unrestrictedRepeaterDocumentState());
             HttpRequestResponse sharedHttp = repeaterRequestResponseWithResponse(
                     "GET /shared HTTP/1.1\r\nHost: example.test\r\n\r\n",
                     "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
@@ -1623,13 +1754,16 @@ class RepeaterTabsIndexReporterTest {
             assertThat(objectMap(tab385.get("meta")).containsKey("export_id")).isFalse();
             assertThat(objectMap(tab391.get("meta")).containsKey("identity_key")).isFalse();
         } finally {
+            RuntimeConfig.updateState(previousState);
             RepeaterTabsIndexReporter.clearSessionState();
         }
     }
 
     @Test
     void buildDocument_survivesMalformedRequestAccessors_byFallingBackToRawRequestLine() {
+        ConfigState.State previousState = RuntimeConfig.getState();
         try {
+            RuntimeConfig.updateState(unrestrictedRepeaterDocumentState());
             HttpRequest request = mock(HttpRequest.class);
             HttpResponse response = mock(HttpResponse.class);
             HttpService service = mock(HttpService.class);
@@ -1695,8 +1829,22 @@ class RepeaterTabsIndexReporterTest {
             Map<String, Object> protocol = objectMap(requestDoc.get("protocol"));
             assertThat(protocol.get("http_version")).isEqualTo("HTTP/2");
         } finally {
+            RuntimeConfig.updateState(previousState);
             RepeaterTabsIndexReporter.clearSessionState();
         }
+    }
+
+    /** Builds an explicit all-scope fixture for document tests that do not exercise filtering. */
+    private static ConfigState.State unrestrictedRepeaterDocumentState() {
+        return new ConfigState.State(
+                List.of(ConfigKeys.SRC_TRAFFIC),
+                ConfigKeys.SCOPE_ALL,
+                List.of(),
+                null,
+                ConfigState.DEFAULT_SETTINGS_SUB,
+                List.of("repeater_tabs"),
+                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                null);
     }
 
     @Test
