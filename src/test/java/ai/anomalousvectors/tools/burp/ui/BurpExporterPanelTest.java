@@ -21,6 +21,23 @@ import ai.anomalousvectors.tools.burp.testutils.Reflect;
 
 class BurpExporterPanelTest {
     @Test
+    void suiteTabUnloadRetiresItsActualProcessSampler() throws Exception {
+        BurpExporterPanel panel = onEdt(BurpExporterPanel::new);
+        StatsPanel stats = Reflect.get(panel, "statsPanel", StatsPanel.class);
+        StatsProcessSampler sampler = Reflect.get(stats, "processMetrics", StatsProcessSampler.class);
+        try {
+            onEdt(sampler::attach);
+            ExecutorService executor = Reflect.get(sampler, "executor", ExecutorService.class);
+            panel.closeForUnload();
+            assertThat(sampler.isClosed()).isTrue();
+            assertThat(executor.isShutdown()).isTrue();
+            assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            panel.closeForUnload();
+        }
+    }
+
+    @Test
     void suiteTabUnloadRetiresItsActualClipboardExecutorAndFencesCompletion() throws Exception {
         CountDownLatch collecting = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);

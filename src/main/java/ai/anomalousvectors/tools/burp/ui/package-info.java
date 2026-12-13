@@ -18,6 +18,8 @@
  * <p>Caller must construct and mutate Swing views on the EDT. Background owners perform
  * destination, filesystem and native clipboard work; immutable display snapshots and status callbacks carry
  * results back to the views. Log and Stats share one bounded clipboard lane, with view-generation
- * fencing on detach and owner retirement on unload. Pure formatting helpers do not require Swing access.</p>
+ * fencing on detach and owner retirement on unload. Stats process sampling has its own coalesced
+ * worker, independent of clipboard delivery; completed readings return to the EDT with their age.
+ * Pure formatting helpers do not require Swing access.</p>
  */
 package ai.anomalousvectors.tools.burp.ui;

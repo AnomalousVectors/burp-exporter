@@ -69,6 +69,7 @@ import org.jfree.data.time.TimeSeriesCollection;
 
 import ai.anomalousvectors.tools.burp.ui.text.Tooltips;
 import ai.anomalousvectors.tools.burp.ui.text.ExporterChartPanel;
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
@@ -88,7 +89,10 @@ import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
  * current export state. Sink-specific chart/table sections are shown only when that destination is
  * selected at runtime. Caller must construct on the EDT.</p>
  *
- * <p>The runtime-state listener is transient and final and is not rebuilt after deserialization.
+ * <p>Process metrics are sampled on a bounded background worker; Swing applies completed readings
+ * and their age. Heap chart samples use the lightweight runtime heap reader on the EDT.</p>
+ *
+ * <p>Runtime listeners and background owners are transient and are not rebuilt after deserialization.
  * A deserialized panel must not be attached to a display hierarchy; construct a new panel for
  * continued use.</p>
  */
@@ -335,6 +339,10 @@ public final class StatsPanel extends JPanel {
     private final Timer refreshTimer;
     /** Clipboard actions follow this panel's attachment generation. */
     private final transient ClipboardCopy.Scope clipboardCopies;
+    /** Process collection is independent of clipboard I/O and retired with this view. */
+    private final transient StatsProcessSampler processMetrics;
+    private transient StatsProcessSampler.Result processReading;
+    private transient String processMetricsFailure;
     /** Idle-cadence tick counter for {@link #refreshVisibleStats}; reset whenever export runs. */
     private long idleRefreshSkipCounter;
     private final TimeSeriesCollection docsPerSecondDataset;
@@ -392,6 +400,7 @@ public final class StatsPanel extends JPanel {
     private final JLabel threadsLivePeakValue;
     private final JLabel gcCountTimeValue;
     private final JLabel processCpuLoadValue;
+    private final JLabel processSampleAgeValue;
     private final JLabel permanentDropsTotalValue;
     private final JLabel permanentDropReasonsValue;
     private final JLabel countBasisValue;
@@ -624,7 +633,17 @@ public final class StatsPanel extends JPanel {
     }
 
     private StatsPanel(ClipboardCopy clipboard) {
+        this(clipboard, SystemMetrics::snapshot);
+    }
+
+    /** Creates an EDT-owned view with a supplied, background-only process metrics collector. */
+    static StatsPanel withProcessMetrics(java.util.function.Supplier<SystemMetrics.Snapshot> collector) {
+        return new StatsPanel(new ClipboardCopy(), collector);
+    }
+
+    private StatsPanel(ClipboardCopy clipboard, java.util.function.Supplier<SystemMetrics.Snapshot> collector) {
         clipboardCopies = clipboard.scope();
+        processMetrics = new StatsProcessSampler(collector, this::acceptProcessMetrics);
         setLayout(new BorderLayout());
         setPreferredSize(new Dimension(PANEL_BASE_WIDTH, PANEL_BASE_HEIGHT));
 
@@ -699,7 +718,7 @@ public final class StatsPanel extends JPanel {
                         "Heap Used / Max", "Heap Committed",
                         "Non-Heap Used", "Direct Buffer Used", "Mapped Buffer Used",
                         "Threads (Live / Peak)",
-                        "GC (Count / Time)", "Process CPU Load"
+                        "GC (Count / Time)", "Process CPU Load", "Last Sample"
                 }),
                 new MetricSection("Database Session", new String[] {
                         "Throughput (10s)", "Exported Docs", "Exported Failures",
@@ -782,6 +801,7 @@ public final class StatsPanel extends JPanel {
         threadsLivePeakValue = miscValues.get("Threads (Live / Peak)");
         gcCountTimeValue = miscValues.get("GC (Count / Time)");
         processCpuLoadValue = miscValues.get("Process CPU Load");
+        processSampleAgeValue = miscValues.get("Last Sample");
         permanentDropsTotalValue = miscValues.get("Permanent Drops");
         permanentDropReasonsValue = miscValues.get("Permanent Drop Reasons");
         countBasisValue = miscValues.get("Count Basis");
@@ -900,11 +920,12 @@ public final class StatsPanel extends JPanel {
      * counter resets to zero whenever a run resumes, so the next idle period starts with a fresh
      * "emit-the-first-tick" sample.</p>
      *
-     * <p>Constructor and direct callers (including tests) bypass this gate and always do a full
-     * refresh, so unit-test paths that call {@code refreshVisibleStats} reflectively are not
-     * affected by the idle counter.</p>
+     * <p>Constructor and direct callers bypass this gate and refresh display state immediately.
+     * Full process sampling remains asynchronous and is requested only while attached.</p>
      */
     private void timerTick() {
+        if (processMetrics.isClosed()) return;
+        refreshProcessSampleAge();
         refreshAppearance();
         if (!RuntimeConfig.isExportRunning()) {
             long tick = idleRefreshSkipCounter++;
@@ -1039,7 +1060,13 @@ public final class StatsPanel extends JPanel {
         supplementalBodyUsedValue.setText(formatWhole(ExportStats.getDocsSupplementalBodyParamsUsed()));
         supplementalRejectedValue.setText(formatWhole(ExportStats.getDocsSupplementalRejectedNonForm()));
         wireBodyDroppedEntriesValue.setText(formatWhole(ExportStats.getWireBodyParamsDroppedTotal()));
-        applySystemMetrics(SystemMetrics.snapshot());
+        refreshProcessSampleAge();
+        if (processReading == null) {
+            for (JLabel value : List.of(heapUsedMaxValue, heapCommittedValue, nonHeapUsedValue,
+                    directBufferUsedValue, mappedBufferUsedValue, threadsLivePeakValue,
+                    gcCountTimeValue, processCpuLoadValue)) value.setText("n/a");
+        }
+        processMetrics.request();
 
         rebuildByIndexTable();
         rebuildFileByIndexTable();
@@ -1924,6 +1951,30 @@ public final class StatsPanel extends JPanel {
         return StatsPanelFormatters.formatBytesKbMbGb(bytes);
     }
 
+    /** Applies only the Process rows on the EDT; delayed collection does not delay other stats. */
+    private void acceptProcessMetrics(StatsProcessSampler.Result result) {
+        if (result.failure() == null) {
+            processReading = result;
+            processMetricsFailure = null;
+            applySystemMetrics(result.snapshot());
+        } else {
+            String message = DiagnosticText.exceptionMessage(result.failure());
+            if (processMetricsFailure == null && RuntimeConfig.isExportRunActive(result.runToken())) {
+                Logger.internalDebug("StatsPanel process metrics unavailable: " + message);
+            }
+            processMetricsFailure = message;
+        }
+        refreshProcessSampleAge();
+    }
+
+    private void refreshProcessSampleAge() {
+        processSampleAgeValue.setText(processReading == null ? "-"
+                : StatsPanelFormatters.formatRelativeTime(processReading.completedAtMs()));
+        processSampleAgeValue.setToolTipText(processMetricsFailure == null
+                ? "Age of the last completed process sample; values remain visible while the next sample is collected."
+                : "Process collection failed; retrying on the next refresh. " + processMetricsFailure);
+    }
+
     /**
      * Applies the latest {@link SystemMetrics.Snapshot} to the Misc Stats "Process" rows.
      *
@@ -2196,6 +2247,10 @@ public final class StatsPanel extends JPanel {
         tooltips.put("Process CPU Load", Tooltips.htmlRaw(
                 "Recent CPU utilization for the Burp JVM process (0&ndash;100%).",
                 "Shows <b>n/a</b> when the operating system does not expose a reading."));
+        tooltips.put("Last Sample", Tooltips.htmlRaw(
+                "Age of the last completed process sample.",
+                "Collection runs in the background; previous readings remain visible until it completes.",
+                "A dash means no sample has completed yet; unavailable metrics show <b>n/a</b>."));
         tooltips.put("Throughput (10s)", Tooltips.htmlRaw(
                 "Rolling search database export throughput over the last 10 seconds.",
                 "Based on successful document acknowledgements across all indexes."));
@@ -2499,7 +2554,7 @@ public final class StatsPanel extends JPanel {
      * data) are skipped rather than charted as zeros so the line doesn't dip artificially.
      */
     private void sampleMemorySeries(Millisecond tick) {
-        SystemMetrics.Snapshot snapshot = SystemMetrics.snapshot();
+        SystemMetrics.HeapSnapshot snapshot = SystemMetrics.heapSnapshot();
         long heapUsedBytes = snapshot.heapUsedBytes();
         long heapCommittedBytes = snapshot.heapCommittedBytes();
         if (heapUsedBytes >= 0) {
@@ -3194,16 +3249,17 @@ public final class StatsPanel extends JPanel {
             Map<String, List<Component>> sections) { }
 
     /**
-     * Starts periodic refresh while this panel is in the display hierarchy.
+     * Starts periodic refresh and process sampling while this panel is in the display hierarchy.
      *
-     * <p>Burp may remove/add tab content on tab switches. Keeping timer lifecycle tied to
-     * add/remove prevents unnecessary refresh work while the panel is not visible. Caller must
-     * invoke on the EDT.</p>
+     * <p>The timer and collector follow attachment rather than export-run lifetime. Hiding an
+     * attached tab does not detach it. Caller must invoke on the EDT.</p>
      */
     @Override
     public void addNotify() {
         super.addNotify();
+        if (processMetrics.isClosed()) return;
         clipboardCopies.attach();
+        processMetrics.attach();
         refreshAppearance();
         RuntimeConfig.registerStateListener(runtimeStateListener);
         if (!refreshTimer.isRunning()) {
@@ -3215,18 +3271,30 @@ public final class StatsPanel extends JPanel {
     }
 
     /**
-     * Stops periodic refresh when panel is removed from the display hierarchy.
+     * Stops periodic refresh and invalidates process samples for this attachment.
      *
      * <p>Caller must invoke on the EDT.</p>
      */
     @Override
     public void removeNotify() {
         clipboardCopies.detach();
+        processMetrics.detach();
         if (refreshTimer.isRunning()) {
             refreshTimer.stop();
         }
         RuntimeConfig.unregisterStateListener(runtimeStateListener);
         super.removeNotify();
+    }
+
+    /** Fences sampling from the unload thread, then retires Swing callbacks on the EDT. */
+    void closeForUnload() {
+        processMetrics.close();
+        Runnable retire = () -> {
+            refreshTimer.stop();
+            RuntimeConfig.unregisterStateListener(runtimeStateListener);
+        };
+        if (SwingUtilities.isEventDispatchThread()) retire.run();
+        else SwingUtilities.invokeLater(retire);
     }
 
     /** Queued notifications refresh current preferences only while the panel is attached. */

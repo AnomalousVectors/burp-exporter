@@ -20,6 +20,7 @@ public final class BurpExporterPanel extends JPanel {
     private static final long serialVersionUID = 1L;
 
     private final ConfigPanel configPanel;
+    private final StatsPanel statsPanel;
     /** One clipboard delivery lane is shared across views and retired on unload. */
     private final transient ClipboardCopy clipboard = new ClipboardCopy();
     /** Live tooltip ownership is disposed on unload and is not serialized. */
@@ -37,10 +38,11 @@ public final class BurpExporterPanel extends JPanel {
         JTabbedPane tabbedPane = new JTabbedPane();
 
         configPanel = new ConfigPanel();
+        statsPanel = StatsPanel.withClipboard(clipboard);
 
         tabbedPane.addTab("Config", ScrollPanes.wrap(configPanel));
         tabbedPane.addTab("Log",    ScrollPanes.wrap(LogPanel.withClipboard(clipboard)));
-        tabbedPane.addTab("Stats",  ScrollPanes.wrap(StatsPanel.withClipboard(clipboard)));
+        tabbedPane.addTab("Stats",  ScrollPanes.wrap(statsPanel));
         tabbedPane.addTab("About",  ScrollPanes.wrap(new AboutPanel()));
 
         add(tabbedPane, BorderLayout.CENTER);
@@ -55,6 +57,7 @@ public final class BurpExporterPanel extends JPanel {
      */
     public void closeForUnload() {
         clipboard.close();
+        statsPanel.closeForUnload();
         tooltips.close();
         configPanel.closeForUnload();
     }

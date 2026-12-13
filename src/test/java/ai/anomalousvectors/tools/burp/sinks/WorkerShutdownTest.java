@@ -76,6 +76,7 @@ class WorkerShutdownTest {
             Map.entry("ui/controller/ConfigController.java", 2),
             Map.entry("ui/LogPanel.java", 1),
             Map.entry("ui/StatsPanel.java", 1),
+            Map.entry("ui/StatsProcessSampler.java", 1),
             Map.entry("ui/text/ExporterTooltips.java", 1),
             Map.entry("utils/concurrent/EdtMonitor.java", 2),
             Map.entry("utils/concurrent/LazyScheduler.java", 2),
@@ -112,7 +113,12 @@ class WorkerShutdownTest {
      * Its idle thread expires, panel detachment fences the view generation, and suite-tab unload
      * immediately interrupts and retires the executor without waiting for native clipboard I/O.
      * ClipboardCopyTest covers blocked/non-cooperative preparation, stale completions and refusal
-     * to replace a busy owner; BurpExporterPanelTest exercises the actual unload entry point.</p>
+     * to replace a busy owner; BurpExporterPanelTest exercises the actual unload entry point.
+     * Stats process sampling starts on attachment and coalesces refresh intents into one worker
+     * plus one follow-up. Detachment interrupts and fences the old generation without replacing
+     * a still-running collector. Its idle thread expires, and root unload closes it without waiting
+     * for process queries. StatsProcessSamplerTest covers bounded work, reattachment, failure and
+     * non-cooperative retirement; StatsProcessSamplingTest covers the actual panel integration.</p>
      *
      * <p>Startup coordination, snapshot flush/dual-sink pools, and per-snapshot build pools are
      * run-token owned, cancelled on Stop/unload, bounded by the shared Stop/unload budget, and

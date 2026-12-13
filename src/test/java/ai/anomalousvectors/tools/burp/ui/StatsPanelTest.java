@@ -969,21 +969,31 @@ class StatsPanelTest {
     }
 
     @Test
-    void miscStatsCard_exposesHeapCommittedAndBufferPoolRows() {
+    void miscStatsCard_exposesHeapCommittedAndBufferPoolRows() throws Exception {
         StatsPanel panel = onEdt(StatsPanel::new);
         JLabel heapUsedMaxValue = JLabel.class.cast(get(panel, "heapUsedMaxValue"));
         JLabel heapCommittedValue = JLabel.class.cast(get(panel, "heapCommittedValue"));
         JLabel directBufferUsedValue = JLabel.class.cast(get(panel, "directBufferUsedValue"));
         JLabel mappedBufferUsedValue = JLabel.class.cast(get(panel, "mappedBufferUsedValue"));
 
-        onEdt(() -> call(panel, "refreshDashboard"));
-
-        // Heap rows are populated from a live SystemMetrics.snapshot(), so we cannot pin exact
-        // values - just confirm they contain a percent annotation and a unit suffix.
-        assertThat(heapUsedMaxValue.getText()).matches(".+ / .+ \\(\\d+\\.\\d+%\\)");
-        assertThat(heapCommittedValue.getText()).matches(".+ \\(\\d+\\.\\d+%\\)");
-        assertThat(directBufferUsedValue.getText()).isNotEmpty();
-        assertThat(mappedBufferUsedValue.getText()).isNotEmpty();
+        try {
+            onEdt(panel::addNotify);
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (onEdt(() -> heapUsedMaxValue.getText().equals("n/a"))) {
+                if (System.nanoTime() >= deadline) throw new AssertionError("Process metrics did not arrive");
+                java.util.concurrent.TimeUnit.MILLISECONDS.sleep(10);
+            }
+            // The background snapshot is live: assert presentation without pinning JVM usage.
+            onEdt(() -> {
+                assertThat(heapUsedMaxValue.getText()).matches(".+ / .+ \\(\\d+\\.\\d+%\\)");
+                assertThat(heapCommittedValue.getText()).matches(".+ \\(\\d+\\.\\d+%\\)");
+                assertThat(directBufferUsedValue.getText()).isNotEmpty();
+                assertThat(mappedBufferUsedValue.getText()).isNotEmpty();
+            });
+        } finally {
+            panel.closeForUnload();
+            onEdt(panel::removeNotify);
+        }
     }
 
     @Test

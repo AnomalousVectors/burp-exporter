@@ -9,7 +9,9 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Font;
+import java.beans.PropertyChangeListener;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -76,6 +78,7 @@ class StatsPanelAppearanceTest {
     @AfterEach
     void restore() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
+            panel.closeForUnload();
             if (panel.isDisplayable()) panel.removeNotify();
             try {
                 UIManager.setLookAndFeel(previousLookAndFeel);
@@ -204,8 +207,9 @@ class StatsPanelAppearanceTest {
     @Test
     void lookAndFeelReplacementAndNewPanelsUseCurrentPaletteWithoutGlobalListeners() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            int managerListeners = UIManager.getPropertyChangeListeners().length;
-            int defaultsListeners = UIManager.getDefaults().getPropertyChangeListeners().length;
+            List<PropertyChangeListener> managerListeners = nonBorderListeners(UIManager.getPropertyChangeListeners());
+            List<PropertyChangeListener> defaultsListeners = nonBorderListeners(
+                    UIManager.getDefaults().getPropertyChangeListeners());
             try {
                 UIManager.setLookAndFeel(new MetalLookAndFeel());
             } catch (javax.swing.UnsupportedLookAndFeelException failure) {
@@ -214,15 +218,16 @@ class StatsPanelAppearanceTest {
             LIGHT.install();
             SwingUtilities.updateComponentTreeUI(panel);
             assertPalette(LIGHT);
-            assertThat(UIManager.getPropertyChangeListeners()).hasSize(managerListeners);
-            assertThat(UIManager.getDefaults().getPropertyChangeListeners()).hasSize(defaultsListeners);
+            assertThat(nonBorderListeners(UIManager.getPropertyChangeListeners()))
+                    .containsExactlyInAnyOrderElementsOf(managerListeners);
+            assertThat(nonBorderListeners(UIManager.getDefaults().getPropertyChangeListeners()))
+                    .containsExactlyInAnyOrderElementsOf(defaultsListeners);
             StatsPanel newer = new StatsPanel();
             assertThat(get(newer, "memoryChart", JFreeChart.class).getBackgroundPaint()).isEqualTo(LIGHT.background());
-            // Constructing titled cards adds JDK-owned listeners; no exporter owner is registered.
-            assertThat(UIManager.getPropertyChangeListeners()).noneMatch(listener ->
-                    listener.getClass().getName().startsWith("ai.anomalousvectors."));
-            assertThat(UIManager.getDefaults().getPropertyChangeListeners()).noneMatch(listener ->
-                    listener.getClass().getName().startsWith("ai.anomalousvectors."));
+            assertThat(nonBorderListeners(UIManager.getPropertyChangeListeners()))
+                    .containsExactlyInAnyOrderElementsOf(managerListeners);
+            assertThat(nonBorderListeners(UIManager.getDefaults().getPropertyChangeListeners()))
+                    .containsExactlyInAnyOrderElementsOf(defaultsListeners);
             assertThat(get(newer, "refreshTimer", Timer.class).isRunning()).isFalse();
         });
     }
@@ -292,6 +297,13 @@ class StatsPanelAppearanceTest {
         assertThat(key.getForeground()).isEqualTo(palette.text());
         assertThat(key.getFont().getSize()).isEqualTo(palette.size());
         assertThat(row.getMaximumSize().height).isEqualTo(row.getPreferredSize().height);
+    }
+
+    /** JDK titled-border callbacks are weak/cleaner-owned; GC can remove them during this test. */
+    private static List<PropertyChangeListener> nonBorderListeners(PropertyChangeListener[] listeners) {
+        return Arrays.stream(listeners)
+                .filter(listener -> !listener.getClass().getName().startsWith("javax.swing.border.TitledBorder$"))
+                .toList();
     }
 
     private static JPanel findRow(JPanel panel) {

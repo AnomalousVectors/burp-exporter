@@ -33,7 +33,9 @@ class ClipboardCopyTest {
 
     @AfterEach
     void closeOwners() {
-        owners.forEach(ClipboardCopy::close);
+        for (ClipboardCopy owner : owners) {
+            owner.close();
+        }
         onEdt(() -> {});
     }
 
