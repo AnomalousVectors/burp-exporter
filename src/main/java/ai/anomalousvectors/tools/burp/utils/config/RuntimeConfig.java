@@ -617,6 +617,24 @@ public final class RuntimeConfig {
     }
 
     /**
+     * Caps a worker's termination allowance at the active Stop deadline.
+     *
+     * <p>Call immediately before a bounded wait so sequential owners consume the same deadline.
+     * Outside a Stop lifecycle, the caller's nonnegative allowance is unchanged. An exhausted
+     * deadline returns zero; callers must treat zero as cancellation without waiting, never as
+     * an indefinite join. This method is thread-safe and does not wait or change lifecycle state.</p>
+     *
+     * @param timeoutMs caller's maximum wait in milliseconds; negative values are treated as zero
+     * @return nonnegative allowance, capped by the remaining Stop time when a deadline exists
+     */
+    public static long limitToExportStopBudgetMs(long timeoutMs) {
+        long allowance = Math.max(0L, timeoutMs);
+        return exportStopDeadlineNanos.get() == 0L
+                ? allowance
+                : Math.min(allowance, remainingExportStopBudgetMs());
+    }
+
+    /**
      * Returns whether the cooperative Stop UX wall-clock budget has expired.
      *
      * @return {@code true} when Stop should finish immediately and discard remaining work

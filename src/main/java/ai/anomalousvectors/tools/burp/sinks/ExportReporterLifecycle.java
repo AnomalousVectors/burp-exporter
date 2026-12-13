@@ -152,7 +152,8 @@ public final class ExportReporterLifecycle {
      *
      * <p>The coordinator retires first so it cannot submit more chunk work while the two flush
      * pools are stopping. Repeated calls and calls for a run that no longer owns the workers are
-     * harmless.</p>
+     * harmless. An active Stop deadline also caps the supplied budget; an expired deadline
+     * requests cancellation without waiting.</p>
      *
      * @param token run whose snapshot workers should stop
      * @param timeoutMs total termination budget in milliseconds
@@ -160,7 +161,7 @@ public final class ExportReporterLifecycle {
      */
     public static boolean shutdownSnapshotWorkers(ExportRunToken token, long timeoutMs) {
         long deadline = System.nanoTime()
-                + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
+                + TimeUnit.MILLISECONDS.toNanos(RuntimeConfig.limitToExportStopBudgetMs(timeoutMs));
         boolean coordinatorStopped = StartupSnapshotCoordinator.shutdownRun(
                 token,
                 remainingMillis(deadline));

@@ -7,9 +7,19 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static ai.anomalousvectors.tools.burp.testutils.Reflect.getStatic;
+import static ai.anomalousvectors.tools.burp.testutils.Reflect.set;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.longThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 
@@ -106,6 +116,40 @@ class LazySchedulerTest {
 
         assertThat(holder.isStarted()).isFalse();
         assertThat(holder.peek()).isNull();
+    }
+
+    @Test
+    void sequentialStops_shareDeadline_andStillCancelAfterBudgetExpires() throws Exception {
+        holder = new LazyScheduler("lazy-scheduler-shared-deadline", 30_000L);
+        LazyScheduler second = new LazyScheduler("lazy-scheduler-expired-deadline", 30_000L);
+        ScheduledExecutorService firstExecutor = mock(ScheduledExecutorService.class);
+        ScheduledExecutorService secondExecutor = mock(ScheduledExecutorService.class);
+        AtomicLong deadline = getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class);
+        long previousDeadline = deadline.get();
+        set(holder, "executor", firstExecutor);
+        set(second, "executor", secondExecutor);
+        try {
+            deadline.set(System.nanoTime() + TimeUnit.SECONDS.toNanos(10L));
+            when(firstExecutor.awaitTermination(anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> {
+                // Model the first owner consuming the deadline without a timed fixture sleep.
+                deadline.set(System.nanoTime() - 1L);
+                return false;
+            });
+
+            holder.stop();
+            second.stop();
+
+            verify(firstExecutor).shutdownNow();
+            verify(firstExecutor).awaitTermination(
+                    longThat(wait -> wait > 0L && wait <= 10_000L), eq(TimeUnit.MILLISECONDS));
+            verify(secondExecutor).shutdownNow();
+            verify(secondExecutor, never()).awaitTermination(anyLong(), eq(TimeUnit.MILLISECONDS));
+            assertThat(holder.peek()).isNull();
+            assertThat(second.peek()).isNull();
+        } finally {
+            deadline.set(previousDeadline);
+            second.stop();
+        }
     }
 
     @Test

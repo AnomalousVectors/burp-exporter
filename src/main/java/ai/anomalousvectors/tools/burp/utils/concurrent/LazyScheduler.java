@@ -168,8 +168,9 @@ public final class LazyScheduler {
      *
      * <p>Safe to call from any thread and safe to call more than once. A subsequent
      * {@link #getOrStart()} creates a fresh executor. The termination wait is bounded by the
-     * configured timeout. If that wait is interrupted, the current thread's interrupt flag is
-     * restored before returning.</p>
+     * configured timeout, capped by the remaining shared Stop budget when Stop is active. Once
+     * that budget expires, cancellation still occurs without a termination wait. If the wait is
+     * interrupted, the current thread's interrupt flag is restored before returning.</p>
      */
     public void stop() {
         ScheduledExecutorService current;
@@ -178,6 +179,6 @@ public final class LazyScheduler {
             executor = null;
             recurringStarted = false;
         }
-        Workers.awaitExecutorShutdown(current, shutdownTimeoutMs);
+        Workers.awaitExecutorShutdown(current, RuntimeConfig.limitToExportStopBudgetMs(shutdownTimeoutMs));
     }
 }

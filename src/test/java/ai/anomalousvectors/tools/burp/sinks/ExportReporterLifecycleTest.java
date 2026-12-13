@@ -4,6 +4,10 @@ import static ai.anomalousvectors.tools.burp.testutils.LazySchedulers.peek;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.longThat;
+import static ai.anomalousvectors.tools.burp.testutils.Reflect.getStatic;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -13,6 +17,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +32,8 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
+import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotFlushExecutor;
 import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnector;
 import burp.api.montoya.MontoyaApi;
@@ -38,6 +46,50 @@ import burp.api.montoya.http.message.responses.HttpResponse;
 import burp.api.montoya.project.Project;
 
 class ExportReporterLifecycleTest {
+
+    @Test
+    void snapshotShutdownAfterStopDeadline_cancelsBothOwnersWithoutNewWait() {
+        AtomicLong deadline = getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class);
+        long previousDeadline = deadline.get();
+        var token = new RuntimeConfig.ExportRunToken(77L);
+        try (var coordinator = mockStatic(StartupSnapshotCoordinator.class);
+                var flush = mockStatic(SnapshotFlushExecutor.class)) {
+            deadline.set(System.nanoTime() - 1L);
+            coordinator.when(() -> StartupSnapshotCoordinator.shutdownRun(token, 0L)).thenReturn(false);
+            flush.when(() -> SnapshotFlushExecutor.shutdownRun(token, 0L)).thenReturn(true);
+
+            assertThat(ExportReporterLifecycle.shutdownSnapshotWorkers(token, 1_000L)).isFalse();
+
+            coordinator.verify(() -> StartupSnapshotCoordinator.shutdownRun(token, 0L));
+            flush.verify(() -> SnapshotFlushExecutor.shutdownRun(token, 0L));
+        } finally {
+            deadline.set(previousDeadline);
+        }
+    }
+
+    @Test
+    void snapshotShutdownNearDeadline_capsLongCallerAllowance() {
+        AtomicLong deadline = getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class);
+        long previousDeadline = deadline.get();
+        var token = new RuntimeConfig.ExportRunToken(78L);
+        try (var coordinator = mockStatic(StartupSnapshotCoordinator.class);
+                var flush = mockStatic(SnapshotFlushExecutor.class)) {
+            deadline.set(System.nanoTime() + TimeUnit.SECONDS.toNanos(10L));
+            coordinator.when(() -> StartupSnapshotCoordinator.shutdownRun(
+                    eq(token), longThat(wait -> wait > 0L && wait <= 10_000L))).thenReturn(true);
+            flush.when(() -> SnapshotFlushExecutor.shutdownRun(
+                    eq(token), longThat(wait -> wait > 0L && wait <= 10_000L))).thenReturn(true);
+
+            assertThat(ExportReporterLifecycle.shutdownSnapshotWorkers(token, 30_000L)).isTrue();
+
+            coordinator.verify(() -> StartupSnapshotCoordinator.shutdownRun(
+                    eq(token), longThat(wait -> wait > 0L && wait <= 10_000L)));
+            flush.verify(() -> SnapshotFlushExecutor.shutdownRun(
+                    eq(token), longThat(wait -> wait > 0L && wait <= 10_000L)));
+        } finally {
+            deadline.set(previousDeadline);
+        }
+    }
 
     @Test
     void resetForTests_stopsSchedulers_and_clearsProcessLocalState() {

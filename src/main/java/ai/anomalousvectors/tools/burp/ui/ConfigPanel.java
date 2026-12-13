@@ -901,10 +901,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 }
                 RuntimeConfig.setExportRunning(false);
                 TrafficExportQueue.stopWorker(RuntimeConfig.remainingExportStopBudgetMs());
-                long snapshotShutdownMs = Math.max(
-                        Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS,
-                        RuntimeConfig.remainingExportStopBudgetMs());
-                if (!ExportReporterLifecycle.shutdownSnapshotWorkers(stoppedRun, snapshotShutdownMs)) {
+                if (!ExportReporterLifecycle.shutdownSnapshotWorkers(
+                        stoppedRun, RuntimeConfig.remainingExportStopBudgetMs())) {
                     forceAborted = true;
                     RuntimeConfig.requestExportStopForceAbort();
                     Logger.logWarnPanelOnly(

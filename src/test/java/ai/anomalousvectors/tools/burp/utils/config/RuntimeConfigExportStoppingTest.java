@@ -3,6 +3,7 @@ package ai.anomalousvectors.tools.burp.utils.config;
 import java.time.Instant;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.AfterEach;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static ai.anomalousvectors.tools.burp.testutils.Reflect.getStatic;
 
 class RuntimeConfigExportStoppingTest {
 
@@ -47,6 +49,37 @@ class RuntimeConfigExportStoppingTest {
         assertThat(RuntimeConfig.remainingExportStopBudgetMs())
                 .isPositive()
                 .isLessThanOrEqualTo(RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS);
+    }
+
+    @Test
+    void terminationAllowanceWithoutStop_preservesCallerLimit_andNormalizesNegativeValues() {
+        assertThat(RuntimeConfig.limitToExportStopBudgetMs(1_000L)).isEqualTo(1_000L);
+        assertThat(RuntimeConfig.limitToExportStopBudgetMs(0L)).isZero();
+        assertThat(RuntimeConfig.limitToExportStopBudgetMs(-1L)).isZero();
+    }
+
+    @Test
+    void terminationAllowanceDuringStop_neverExtendsEitherLimit() {
+        RuntimeConfig.beginExportStop();
+
+        assertThat(RuntimeConfig.limitToExportStopBudgetMs(Long.MAX_VALUE))
+                .isPositive().isLessThanOrEqualTo(RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS);
+        assertThat(RuntimeConfig.limitToExportStopBudgetMs(10L)).isEqualTo(10L);
+        assertThat(RuntimeConfig.limitToExportStopBudgetMs(0L)).isZero();
+        assertThat(RuntimeConfig.limitToExportStopBudgetMs(-1L)).isZero();
+    }
+
+    @Test
+    void terminationAllowanceAfterDeadline_isZeroUntilStopOwnerCompletes() {
+        Thread owner = Thread.currentThread();
+        RuntimeConfig.beginExportStop();
+        RuntimeConfig.beginExportStopWorker(owner);
+        getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class)
+                .set(System.nanoTime() - 1L);
+
+        assertThat(RuntimeConfig.limitToExportStopBudgetMs(1_000L)).isZero();
+        RuntimeConfig.endExportStopWorker(owner);
+        assertThat(RuntimeConfig.limitToExportStopBudgetMs(1_000L)).isEqualTo(1_000L);
     }
 
     @Test
