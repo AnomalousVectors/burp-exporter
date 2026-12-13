@@ -54,6 +54,7 @@ class ExporterIndexStatsReporterFinalPushIT {
         Assumptions.assumeTrue(OpenSearchReachable.isReachable(), "OpenSearch dev cluster not reachable");
         deleteIndex("exporter");
         createIndex("exporter");
+        ExportStats.resetForTests();
 
         RuntimeConfig.updateState(new ConfigState.State(
                 List.of(ConfigKeys.SRC_EXPORTER),
@@ -105,7 +106,9 @@ class ExporterIndexStatsReporterFinalPushIT {
                                 .field(ExporterIndexStatsReporter.EXPORTER_FINAL_RUNNING_FIELD)
                                 .value(FieldValue.of(false)))))));
         CountResponse count = client.count(countRequest);
-        assertThat(count.count()).isGreaterThanOrEqualTo(1);
+        assertThat(count.count()).isEqualTo(1);
+        assertThat(ExportStats.getExportedCount("exporter")).isEqualTo(count.count());
+        assertThat(ExportStats.getTotalSuccessCount()).isEqualTo(count.count());
 
         SearchRequest searchRequest = SearchRequest.of(s -> s
                 .index(indexName)
@@ -122,6 +125,8 @@ class ExporterIndexStatsReporterFinalPushIT {
                 search.hits().hits().getFirst().source(),
                 "indexed exporter stats document");
         assertThat(source.path("event").path("data").path("export").path("running").asBoolean()).isFalse();
+        assertThat(source.path("event").path("data").path("indexes")
+                .path("exporter").path("exported").asLong()).isEqualTo(count.count());
         JsonNode stats = source.path("event").path("data").path("stats");
         assertThat(source.path("event").path("data").path("traffic")
                 .has("proxy_correlation")).isFalse();

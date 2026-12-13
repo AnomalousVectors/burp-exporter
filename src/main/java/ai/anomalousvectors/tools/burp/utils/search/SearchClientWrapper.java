@@ -254,6 +254,11 @@ public class SearchClientWrapper {
      * <p>Uses a one-shot database index attempt (no retry queue) so final exporter stats can be
      * written after the UI sets export stopped but before connectors close.</p>
      *
+     * <p>Captures the originating run before file or network I/O. Already-started delivery may
+     * acknowledge during that run's cooperative Stop; completed Stop or a replacement Start
+     * revokes accounting permission. Normal database admission still requires export readiness.
+     * Explicit unscoped shutdown calls remain available before connector teardown.</p>
+     *
      * @param baseUrl search-database base URL
      * @param indexName target index name
      * @param indexKey logical index key for stats
@@ -262,6 +267,23 @@ public class SearchClientWrapper {
      * @return structured outcome including failure detail when available
      */
     public static ShutdownDocumentPushResult pushDocumentDuringShutdown(
+            String baseUrl,
+            String indexName,
+            String indexKey,
+            Map<String, Object> document,
+            boolean duringShutdown) {
+        if (ExportRunContext.isStale()) {
+            return new ShutdownDocumentPushResult(false, "Originating export run is no longer active");
+        }
+        var token = ExportRunContext.captureToken();
+        if (token.isValid()) {
+            return ExportRunContext.callForDrain(token, () -> pushCapturedDocument(
+                    baseUrl, indexName, indexKey, document, duringShutdown));
+        }
+        return pushCapturedDocument(baseUrl, indexName, indexKey, document, duringShutdown);
+    }
+
+    private static ShutdownDocumentPushResult pushCapturedDocument(
             String baseUrl,
             String indexName,
             String indexKey,
@@ -279,6 +301,9 @@ public class SearchClientWrapper {
         SingleDocPushResult result = duringShutdown
                 ? IndexingRetryCoordinator.getInstance().pushPreparedDocumentDuringShutdown(baseUrl, prepared)
                 : IndexingRetryCoordinator.getInstance().pushPreparedDocumentWithResult(baseUrl, prepared);
+        if (ExportRunContext.isStale()) {
+            return new ShutdownDocumentPushResult(false, "Originating export run is no longer active");
+        }
         if (result.success()) {
             ExportStats.recordBulkBreakdown(indexKey, result.breakdown());
             ExportStats.recordExportedBytes(indexKey, prepared.estimatedBulkBytes());

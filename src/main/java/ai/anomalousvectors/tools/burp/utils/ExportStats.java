@@ -2,10 +2,8 @@ package ai.anomalousvectors.tools.burp.utils;
 
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,12 +47,9 @@ public final class ExportStats {
                     "ambiguous_null",
                     "none"));
     private static final int LAST_ERROR_MAX_LEN = 200;
-    private static final long THROUGHPUT_WINDOW_MS = 60_000L;
-    private static final long THROUGHPUT_WINDOW_SHORT_MS = 10_000L;
-    private static final int THROUGHPUT_CAP = 10_000;
-
-    /** Pairs of { timeMs, count } for successes in the last 60s. Old entries pruned on read. */
-    private static final List<long[]> recentSuccesses = Collections.synchronizedList(new ArrayList<>());
+    private static final int THROUGHPUT_WINDOW_MS = 60_000;
+    private static final int THROUGHPUT_WINDOW_SHORT_MS = 10_000;
+    private static final RollingSuccessWindow throughput = new RollingSuccessWindow(THROUGHPUT_WINDOW_MS);
 
     private static final Map<String, PerIndexStats> STATS = new ConcurrentHashMap<>();
     private static final Map<String, TrafficSourceStats> TRAFFIC_SOURCE_STATS = new ConcurrentHashMap<>();
@@ -230,21 +225,7 @@ public final class ExportStats {
                 firstTrafficSuccessAtMs.compareAndSet(-1, now);
             }
         }
-        synchronized (recentSuccesses) {
-            recentSuccesses.add(new long[] { now, count });
-            if (recentSuccesses.size() > THROUGHPUT_CAP) {
-                pruneRecentSuccessesOlderThan(now - THROUGHPUT_WINDOW_MS);
-            }
-        }
-    }
-
-    private static void pruneRecentSuccessesOlderThan(long cutoffMs) {
-        Iterator<long[]> it = recentSuccesses.iterator();
-        while (it.hasNext()) {
-            if (it.next()[0] < cutoffMs) {
-                it.remove();
-            }
-        }
+        throughput.record(count);
     }
 
     /**
@@ -1807,7 +1788,7 @@ public final class ExportStats {
 
     /**
      * Returns documents per second over the last 60 seconds (rolling throughput).
-     * Prunes entries older than the window. Thread-safe.
+     * Thread-safe; reading this window does not change another window's retained history.
      *
      * @return docs/sec (0.0 or positive)
      */
@@ -1817,7 +1798,7 @@ public final class ExportStats {
 
     /**
      * Returns documents per second over the last 10 seconds (rolling throughput).
-     * Prunes entries older than the window. Thread-safe.
+     * Thread-safe; reading this window does not change another window's retained history.
      *
      * @return docs/sec (0.0 or positive)
      */
@@ -1825,20 +1806,8 @@ public final class ExportStats {
         return getThroughputDocsPerSec(THROUGHPUT_WINDOW_SHORT_MS);
     }
 
-    private static double getThroughputDocsPerSec(long windowMs) {
-        long now = System.currentTimeMillis();
-        long cutoff = now - windowMs;
-        long sum;
-        synchronized (recentSuccesses) {
-            pruneRecentSuccessesOlderThan(cutoff);
-            sum = 0;
-            for (long[] pair : recentSuccesses) {
-                if (pair[0] >= cutoff) {
-                    sum += pair[1];
-                }
-            }
-        }
-        return sum / (windowMs / 1000.0);
+    private static double getThroughputDocsPerSec(int windowMs) {
+        return throughput.ratePerSecond(windowMs);
     }
 
     /**
@@ -1893,9 +1862,7 @@ public final class ExportStats {
         lastBulkTargetBatch.set(-1);
         lastBulkAttemptedDocs.set(-1);
         resetRunPeaks();
-        synchronized (recentSuccesses) {
-            recentSuccesses.clear();
-        }
+        throughput.reset();
         trafficQueueDrops.set(0L);
         trafficSpillEnqueued.set(0L);
         trafficSpillDequeued.set(0L);
