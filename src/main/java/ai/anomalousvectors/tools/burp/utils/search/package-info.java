@@ -19,6 +19,9 @@
  *   <li>{@link BulkNdjsonResponseParser} classifies item outcomes; senders reconcile them with
  *       the attempted batch before accounting or retry. Prepared operation identities survive
  *       retries, and database retries do not append the same documents to Files again.</li>
+ *   <li>{@link SearchClientWrapper#awaitPendingSingleDocuments} joins accepted single-document
+ *       writes before Stop builds final statistics. Tracking retains only per-run counts and
+ *       releases ownership after acknowledgement accounting, including exceptional exits.</li>
  *   <li>{@link SearchHttpExecutor} shares certificate transport between raw index management
  *       and bulk delivery. {@link SearchResponseBodies} bounds replies during acquisition, separately
  *       from captured application bodies. Oversized acknowledgments remain explicit failures.</li>

@@ -277,10 +277,34 @@ public class SearchClientWrapper {
         }
         var token = ExportRunContext.captureToken();
         if (token.isValid()) {
-            return ExportRunContext.callForDrain(token, () -> pushCapturedDocument(
-                    baseUrl, indexName, indexKey, document, duringShutdown));
+            return ExportRunContext.callForDrain(token, () -> {
+                if (!SingleDocumentDelivery.begin(token, duringShutdown)) {
+                    return new ShutdownDocumentPushResult(false, "Originating export run is no longer active");
+                }
+                try {
+                    return pushCapturedDocument(baseUrl, indexName, indexKey, document, duringShutdown);
+                } finally {
+                    SingleDocumentDelivery.finish(token);
+                }
+            });
         }
         return pushCapturedDocument(baseUrl, indexName, indexKey, document, duringShutdown);
+    }
+
+    /**
+     * Awaits already-started single-document delivery and its acknowledgement accounting.
+     *
+     * <p>Caller must run off the EDT after closing normal run admission and joining diagnostic
+     * producers. Waits only for the supplied run, within both {@code timeoutMs} and the remaining
+     * Stop budget. An idle run returns immediately. Interruption preserves the interrupt flag;
+     * timeout, force-abort or replacement ownership returns without cancelling delivery.</p>
+     *
+     * @param token run whose accepted writes must settle before final statistics are built
+     * @param timeoutMs maximum wait in milliseconds; nonpositive values never wait
+     * @return {@code true} when no single-document writes remain for this run
+     */
+    public static boolean awaitPendingSingleDocuments(RuntimeConfig.ExportRunToken token, long timeoutMs) {
+        return SingleDocumentDelivery.awaitIdle(token, timeoutMs);
     }
 
     private static ShutdownDocumentPushResult pushCapturedDocument(

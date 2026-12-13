@@ -102,6 +102,7 @@ import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
 import ai.anomalousvectors.tools.burp.utils.config.TrafficToolCatalog;
 import ai.anomalousvectors.tools.burp.utils.search.BulkRateLimitBackoff;
 import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
+import ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper;
 import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnector;
@@ -869,7 +870,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         ExportShutdownStatus.Snapshot snapshot = callbacks.snapshot();
         Thread stopThread = new Thread(() -> {
             boolean forceAborted = false;
-            RuntimeConfig.ExportRunToken stoppedRun = RuntimeConfig.lastInvalidatedExportRunToken();
+            RuntimeConfig.ExportRunToken stoppedRun = RuntimeConfig.currentExportRunToken();
+            if (!stoppedRun.isValid()) stoppedRun = RuntimeConfig.lastInvalidatedExportRunToken();
             try {
                 postStopProgress(callbacks, ExportShutdownStatus.waitingForBatchMessage());
                 ParameterIntegritySessionLog.flushStopDebugValidation();
@@ -911,6 +913,20 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 TrafficLiveAttributionSummary.logAndClearForCurrentRun();
                 postStopProgress(callbacks, ExportShutdownStatus.clearingQueuedTrafficMessage(snapshot));
                 ExportReporterLifecycle.clearRepeaterRunState();
+                // Reporters and snapshot producers are retired; normal admission is closed.
+                // Settle accepted singles before final Stats observes their acknowledgement counts.
+                if (!isStopForceAbortRequested() && !RuntimeConfig.isExportStopBudgetExpired()
+                        && !SearchClientWrapper.awaitPendingSingleDocuments(stoppedRun, 0L)) {
+                    postStopProgress(callbacks, ExportShutdownStatus.waitingForSingleDocumentsMessage());
+                    if (!SearchClientWrapper.awaitPendingSingleDocuments(
+                            stoppedRun, RuntimeConfig.remainingExportStopBudgetMs())) {
+                        forceAborted = true;
+                        RuntimeConfig.requestExportStopForceAbort();
+                        Logger.logWarnPanelOnly(
+                                "[Export] In-flight single-document writes did not settle within the Stop "
+                                        + "budget; skipping final exporter stats.");
+                    }
+                }
                 IndexingRetryCoordinator retryCoordinator = IndexingRetryCoordinator.getInstance();
                 // Entire Stop UX shares one wall-clock budget (EXPORT_STOP_UX_WALL_CLOCK_MS).
                 if (RuntimeConfig.isSearchExportEnabled()

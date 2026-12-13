@@ -23,6 +23,15 @@ public final class ExportShutdownStatus {
     private ExportShutdownStatus() {}
 
     /**
+     * Returns the status used while accepted single-document writes finish acknowledging.
+     *
+     * @return Stop progress text, shown only when writes remain in flight
+     */
+    public static String waitingForSingleDocumentsMessage() {
+        return PREFIX + "waiting for in-flight single-document writes …";
+    }
+
+    /**
      * Point-in-time queue depths captured on the EDT when the user clicks Stop.
      *
      * @param trafficQueued in-memory traffic queue size

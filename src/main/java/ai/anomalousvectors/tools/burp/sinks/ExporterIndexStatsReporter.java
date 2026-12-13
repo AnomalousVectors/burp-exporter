@@ -86,7 +86,8 @@ public final class ExporterIndexStatsReporter {
      * <p>Bypasses the export-running gate and the retry coordinator {@code isExportReady} check
      * via {@link SearchClientWrapper#pushDocumentDuringShutdown}. Returns a skip outcome when
      * exporter stats are disabled or no sink is enabled. Performs synchronous destination I/O;
-     * caller must invoke off the EDT.</p>
+     * caller must invoke off the EDT after quiescing producers and awaiting accepted delivery
+     * with {@link SearchClientWrapper#awaitPendingSingleDocuments} so counters are settled.</p>
      *
      * @return push outcome for logging at Stop or unload
      */
