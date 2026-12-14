@@ -57,7 +57,6 @@ import ai.anomalousvectors.tools.burp.sinks.CompressedWireBodyParamsLog;
 import ai.anomalousvectors.tools.burp.sinks.ExportReporterLifecycle;
 import ai.anomalousvectors.tools.burp.sinks.ExporterIndexConfigReporter;
 import ai.anomalousvectors.tools.burp.sinks.ExporterIndexStatsReporter;
-import ai.anomalousvectors.tools.burp.sinks.ExporterStatsPushOutcome;
 import ai.anomalousvectors.tools.burp.sinks.FileExportService;
 import ai.anomalousvectors.tools.burp.sinks.FindingsIndexReporter;
 import ai.anomalousvectors.tools.burp.sinks.SearchSink;
@@ -102,7 +101,6 @@ import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
 import ai.anomalousvectors.tools.burp.utils.config.TrafficToolCatalog;
 import ai.anomalousvectors.tools.burp.utils.search.BulkRateLimitBackoff;
 import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
-import ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper;
 import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnector;
@@ -867,222 +865,19 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      * @param callbacks stop UI hooks from {@link ConfigControlPanel}
      */
     private void runExportStopAsync(ConfigControlPanel.StopUiCallbacks callbacks) {
-        ExportShutdownStatus.Snapshot snapshot = callbacks.snapshot();
-        Thread stopThread = new Thread(() -> {
-            boolean forceAborted = false;
-            RuntimeConfig.ExportRunToken stoppedRun = RuntimeConfig.currentExportRunToken();
-            if (!stoppedRun.isValid()) stoppedRun = RuntimeConfig.lastInvalidatedExportRunToken();
-            try {
-                postStopProgress(callbacks, ExportShutdownStatus.waitingForBatchMessage());
-                ParameterIntegritySessionLog.flushStopDebugValidation();
-                StartupSnapshotCoordinator.cancelRun(stoppedRun);
-                ExportReporterLifecycle.stopBackgroundReporters();
-                if (!isStopForceAbortRequested() && !RuntimeConfig.isExportStopBudgetExpired()) {
-                    boolean startupIdle = StartupSnapshotCoordinator.awaitIdle(
-                            stoppedRun,
-                            RuntimeConfig.remainingExportStopBudgetMs());
-                    if (!startupIdle) {
-                        forceAborted = true;
-                        RuntimeConfig.requestExportStopForceAbort();
-                        Logger.logWarnPanelOnly(
-                                    "[Export] Startup snapshot cancellation exceeded the Stop UX budget.");
-                    }
-                }
-                boolean trafficDrained = isStopForceAbortRequested()
-                        || TrafficExportQueue.awaitPendingWorkDrained(
-                                RuntimeConfig.remainingExportStopBudgetMs());
-                if (!trafficDrained) {
-                    Logger.logWarnPanelOnly(
-                            "[Export] Accepted traffic did not drain before the Stop deadline: "
-                                    + "memoryQueue=" + TrafficExportQueue.getCurrentSize()
-                                    + ", spillQueue=" + TrafficExportQueue.getCurrentSpillSize()
-                                    + ", activeBatches=" + TrafficExportQueue.getActiveDrainBatches()
-                                    + "; remaining traffic will be cleared.");
-                }
-                RuntimeConfig.setExportRunning(false);
-                TrafficExportQueue.stopWorker(RuntimeConfig.remainingExportStopBudgetMs());
-                if (!ExportReporterLifecycle.shutdownSnapshotWorkers(
-                        stoppedRun, RuntimeConfig.remainingExportStopBudgetMs())) {
-                    forceAborted = true;
-                    RuntimeConfig.requestExportStopForceAbort();
-                    Logger.logWarnPanelOnly(
-                            "[Export] Snapshot workers did not terminate within the shutdown budget.");
-                }
-                TrafficLiveAttributionSummary.logAndClearForCurrentRun();
-                postStopProgress(callbacks, ExportShutdownStatus.clearingQueuedTrafficMessage(snapshot));
-                ExportReporterLifecycle.clearRepeaterRunState();
-                // Reporters and snapshot producers are retired; normal admission is closed.
-                // Settle accepted singles before final Stats observes their acknowledgement counts.
-                if (!isStopForceAbortRequested() && !RuntimeConfig.isExportStopBudgetExpired()
-                        && !SearchClientWrapper.awaitPendingSingleDocuments(stoppedRun, 0L)) {
-                    postStopProgress(callbacks, ExportShutdownStatus.waitingForSingleDocumentsMessage());
-                    if (!SearchClientWrapper.awaitPendingSingleDocuments(
-                            stoppedRun, RuntimeConfig.remainingExportStopBudgetMs())) {
-                        forceAborted = true;
-                        RuntimeConfig.requestExportStopForceAbort();
-                        Logger.logWarnPanelOnly(
-                                "[Export] In-flight single-document writes did not settle within the Stop "
-                                        + "budget; skipping final exporter stats.");
-                    }
-                }
-                IndexingRetryCoordinator retryCoordinator = IndexingRetryCoordinator.getInstance();
-                // Entire Stop UX shares one wall-clock budget (EXPORT_STOP_UX_WALL_CLOCK_MS).
-                if (RuntimeConfig.isSearchExportEnabled()
-                        && !isStopForceAbortRequested()
-                        && !RuntimeConfig.isExportStopBudgetExpired()) {
-                    postStopProgress(callbacks, ExportShutdownStatus.waitingForInFlightRetryMessage());
-                }
-                boolean retryOwnerReleased = true;
-                if (!isStopForceAbortRequested() && !RuntimeConfig.isExportStopBudgetExpired()) {
-                    long joinMs = Math.min(
-                            IndexingRetryCoordinator.STOP_DRAIN_THREAD_JOIN_MS,
-                            RuntimeConfig.remainingExportStopBudgetMs());
-                    retryOwnerReleased = retryCoordinator.stopDrainThread(Math.max(0L, joinMs));
-                }
-                if (!retryOwnerReleased) {
-                    forceAborted = true;
-                    RuntimeConfig.requestExportStopForceAbort();
-                    Logger.logWarnPanelOnly(
-                            "[Export] Retry drain worker did not stop within the Stop UX budget; "
-                                    + "skipping the competing synchronous retry drain.");
-                    retryCoordinator.clearPendingWork(stoppedRun);
-                } else if (isStopForceAbortRequested()) {
-                    forceAborted = true;
-                    logForceAbortSkip("in-flight retry join / retry drain / final stats");
-                    retryCoordinator.clearPendingWork(stoppedRun);
-                } else if (RuntimeConfig.isExportStopBudgetExpired()) {
-                    Logger.logWarnPanelOnly(
-                            "[Export] Stop UX budget exhausted before retry drain; discarding remaining retries.");
-                    retryCoordinator.clearPendingWork(stoppedRun);
-                } else {
-                    drainRetriesDuringStop(callbacks, retryCoordinator);
-                    if (isStopForceAbortRequested()) {
-                        forceAborted = true;
-                        logForceAbortSkip("final exporter stats");
-                        retryCoordinator.clearPendingWork(stoppedRun);
-                    } else if (RuntimeConfig.remainingExportStopBudgetMs() >= 500L) {
-                        retryCoordinator.clearPendingWork(stoppedRun);
-                        postStopProgress(callbacks, ExportShutdownStatus.pushingFinalStatsMessage());
-                        ExporterStatsPushOutcome finalPush = ExporterIndexStatsReporter.pushFinalSnapshotNow();
-                        ParameterIntegritySessionLog.logFinalExporterStatsPush(finalPush);
-                        // Brief second pass only if budget remains (no stacked 20s drains).
-                        if (RuntimeConfig.remainingExportStopBudgetMs() >= 500L
-                                && !isStopForceAbortRequested()) {
-                            drainRetriesDuringStop(callbacks, retryCoordinator);
-                        }
-                        if (isStopForceAbortRequested()) {
-                            forceAborted = true;
-                            logForceAbortSkip("connection reclaim wait");
-                            retryCoordinator.clearPendingWork(stoppedRun);
-                        } else {
-                            retryCoordinator.clearPendingWork(stoppedRun);
-                        }
-                    } else {
-                        Logger.logWarnPanelOnly(
-                                "[Export] Stop UX budget exhausted; skipping final exporter stats.");
-                        retryCoordinator.clearPendingWork(stoppedRun);
-                    }
-                }
-                retryCoordinator.clearPendingWork(stoppedRun);
-                if (!ExportReporterLifecycle.discardPendingRunState(
-                        RuntimeConfig.remainingExportStopBudgetMs())) {
-                    forceAborted = true;
-                    RuntimeConfig.requestExportStopForceAbort();
-                    Logger.logWarnPanelOnly(
-                            "[Export] Run-state discard exceeded the Stop budget or left "
-                                    + "undeleted temporary artifacts.");
-                }
-                IndexingRetryCoordinator.warnIfOutstandingFailuresRemain();
-                if (FileExportService.hasTrackedArtifacts()) {
-                    postStopProgress(callbacks, ExportShutdownStatus.validatingFileArtifactsMessage());
-                    FileExportService.validateRunArtifacts();
-                }
-                StatsClipboardSnapshot.logSessionStopSummary();
-                FileExportService.resetForRuntime();
-                postStopProgress(callbacks, ExportShutdownStatus.closingConnectionsMessage());
-                ExportReporterLifecycle.releaseRunResourcesAsync();
-                long reclaimMs = forceAborted || isStopForceAbortRequested()
-                        ? Math.min(500L, RuntimeConfig.remainingExportStopBudgetMs())
-                        : RuntimeConfig.remainingExportStopBudgetMs();
-                boolean connectionsClosed = reclaimMs > 0L
-                        && ExportReporterLifecycle.awaitStopReclaimComplete(reclaimMs);
-                if (!connectionsClosed) {
-                    forceAborted = true;
-                    RuntimeConfig.requestExportStopForceAbort();
-                    Logger.logWarnPanelOnly(
-                            "[Export] Connection close exceeded the Stop UX budget; marking Stop forced.");
-                }
-                if (forceAborted || isStopForceAbortRequested()) {
-                    Logger.logWarnPanelOnly("[Export] Force-stopped.");
-                } else {
-                    Logger.logInfoPanelOnly("[Export] Stopped.");
-                }
-            } finally {
-                FileExportService.resetForRuntime();
-                RuntimeConfig.endExportStopWorker(Thread.currentThread());
-                boolean forced = forceAborted || RuntimeConfig.isExportStopForceAbortRequested();
-                String doneMessage = forced
-                        ? ExportShutdownStatus.forceStoppedMessage()
-                        : ExportShutdownStatus.stoppedMessage();
-                SwingUtilities.invokeLater(() -> {
-                    if (!closedForUnload.get()) {
-                        callbacks.onStopProgress().accept(doneMessage);
-                        callbacks.onStopComplete().run();
-                    }
-                });
-            }
-        }, "burp-exporter-stop");
-        stopThread.setDaemon(true);
         synchronized (unloadLock) {
-            if (closedForUnload.get()) {
-                return;
-            }
-            RuntimeConfig.beginExportStopWorker(stopThread);
-            try {
-                stopThread.start();
-            } catch (RuntimeException | Error e) {
-                RuntimeConfig.endExportStopWorker(stopThread);
-                throw e;
-            }
+            if (closedForUnload.get()) return;
+            ExportShutdownCoordinator.start(callbacks.snapshot(),
+                    message -> postStopProgress(callbacks, message),
+                    forced -> SwingUtilities.invokeLater(() -> {
+                        if (!closedForUnload.get()) {
+                            callbacks.onStopProgress().accept(forced
+                                    ? ExportShutdownStatus.forceStoppedMessage()
+                                    : ExportShutdownStatus.stoppedMessage());
+                            callbacks.onStopComplete().run();
+                        }
+                    }));
         }
-    }
-
-    private static boolean isStopForceAbortRequested() {
-        return RuntimeConfig.isExportStopForceAbortRequested()
-                || Thread.currentThread().isInterrupted();
-    }
-
-    private static void logForceAbortSkip(String remainingSteps) {
-        // Clear interrupt so cleanup (clearPendingWork / close) can proceed after force-abort.
-        Thread.interrupted();
-        Logger.logWarnPanelOnly("[Export] Force-stop: skipping " + remainingSteps + ".");
-    }
-
-    /**
-     * Runs the bounded Stop-time retry drain when search export is enabled and the queue is non-empty.
-     *
-     * @param callbacks stop UI hooks for phased status
-     * @param retryCoordinator shared retry coordinator
-     */
-    private void drainRetriesDuringStop(
-            ConfigControlPanel.StopUiCallbacks callbacks,
-            IndexingRetryCoordinator retryCoordinator) {
-        if (!RuntimeConfig.isSearchExportEnabled()) {
-            return;
-        }
-        int retryQueued = retryCoordinator.getTotalQueueSize();
-        if (retryQueued <= 0) {
-            return;
-        }
-        long budgetMs = RuntimeConfig.remainingExportStopBudgetMs();
-        if (budgetMs <= 0L) {
-            Logger.logWarnPanelOnly(
-                    "[Export] Stop UX budget exhausted; skipping retry drain ("
-                            + retryQueued + " queued).");
-            return;
-        }
-        postStopProgress(callbacks, ExportShutdownStatus.drainingRetriesMessage(retryQueued));
-        retryCoordinator.drainPendingRetriesDuringShutdown(budgetMs);
     }
 
     private void postStopProgress(ConfigControlPanel.StopUiCallbacks callbacks, String message) {

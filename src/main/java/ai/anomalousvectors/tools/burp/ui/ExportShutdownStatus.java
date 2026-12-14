@@ -72,7 +72,7 @@ public final class ExportShutdownStatus {
     /**
      * Captures queue depths and batch size for Stop status messaging.
      *
-     * <p>Caller must invoke on the EDT.</p>
+     * <p>Safe to call from any thread; reads counters without accessing Swing components.</p>
      *
      * @return point-in-time Stop status snapshot
      */

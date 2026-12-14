@@ -19,15 +19,21 @@ import static org.mockito.Mockito.when;
 import java.awt.Component;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.swing.PopupFactory;
+import javax.swing.SwingUtilities;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 
 import ai.anomalousvectors.tools.burp.sinks.ExportReporterLifecycle;
@@ -38,7 +44,16 @@ import ai.anomalousvectors.tools.burp.sinks.SettingsIndexReporter;
 import ai.anomalousvectors.tools.burp.sinks.SitemapIndexReporter;
 import ai.anomalousvectors.tools.burp.sinks.ExporterIndexStatsReporter;
 import ai.anomalousvectors.tools.burp.sinks.TrafficExportQueue;
+import ai.anomalousvectors.tools.burp.sinks.ExporterIndexLogForwarder;
+import ai.anomalousvectors.tools.burp.testutils.HeldExporterWrite;
+import ai.anomalousvectors.tools.burp.testutils.TestPathSupport;
+import ai.anomalousvectors.tools.burp.testutils.Reflect;
 import ai.anomalousvectors.tools.burp.ui.ConfigPanel;
+import ai.anomalousvectors.tools.burp.ui.ExportShutdownCoordinator;
+import ai.anomalousvectors.tools.burp.ui.ExportShutdownStatus;
+import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
+import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
 import ai.anomalousvectors.tools.burp.utils.BurpRuntimeMetadata;
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -281,17 +296,19 @@ class ExporterLifecycleTest {
 
     @Test
     void unloadingHandler_forceAbortsAndAwaitsRegisteredStopOwner() throws Exception {
+        Thread stopOwner = new Thread(() -> {
+            try {
+                Thread.sleep(30_000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "test-export-stop-owner");
         try {
             ApiFixture fixture = new ApiFixture();
             new Exporter().initialize(fixture.api);
-            Thread stopOwner = new Thread(() -> {
-                try {
-                    Thread.sleep(30_000L);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }, "test-export-stop-owner");
             RuntimeConfig.beginExportStop();
+            getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class)
+                    .set(System.nanoTime() - 1L);
             RuntimeConfig.beginExportStopWorker(stopOwner);
             stopOwner.start();
 
@@ -301,6 +318,154 @@ class ExporterLifecycleTest {
             assertThat(RuntimeConfig.isExportStopping()).isFalse();
             assertThat(RuntimeConfig.isExportStopForceAbortRequested()).isFalse();
         } finally {
+            stopOwner.interrupt();
+            stopOwner.join(2_000L);
+            RuntimeConfig.endExportStopWorker(stopOwner);
+            ExportReporterLifecycle.resetForTests();
+            Logger.resetState();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"active,true", "active,false", "queued,true", "queued,false",
+            "overlapping,true", "overlapping,false"})
+    void unloadSettlesAcceptedWritesBeforeFinalSnapshot(String mode, boolean logSucceeds)
+            throws Exception {
+        ConfigState.State previous = RuntimeConfig.getState();
+        Path root = TestPathSupport.createDirectory("unload-final-ordering");
+        CountDownLatch waitingForSingles = new CountDownLatch(1);
+        AtomicReference<Throwable> unloadFailure = new AtomicReference<>();
+        ApiFixture fixture = new ApiFixture();
+        Thread unload = new Thread(() -> {
+            try {
+                fixture.unloadHandler.get().extensionUnloaded();
+            } catch (Throwable failure) {
+                unloadFailure.set(failure);
+            }
+        }, "test-active-unload");
+        Logger.LogListener progress = (level, message) -> {
+            if (message.contains(ExportShutdownStatus.waitingForSingleDocumentsMessage())) {
+                waitingForSingles.countDown();
+            }
+        };
+        try (HeldExporterWrite destination = new HeldExporterWrite(logSucceeds)) {
+            try {
+                ExportReporterLifecycle.resetForTests();
+                Exporter exporter = new Exporter();
+                exporter.initialize(fixture.api);
+                RuntimeConfig.updateState(new ConfigState.State(
+                        List.of(ConfigKeys.SRC_EXPORTER), ConfigKeys.SCOPE_ALL, List.of(),
+                        new ConfigState.Sinks(true, root.toString(), true, false,
+                                true, destination.baseUrl(), "", "", false),
+                        ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
+                        ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                        List.of(ConfigKeys.SRC_EXPORTER_ERROR, ConfigKeys.SRC_EXPORTER_STATS),
+                        ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, null));
+                RuntimeConfig.setExportRunning(true);
+                assertThat(RuntimeConfig.prepareIndexNamesForCurrentRun().valid()).isTrue();
+                Logger.registerListener(progress);
+                ExporterIndexLogForwarder forwarder = (ExporterIndexLogForwarder)
+                        Reflect.get(exporter, "logForwarder");
+                forwarder.onLog("ERROR", "controlled pending unload acknowledgement");
+                assertThat(destination.awaitLog()).isTrue();
+                long originalDeadline = 0L;
+                if (!"active".equals(mode)) {
+                    RuntimeConfig.beginExportStop();
+                    RuntimeConfig.setExportStopping(true);
+                    originalDeadline = getStatic(RuntimeConfig.class,
+                            "exportStopDeadlineNanos", AtomicLong.class).get();
+                    if ("overlapping".equals(mode)) {
+                        ExportShutdownCoordinator.start(ExportShutdownStatus.capture(),
+                                message -> Logger.logInfoPanelOnly("[Export] " + message), ignored -> { });
+                        assertThat(waitingForSingles.await(5L, TimeUnit.SECONDS)).isTrue();
+                    }
+                }
+                unload.start();
+                assertThat(waitingForSingles.await(5L, TimeUnit.SECONDS)).isTrue();
+                SwingUtilities.invokeAndWait(() -> { });
+                assertThat(destination.snapshots()).isEmpty();
+                assertThat(MontoyaApiProvider.get()).isSameAs(fixture.api);
+                assertThat(RuntimeConfig.resolvedIndexNamesAt()).isNotEqualTo(java.time.Instant.EPOCH);
+                assertThat(RuntimeConfig.isExportStopForceAbortRequested()).isFalse();
+                if (originalDeadline != 0L) {
+                    assertThat(getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class)
+                            .get()).isEqualTo(originalDeadline);
+                }
+                destination.releaseLog();
+                unload.join(10_000L);
+                assertThat(unload.isAlive()).isFalse();
+                assertThat(unloadFailure.get()).isNull();
+                assertThat(destination.failure()).isNull();
+                assertThat(destination.snapshots()).hasSize(1);
+                var snapshot = destination.snapshots().getFirst();
+                long expected = logSucceeds ? 2L : 1L;
+                assertThat(snapshot.path("event").path("data").path("indexes")
+                        .path("exporter").path("exported").asLong()).isEqualTo(expected);
+                assertThat(snapshot.path("event").path("data").path("export")
+                        .path("running").asBoolean()).isFalse();
+                assertThat(ExportStats.getExportedCount("exporter")).isEqualTo(expected);
+                assertThat(Files.readAllLines(root.resolve("tool-burp-exporter.jsonl"))).hasSize(2);
+                assertThat(MontoyaApiProvider.get()).isNull();
+                assertThat(RuntimeConfig.isExportStopping()).isFalse();
+                fixture.unloadHandler.get().extensionUnloaded();
+                assertThat(destination.snapshots()).hasSize(1);
+            } finally {
+                destination.releaseLog();
+                RuntimeConfig.requestExportStopForceAbort();
+                RuntimeConfig.awaitExportStopWorker(5_000L);
+                if (unload.isAlive()) unload.join(5_000L);
+                Logger.unregisterListener(progress);
+                if (fixture.unloadHandler.get() != null) fixture.unloadHandler.get().extensionUnloaded();
+            }
+        } finally {
+            ExportReporterLifecycle.resetForTests();
+            RuntimeConfig.updateState(previous);
+            Logger.resetState();
+            TestPathSupport.cleanupExportArtifacts(root);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void unloadRetainsForceAbortWhileNoncooperativeStopStillOwnsCleanup(boolean deadlineExpired)
+            throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        Thread owner = new Thread(() -> {
+            while (release.getCount() > 0L) {
+                try {
+                    release.await();
+                } catch (InterruptedException ignored) {
+                    // Model an external operation that cannot be interrupted immediately.
+                }
+            }
+        }, "test-noncooperative-unload-owner");
+        try {
+            ApiFixture fixture = new ApiFixture();
+            new Exporter().initialize(fixture.api);
+            RuntimeConfig.beginExportStop();
+            RuntimeConfig.setExportStopping(true);
+            if (deadlineExpired) {
+                getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class)
+                        .set(System.nanoTime() - 1L);
+            } else {
+                RuntimeConfig.requestExportStopForceAbort();
+            }
+            RuntimeConfig.beginExportStopWorker(owner);
+            owner.start();
+
+            long started = System.nanoTime();
+            fixture.unloadHandler.get().extensionUnloaded();
+
+            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(5_000L);
+            assertThat(owner.isAlive()).isTrue();
+            assertThat(RuntimeConfig.isExportStopForceAbortRequested()).isTrue();
+            assertThat(RuntimeConfig.awaitExportStopWorker(0L)).isFalse();
+            assertThat(MontoyaApiProvider.get()).isNull();
+        } finally {
+            release.countDown();
+            owner.join(2_000L);
+            assertThat(owner.isAlive()).isFalse();
+            RuntimeConfig.endExportStopWorker(owner);
             ExportReporterLifecycle.resetForTests();
             Logger.resetState();
         }

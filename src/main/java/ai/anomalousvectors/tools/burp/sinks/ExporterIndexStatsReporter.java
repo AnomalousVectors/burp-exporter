@@ -101,7 +101,8 @@ public final class ExporterIndexStatsReporter {
     /**
      * Returns whether a final stats snapshot should be attempted on extension unload.
      *
-     * <p>True only while an export run is still active and unload must substitute for normal Stop.
+     * <p>True only while a run is active or cooperatively stopping and has recorded activity.
+     * Unload checks after accepted writes settle so their acknowledgements appear in the snapshot.
      * A completed Stop already handled its final snapshot attempt; writing another during a later
      * extension unload could auto-create a deleted Exporter index with destination defaults.</p>
      *
@@ -109,7 +110,7 @@ public final class ExporterIndexStatsReporter {
      */
     public static boolean shouldAttemptFinalPushOnUnload() {
         if (!ENABLED
-                || !RuntimeConfig.isExportRunning()
+                || !(RuntimeConfig.isExportRunning() || RuntimeConfig.isExportStopping())
                 || !RuntimeConfig.isExporterStatsEnabled()) {
             return false;
         }
@@ -120,7 +121,7 @@ public final class ExporterIndexStatsReporter {
             return false;
         }
         for (String key : ExportStats.getIndexKeys()) {
-            if (ExportStats.getExportedCount(key) > 0) {
+            if (ExportStats.getExportedCount(key) > 0 || FileExportStats.getWrittenCount(key) > 0) {
                 return true;
             }
         }

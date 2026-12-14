@@ -58,7 +58,13 @@ class ExporterIndexStatsReporterTest {
 
             RuntimeConfig.setExportRunning(true);
             assertThat(ExporterIndexStatsReporter.shouldAttemptFinalPushOnUnload()).isTrue();
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            assertThat(ExporterIndexStatsReporter.shouldAttemptFinalPushOnUnload()).isTrue();
+            RuntimeConfig.setExportStopping(false);
+            assertThat(ExporterIndexStatsReporter.shouldAttemptFinalPushOnUnload()).isFalse();
         } finally {
+            RuntimeConfig.setExportStopping(false);
             tearDown();
         }
     }

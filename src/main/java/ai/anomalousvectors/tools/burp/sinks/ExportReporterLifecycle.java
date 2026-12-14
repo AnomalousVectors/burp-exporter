@@ -98,18 +98,23 @@ public final class ExportReporterLifecycle {
                 token = RuntimeConfig.lastInvalidatedExportRunToken();
             }
             if (RuntimeConfig.isExportRunning()) {
-                TrafficExportQueue.awaitPendingWorkDrained(RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS);
-                ParameterIntegrityDetailReporter.stopAndDrain(Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
+                TrafficExportQueue.awaitPendingWorkDrained(RuntimeConfig.limitToExportStopBudgetMs(
+                        RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS));
+                ParameterIntegrityDetailReporter.stopAndDrain(RuntimeConfig.limitToExportStopBudgetMs(
+                        Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS));
             }
             RuntimeConfig.setExportRunning(false);
             StartupSnapshotCoordinator.cancelRun(token);
             stopBackgroundReporters();
-            StartupSnapshotCoordinator.awaitIdle(token, RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS);
+            StartupSnapshotCoordinator.awaitIdle(token, RuntimeConfig.limitToExportStopBudgetMs(
+                    RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS));
             TrafficLiveAttributionSummary.clearRunState();
             clearRepeaterRunState();
-            TrafficExportQueue.stopWorker();
+            TrafficExportQueue.stopWorker(RuntimeConfig.limitToExportStopBudgetMs(
+                    Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS));
             shutdownSnapshotWorkers(token, Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
-            discardPendingRunState(Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS);
+            discardPendingRunState(RuntimeConfig.limitToExportStopBudgetMs(
+                    Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS));
             FileExportService.validateRunArtifacts();
             FileExportService.resetForRuntime();
         } finally {

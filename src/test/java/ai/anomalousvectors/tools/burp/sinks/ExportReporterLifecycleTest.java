@@ -48,6 +48,31 @@ import burp.api.montoya.project.Project;
 class ExportReporterLifecycleTest {
 
     @Test
+    void pendingWorkCleanupAfterStopDeadline_doesNotStartFreshOwnerWaits() {
+        try {
+            RuntimeConfig.setExportRunning(true);
+            RuntimeConfig.beginExportStop();
+            RuntimeConfig.setExportStopping(true);
+            var token = RuntimeConfig.currentExportRunToken();
+            getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class)
+                    .set(System.nanoTime() - 1L);
+            try (var traffic = mockStatic(TrafficExportQueue.class);
+                    var coordinator = mockStatic(StartupSnapshotCoordinator.class);
+                    var details = mockStatic(ParameterIntegrityDetailReporter.class)) {
+                ExportReporterLifecycle.stopAndClearPendingExportWork();
+
+                traffic.verify(() -> TrafficExportQueue.awaitPendingWorkDrained(0L));
+                traffic.verify(() -> TrafficExportQueue.stopWorker(0L));
+                coordinator.verify(() -> StartupSnapshotCoordinator.awaitIdle(token, 0L));
+                details.verify(() -> ParameterIntegrityDetailReporter.stopAndDrain(0L),
+                        org.mockito.Mockito.atLeastOnce());
+            }
+        } finally {
+            ExportReporterLifecycle.resetForTests();
+        }
+    }
+
+    @Test
     void snapshotShutdownAfterStopDeadline_cancelsBothOwnersWithoutNewWait() {
         AtomicLong deadline = getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class);
         long previousDeadline = deadline.get();

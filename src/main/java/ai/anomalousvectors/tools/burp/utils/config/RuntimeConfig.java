@@ -523,8 +523,9 @@ public final class RuntimeConfig {
     /**
      * Starts the shared Stop wall-clock budget at the first Stop click.
      *
-     * <p>Caller must invoke on the EDT before scheduling shutdown work. This preserves a force
-     * request made before worker registration and ensures executor delay consumes the same absolute
+     * <p>The Stop button calls on the EDT; unload may call from its lifecycle thread. Invoke before
+     * scheduling shutdown work. This preserves a force request made before worker registration and
+     * ensures executor delay consumes the same absolute
      * budget as the remaining Stop phases.</p>
      */
     public static void beginExportStop() {
@@ -570,8 +571,8 @@ public final class RuntimeConfig {
     /**
      * Waits a bounded time for the currently registered Stop owner to terminate.
      *
-     * <p>The caller must request force-abort before waiting. The exact owner reference is captured
-     * once so a later replacement can never be mistaken for the thread being joined. Interruption
+     * <p>The caller may await graceful shutdown before requesting force-abort. The exact owner is
+     * captured once so a later replacement can never be mistaken for the thread being joined. Interruption
      * is preserved. This method must not be called by the Stop worker itself.</p>
      *
      * @param timeoutMs maximum wait in milliseconds; values at or below zero only inspect state

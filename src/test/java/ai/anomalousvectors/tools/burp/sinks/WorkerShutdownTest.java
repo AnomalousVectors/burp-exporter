@@ -72,7 +72,8 @@ class WorkerShutdownTest {
             Map.entry("sinks/TrafficExportQueue.java", 1),
             Map.entry("sinks/TrafficHttpHandlerSupport.java", 1),
             Map.entry("ui/ClipboardCopy.java", 1),
-            Map.entry("ui/ConfigPanel.java", 5),
+            Map.entry("ui/ConfigPanel.java", 4),
+            Map.entry("ui/ExportShutdownCoordinator.java", 1),
             Map.entry("ui/controller/ConfigController.java", 2),
             Map.entry("ui/LogPanel.java", 1),
             Map.entry("ui/StatsPanel.java", 1),
@@ -106,8 +107,10 @@ class WorkerShutdownTest {
      * <p>The Config Start executor starts lazily, uses the shared one-second unload wait, and is
      * replaced for reload. Config action executors are constructed per controller and close by
      * immediate interruption plus generation-fenced callbacks; reattachment creates a new
-     * controller. The raw Stop owner starts per Stop, is force-interrupted and joined for at most
-     * one second on unload, and is replaced per run. The log forwarder is constructed once per
+     * controller. The shared shutdown coordinator registers one Stop owner per run. Unload joins
+     * that owner within its original deadline, then interrupts and allows a bounded force handoff.
+     * ExporterLifecycleTest covers active, queued, overlapping and noncooperative shutdown.
+     * The log forwarder is constructed once per
      * extension load and receives the same bounded unload shutdown. Clipboard delivery starts
      * lazily on an admitted Copy action and keeps one shared lane across the Log and Stats views.
      * Its idle thread expires, panel detachment fences the view generation, and suite-tab unload

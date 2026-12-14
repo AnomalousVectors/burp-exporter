@@ -7,8 +7,6 @@ import javax.swing.SwingUtilities;
 
 import ai.anomalousvectors.tools.burp.sinks.ExportReporterLifecycle;
 import ai.anomalousvectors.tools.burp.sinks.ExporterIndexLogForwarder;
-import ai.anomalousvectors.tools.burp.sinks.ExporterIndexStatsReporter;
-import ai.anomalousvectors.tools.burp.sinks.ParameterIntegritySessionLog;
 import ai.anomalousvectors.tools.burp.sinks.ProxyWebSocketLiveHandler;
 import ai.anomalousvectors.tools.burp.sinks.RepeaterTabsIndexReporter;
 import ai.anomalousvectors.tools.burp.sinks.ToolWebSocketLiveHandler;
@@ -16,13 +14,13 @@ import ai.anomalousvectors.tools.burp.sinks.TrafficHttpHandler;
 import ai.anomalousvectors.tools.burp.sinks.TrafficProxyHttpHandler;
 import ai.anomalousvectors.tools.burp.ui.BurpExporterPanel;
 import ai.anomalousvectors.tools.burp.ui.ConfigPanel;
+import ai.anomalousvectors.tools.burp.ui.ExportShutdownCoordinator;
 import ai.anomalousvectors.tools.burp.utils.BurpRuntimeMetadata;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.ManagedDiskPaths;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import ai.anomalousvectors.tools.burp.utils.ProductInfo;
 import ai.anomalousvectors.tools.burp.utils.Version;
-import ai.anomalousvectors.tools.burp.utils.concurrent.Workers;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.search.BatchSizeController;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnector;
@@ -138,10 +136,10 @@ public class Exporter implements BurpExtension {
 
     /** Retires callbacks before releasing shared services; also handles partial startup. */
     private void cleanupExtensionState() {
-        stopUiAndAwaitStopWorker();
+        boolean stopOwnerReleased = stopUiAndAwaitStopWorker();
         stopLogForwarder();
         deregisterBurpIntegrations();
-        releaseExtensionResources();
+        releaseExtensionResources(stopOwnerReleased);
         if (initialized) {
             initialized = false;
             String unloadLine = ProductInfo.EXTENSION_NAME + " unloaded.";
@@ -153,18 +151,19 @@ public class Exporter implements BurpExtension {
         unloadRegistration = null;
     }
 
-    private void stopUiAndAwaitStopWorker() {
+    private boolean stopUiAndAwaitStopWorker() {
         BurpExporterPanel panel = exporterPanel;
         exporterPanel = null;
         if (panel != null) {
             panel.closeForUnload();
         }
-        RuntimeConfig.requestExportStopForceAbort();
-        if (!RuntimeConfig.awaitExportStopWorker(Workers.DEFAULT_SHUTDOWN_TIMEOUT_MS)) {
+        boolean released = ExportShutdownCoordinator.finishForUnload();
+        if (!released) {
             Logger.logWarnPanelOnly(
                     "[Export] Stop worker did not terminate within the unload handoff budget; "
                             + "continuing bounded unload cleanup.");
         }
+        return released;
     }
 
     private void stopLogForwarder() {
@@ -197,16 +196,13 @@ public class Exporter implements BurpExtension {
         suiteTabRegistration = null;
     }
 
-    /** Publishes final statistics before clearing run/session context and closing transports. */
-    private static void releaseExtensionResources() {
+    /** Clears session resources after cooperative shutdown or its bounded force-abort handoff. */
+    private static void releaseExtensionResources(boolean stopOwnerReleased) {
         BatchSizeController.getInstance().setOnChangeListener(null);
-        if (ExporterIndexStatsReporter.shouldAttemptFinalPushOnUnload()) {
-            ParameterIntegritySessionLog.logFinalExporterStatsPush(
-                    ExporterIndexStatsReporter.pushFinalSnapshotNow());
-        }
         ExportReporterLifecycle.stopAndClearSessionState();
         RuntimeConfig.setExportStopping(false);
-        RuntimeConfig.clearExportStopForceAbort();
+        // A noncooperative owner must keep observing force-abort until it exits.
+        if (stopOwnerReleased) RuntimeConfig.clearExportStopForceAbort();
         // Cleanup after unload or failed initialization must release pooled connections, TLS
         // session caches, and transport-owned reactor/scheduler threads. Run synchronously so the
         // classloader can be GC'd cleanly; closeAll() is idempotent if a Stop-triggered async
