@@ -316,14 +316,8 @@ final class ParameterIntegrityDetailReporter {
             synchronized (DELIVERY_LOCK) {
                 if (delivery != owner || ExportRunContext.isStale()) return;
             }
-            SearchClientWrapper.ShutdownDocumentPushResult result =
-                    SearchClientWrapper.pushDocumentDuringShutdown(
-                            baseUrl, indexName, "exporter", doc, bypassReadyGate);
-            SingleDocOutcomeRecorder.record(
-                    "exporter",
-                    result.success(),
-                    RuntimeConfig.isSearchActive(),
-                    "Parameter Integrity detail push failed");
+            SearchClientWrapper.pushDocumentDuringShutdown(
+                    baseUrl, indexName, "exporter", doc, bypassReadyGate);
         }
     }
 

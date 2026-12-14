@@ -120,7 +120,6 @@ public final class SettingsIndexReporter {
                 return;
             }
             String baseUrl = RuntimeConfig.searchBaseUrl();
-            boolean openSearchActive = RuntimeConfig.isSearchActive();
             List<String> sources = RuntimeConfig.getState().dataSources();
             if (sources == null || !sources.contains(ConfigKeys.SRC_SETTINGS)) {
                 return;
@@ -144,7 +143,6 @@ public final class SettingsIndexReporter {
             Map<String, Object> doc = buildSettingsDoc(api, projectJson, userJson, state);
             if (ExportRunContext.isStale()) return;
             boolean ok = SearchClientWrapper.pushDocument(baseUrl, settingsIndexName(), "settings", doc);
-            SingleDocOutcomeRecorder.record("settings", ok, openSearchActive, "Settings index push failed");
             if (ExportRunContext.isStale()) return;
             if (ok) {
                 lastPushedHash.updateAndGet(value -> RuntimeConfig.isExportRunActive(token)

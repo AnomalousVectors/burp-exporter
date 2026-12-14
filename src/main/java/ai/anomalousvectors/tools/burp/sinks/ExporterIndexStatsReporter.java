@@ -239,8 +239,6 @@ public final class ExporterIndexStatsReporter {
                         ok, ok ? null : (openSearchActive ? "OpenSearch push returned false" : "file sink write failed"));
             }
             boolean ok = pushResult.success();
-            SingleDocOutcomeRecorder.record("exporter", ok, openSearchActive,
-                    "Exporter stats snapshot push failed");
             if (ExportRunContext.isStale()) return ExporterStatsPushOutcome.skippedDisabled();
             if (!ok) {
                 String reason = pushResult.resolvedFailureDetail();

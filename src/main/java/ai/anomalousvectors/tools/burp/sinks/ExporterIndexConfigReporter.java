@@ -56,8 +56,6 @@ public final class ExporterIndexConfigReporter {
             Map<String, Object> doc = buildConfigDoc(RuntimeConfig.getState());
             if (ExportRunContext.isStale()) return;
             boolean ok = SearchClientWrapper.pushDocument(baseUrl, RuntimeConfig.indexNameForKey("exporter"), "exporter", doc);
-            SingleDocOutcomeRecorder.record("exporter", ok, openSearchActive,
-                    "Exporter config snapshot push failed");
             if (ExportRunContext.isStale()) return;
             if (!ok && openSearchActive) {
                 Logger.logWarnPanelOnly("[SnapshotExport] Exporter config: push failed.");

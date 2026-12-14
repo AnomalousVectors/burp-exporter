@@ -277,6 +277,12 @@ public final class PreparedBulkSender {
                             + " refits=" + postWaitRefits);
         } catch (IOException | RuntimeException e) {
             logPushFailure(indexName, e);
+            // Teardown cancellation has no destination outcome. Preserve that distinction before
+            // diagnostic redaction, rather than inferring cancellation from a later error string.
+            if (SearchPushCancellation.isUserStopInProgress()
+                    && SearchPushCancellation.isBenignShutdownCause(e)) {
+                return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.empty(), List.of());
+            }
             String reason = DiagnosticText.singleLine(
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                     1_024);

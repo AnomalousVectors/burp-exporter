@@ -195,10 +195,8 @@ public final class ExporterIndexLogForwarder implements Logger.LogListener {
         if (!RuntimeConfig.isExporterLogLevelEnabled(normalizeLevel(eventLevel(doc)))) return;
 
         String baseUrl = RuntimeConfig.searchBaseUrl();
-        boolean openSearchActive = RuntimeConfig.isSearchActive();
-        boolean ok = SearchClientWrapper.pushDocument(
+        SearchClientWrapper.pushDocument(
                 baseUrl, RuntimeConfig.indexNameForKey("exporter"), "exporter", doc);
-        SingleDocOutcomeRecorder.record("exporter", ok, openSearchActive, "Exporter log push failed");
     }
 
     private static String eventLevel(Map<String, Object> doc) {

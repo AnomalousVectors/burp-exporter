@@ -10,6 +10,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -25,6 +26,8 @@ public final class HeldExporterWrite implements AutoCloseable {
     private final List<JsonNode> snapshots = new CopyOnWriteArrayList<>();
     private final AtomicReference<Exception> failure = new AtomicReference<>();
     private final boolean logSucceeds;
+    private final boolean recoverLogOnRetry;
+    private final AtomicInteger logRequests = new AtomicInteger();
 
     /**
      * Starts the bounded loopback fixture.
@@ -32,7 +35,18 @@ public final class HeldExporterWrite implements AutoCloseable {
      * @throws IOException if the listener cannot be created
      */
     public HeldExporterWrite(boolean logSucceeds) throws IOException {
+        this(logSucceeds, false);
+    }
+
+    /**
+     * Starts a fixture that can acknowledge a retried log after its first rejection.
+     * @param logSucceeds whether the initial log succeeds
+     * @param recoverLogOnRetry whether subsequent log attempts succeed
+     * @throws IOException if the listener cannot be created
+     */
+    public HeldExporterWrite(boolean logSucceeds, boolean recoverLogOnRetry) throws IOException {
         this.logSucceeds = logSucceeds;
+        this.recoverLogOnRetry = recoverLogOnRetry;
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(workers);
         server.createContext("/tool-burp-exporter/_bulk", this::respond);
@@ -82,7 +96,8 @@ public final class HeldExporterWrite implements AutoCloseable {
             } else {
                 snapshots.add(document);
             }
-            int status = log && !logSucceeds ? 400 : 201;
+            int logAttempt = log ? logRequests.incrementAndGet() : 0;
+            int status = log && !logSucceeds && !(recoverLogOnRetry && logAttempt > 1) ? 400 : 201;
             byte[] response = ("{\"items\":[{\"index\":{\"status\":" + status
                     + (status == 201 ? ",\"result\":\"created\""
                             : ",\"error\":{\"type\":\"fixture_rejection\"}")

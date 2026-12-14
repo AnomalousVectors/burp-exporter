@@ -348,7 +348,7 @@ class ExporterLifecycleTest {
                 waitingForSingles.countDown();
             }
         };
-        try (HeldExporterWrite destination = new HeldExporterWrite(logSucceeds)) {
+        try (HeldExporterWrite destination = new HeldExporterWrite(logSucceeds, true)) {
             try {
                 ExportReporterLifecycle.resetForTests();
                 Exporter exporter = new Exporter();
@@ -398,12 +398,16 @@ class ExporterLifecycleTest {
                 assertThat(destination.failure()).isNull();
                 assertThat(destination.snapshots()).hasSize(1);
                 var snapshot = destination.snapshots().getFirst();
-                long expected = logSucceeds ? 2L : 1L;
+                long expected = 2L;
                 assertThat(snapshot.path("event").path("data").path("indexes")
                         .path("exporter").path("exported").asLong()).isEqualTo(expected);
                 assertThat(snapshot.path("event").path("data").path("export")
                         .path("running").asBoolean()).isFalse();
                 assertThat(ExportStats.getExportedCount("exporter")).isEqualTo(expected);
+                assertThat(ExportStats.getFailureCount("exporter")).isEqualTo(logSucceeds ? 0L : 1L);
+                assertThat(ExportStats.getRecoveredFailureCount("exporter")).isEqualTo(logSucceeds ? 0L : 1L);
+                assertThat(snapshot.path("event").path("data").path("indexes")
+                        .path("exporter").path("failures").asLong()).isEqualTo(logSucceeds ? 0L : 1L);
                 assertThat(Files.readAllLines(root.resolve("tool-burp-exporter.jsonl"))).hasSize(2);
                 assertThat(MontoyaApiProvider.get()).isNull();
                 assertThat(RuntimeConfig.isExportStopping()).isFalse();

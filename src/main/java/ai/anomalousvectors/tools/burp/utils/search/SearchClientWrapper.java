@@ -596,7 +596,7 @@ public class SearchClientWrapper {
         String detail = success || bulkResult.failedItems.isEmpty()
                 ? null
                 : bulkResult.failedItems.get(0).reason();
-        return new SingleDocPushResult(success, bulkResult.breakdown(), detail);
+        return new SingleDocPushResult(success, bulkResult.breakdown(), detail, bulkResult.failedItems);
     }
 
     /**
@@ -753,11 +753,18 @@ public class SearchClientWrapper {
         final boolean success;
         final BulkOutcomeBreakdown breakdown;
         final String failureDetail;
+        final List<FailedItem> failedItems;
 
         SingleDocPushResult(boolean success, BulkOutcomeBreakdown breakdown, String failureDetail) {
+            this(success, breakdown, failureDetail, List.of());
+        }
+
+        SingleDocPushResult(boolean success, BulkOutcomeBreakdown breakdown, String failureDetail,
+                List<FailedItem> failedItems) {
             this.success = success;
             this.breakdown = breakdown != null ? breakdown : BulkOutcomeBreakdown.empty();
             this.failureDetail = failureDetail;
+            this.failedItems = List.copyOf(failedItems);
         }
 
         boolean success() {

@@ -287,7 +287,7 @@ public final class ExportReporterLifecycle {
         StartupSnapshotCoordinator.resetForTests();
         RuntimeConfig.resetExportRunForTests();
         TrafficExportQueue.resetPressureLogsForTests();
-        IndexingRetryCoordinator.resetPressureLogsForTests();
+        IndexingRetryCoordinator.resetForTests();
         LiveTrafficPreparation.resetPressureLogsForTests();
         ParameterIntegrityDetailReporter.resetForTests();
     }

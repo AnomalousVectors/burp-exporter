@@ -18,6 +18,7 @@ import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.sinks.ExportReporterLifecycle;
 import ai.anomalousvectors.tools.burp.sinks.SearchRecoveryBootstrap;
 import ai.anomalousvectors.tools.burp.sinks.TrafficRouteBucket;
+import ai.anomalousvectors.tools.burp.sinks.SingleDocOutcomeRecorder;
 import ai.anomalousvectors.tools.burp.utils.ControlStatusBridge;
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
 import ai.anomalousvectors.tools.burp.utils.ExportControlBridge;
@@ -203,6 +204,9 @@ public final class IndexingRetryCoordinator {
     /**
      * Pushes one already-prepared document and queues the same prepared entry if retry is needed.
      *
+     * <p>Initial failure accounting and retry handoff finish inside accepted run ownership, including
+     * cooperative Stop. Permanent rejection is counted immediately; retries retain operation identity.</p>
+     *
      * @param baseUrl search-database base URL
      * @param document prepared document to index
      * @return structured single-document outcome
@@ -215,21 +219,38 @@ public final class IndexingRetryCoordinator {
         }
         RetryOwnership ownership = captureRetryOwnership();
         ExportRunToken operationToken = ownership.token();
-        if (!RuntimeConfig.isExportRunActive(operationToken)) {
+        // The facade admits delivery before preparing and writing Files. Stop may invalidate
+        // the run between those steps and this database handoff; retain its explicit drain owner.
+        if (!RuntimeConfig.isExportRunActive(operationToken)
+                && (ExportRunContext.currentToken() == null || ExportRunContext.isStale())) {
             return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
         }
-        if (!ExportRunContext.allowsRunMutation()) {
+        return ExportRunContext.callForDrain(operationToken,
+                () -> pushAcceptedDocument(baseUrl, document, ownership));
+    }
+
+    /** Finishes one admitted initial attempt before its facade releases delivery ownership. */
+    private SearchClientWrapper.SingleDocPushResult pushAcceptedDocument(
+            String baseUrl, PreparedExportDocument document, RetryOwnership ownership) {
+        if (!ExportRunContext.allowsRunMutation() || !isRetryOwnershipCurrent(ownership)) {
             return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
         }
-        if (!RuntimeConfig.isExportReady() || !RuntimeConfig.isSearchExportEnabled()) {
+        if ((!RuntimeConfig.isExportReady() && !RuntimeConfig.isExportStopping())
+                || !RuntimeConfig.isSearchExportEnabled()) {
             recordCurrentPermanentDrops(
                     document.indexKey(), List.of(document), "search destination not ready");
             return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
         }
+        if (!canContinueSingleDelivery()) {
+            recordCurrentPermanentDrops(
+                    document.indexKey(), List.of(document), "export stopped before initial push");
+            return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
+        }
         ensureDrainThreadStarted();
         if (isAuthorizationRecoveryPaused()) {
-            offerAllAccountingDrops(ownership, document.indexName(), document.indexKey(), List.of(document));
-            if (isRetryOwnershipCurrent(ownership)) postAuthorizationPauseStatus();
+            SingleDocOutcomeRecorder.record(
+                    document.indexKey(), false, true, "Authorization recovery paused");
+            queueAcceptedSingleRetry(ownership, document, List.of(document));
             return new SearchClientWrapper.SingleDocPushResult(
                     false,
                     BulkOutcomeBreakdown.empty(),
@@ -242,8 +263,7 @@ public final class IndexingRetryCoordinator {
         // until the drain interval while export looks failed.
         SearchClientWrapper.SingleDocPushResult result =
                 SearchClientWrapper.doPushPreparedDocument(activeBaseUrl, document);
-        if (!ExportRunContext.allowsRunMutation()
-                || !RuntimeConfig.isExportRunActive(operationToken)) {
+        if (!ExportRunContext.allowsRunMutation() || !isRetryOwnershipCurrent(ownership)) {
             return result;
         }
         if (result.success()) {
@@ -251,39 +271,60 @@ public final class IndexingRetryCoordinator {
             ExportStats.recordDatabaseSuccess();
             return result;
         }
-        if (!isRetryOwnershipCurrent(ownership)) return result;
-        if (!SearchPushCancellation.shouldSuppressFailureAccounting()) {
-            ExportStats.recordDatabaseFailure();
+        // Empty outcomes represent cancellation/admission refusal, not a rejected document.
+        if (result.breakdown().failed() == 0) return result;
+        SingleDocOutcomeRecorder.record(
+                document.indexKey(), false, true, result.failureDetail());
+        ExportStats.recordDatabaseFailure();
+        List<PreparedExportDocument> retry = filterCurrentFailures(ownership,
+                List.of(document), result.failedItems, 0, document.indexName(), document.indexKey());
+        if (retry.isEmpty()) return result;
+        if (RuntimeConfig.isExportRunning()) {
             if (BulkRateLimitBackoff.isCoolingDown()) {
                 enterSoftCapacityOutageFromBulk();
             } else {
                 int fails = consecutiveFailures.incrementAndGet();
                 if (maybeEnterOutageMode(activeBaseUrl, fails)) {
                     recordCurrentPermanentDrops(
-                            document.indexKey(), List.of(document), "search destination auto-disabled");
-                    return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
+                            document.indexKey(), retry, "search destination auto-disabled");
+                    return result;
                 }
             }
         }
 
-        if (!RuntimeConfig.isExportReady()) {
+        queueAcceptedSingleRetry(ownership, document, retry);
+        return result;
+    }
+
+    /** Applies the same remaining-budget and ownership checks to both single-document retry paths. */
+    private void queueAcceptedSingleRetry(RetryOwnership ownership,
+            PreparedExportDocument document, List<PreparedExportDocument> retry) {
+        if (!ExportRunContext.allowsRunMutation() || !isRetryOwnershipCurrent(ownership)) return;
+        boolean deliveryAllowed = canContinueSingleDelivery();
+        boolean stopDrain = RuntimeConfig.isExportStopping() && deliveryAllowed;
+        if (!deliveryAllowed || (!RuntimeConfig.isExportReady() && !stopDrain)) {
             recordCurrentPermanentDrops(
-                    document.indexKey(), List.of(document), "export stopped before retry enqueue");
-            return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
+                    document.indexKey(), retry, "export stopped before retry enqueue");
+            return;
         }
 
-        offerAllAccountingDrops(ownership, document.indexName(), document.indexKey(), List.of(document));
+        offerAllAccountingDrops(ownership, document.indexName(), document.indexKey(), retry);
         if (isRetryOwnershipCurrent(ownership) && authorizationRecoveryPaused.get()) {
             postAuthorizationPauseStatus();
         }
-        return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
+    }
+
+    /** The initial handoff and retry enqueue share the original Stop deadline and cancellation. */
+    private static boolean canContinueSingleDelivery() {
+        return !RuntimeConfig.isExportStopForceAbortRequested()
+                && !Thread.currentThread().isInterrupted()
+                && (!RuntimeConfig.isExportStopping() || RuntimeConfig.remainingExportStopBudgetMs() > 0L);
     }
 
     /**
      * One-shot push for Stop/unload final documents when {@link RuntimeConfig#isExportReady()} is false.
      *
-     * <p>Does not enqueue retries; callers must run before {@link #stopDrainThread()} and
-     * {@link SearchConnector#closeAll()}.</p>
+     * <p>Does not enqueue retries; callers must finish before {@link SearchConnector#closeAll()}.</p>
      *
      * @param baseUrl search database base URL passed by the caller
      * @param document prepared document to index
@@ -315,7 +356,7 @@ public final class IndexingRetryCoordinator {
         if (result.success()) {
             consecutiveFailures.set(0);
             ExportStats.recordDatabaseSuccess();
-        } else {
+        } else if (result.breakdown().failed() > 0) {
             ExportStats.recordDatabaseFailure();
             ExportStats.recordBulkBreakdown(document.indexKey(), result.breakdown());
             recordCurrentPermanentDrops(
@@ -540,8 +581,18 @@ public final class IndexingRetryCoordinator {
         RETRY_PRESSURE_LOGS.finish(token);
     }
 
-    /** Clears diagnostic ownership when deterministic tests reset runtime generations. */
-    public static void resetPressureLogsForTests() {
+    /**
+     * Resets retry retirement and diagnostics after test lifecycle cleanup.
+     *
+     * <p>Caller must retire workers and clear pending work first. Runtime tests reuse run numbers;
+     * invalidate earlier retry ownership and clear its retired token before a new test starts.</p>
+     */
+    public static void resetForTests() {
+        IndexingRetryCoordinator coordinator = getInstance();
+        synchronized (coordinator.retryOwnershipLock) {
+            coordinator.retryGeneration++;
+            coordinator.retiredRetryRun = null;
+        }
         RETRY_PRESSURE_LOGS.resetForTests();
     }
 

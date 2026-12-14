@@ -1,6 +1,9 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -10,6 +13,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.sun.net.httpserver.HttpServer;
 
@@ -20,6 +24,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import ai.anomalousvectors.tools.burp.sinks.ExportReporterLifecycle;
 import ai.anomalousvectors.tools.burp.sinks.FileExportService;
 import ai.anomalousvectors.tools.burp.testutils.TestPathSupport;
+import ai.anomalousvectors.tools.burp.testutils.Reflect;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
@@ -111,6 +116,72 @@ class SearchClientWrapperRunContextTest {
                 ExportReporterLifecycle.resetForTests();
                 RuntimeConfig.updateState(previous);
             }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"exporter,draining", "settings,draining", "exporter,forced", "exporter,expired",
+            "exporter,completed", "exporter,restarted"})
+    void acceptedSingleWriteRetainsDatabaseHandoffAfterFileEmission(String indexKey, String transition)
+            throws Exception {
+        ConfigState.State previous = RuntimeConfig.getState();
+        AtomicInteger writes = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/tool-burp-" + indexKey + "/_bulk", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            writes.incrementAndGet();
+            byte[] body = "{\"items\":[{\"index\":{\"status\":201,\"result\":\"created\"}}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (var output = exchange.getResponseBody()) { output.write(body); }
+            finally { exchange.close(); }
+        });
+        try {
+            ExportReporterLifecycle.resetForTests();
+            server.start();
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            RuntimeConfig.updateState(new ConfigState.State(
+                    List.of(ConfigKeys.SRC_EXPORTER, ConfigKeys.SRC_SETTINGS), ConfigKeys.SCOPE_ALL, List.of(),
+                    new ConfigState.Sinks(true, TestPathSupport.createDirectory("single-handoff-stop").toString(),
+                            false, true, true, baseUrl, "", "", false),
+                    ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
+                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+            RuntimeConfig.setExportRunning(true);
+            try (var files = mockStatic(FileExportService.class, CALLS_REAL_METHODS)) {
+                files.when(() -> FileExportService.emit(any(PreparedExportDocument.class)))
+                        .thenAnswer(invocation -> {
+                            invocation.callRealMethod();
+                            RuntimeConfig.beginExportStop();
+                            RuntimeConfig.setExportStopping(true);
+                            RuntimeConfig.setExportRunning(false);
+                            if ("forced".equals(transition)) RuntimeConfig.requestExportStopForceAbort();
+                            if ("expired".equals(transition)) {
+                                Reflect.getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class)
+                                        .set(System.nanoTime() - 1L);
+                            }
+                            if ("completed".equals(transition) || "restarted".equals(transition)) {
+                                RuntimeConfig.setExportStopping(false);
+                            }
+                            if ("restarted".equals(transition)) RuntimeConfig.setExportRunning(true);
+                            return null;
+                        });
+                boolean success = SearchClientWrapper.pushDocument(baseUrl, "tool-burp-" + indexKey,
+                        indexKey, Map.of("meta", Map.of("schema_version", "1")));
+                boolean draining = "draining".equals(transition);
+                assertThat(success).isEqualTo(draining);
+                assertThat(writes.get()).isEqualTo(draining ? 1 : 0);
+                assertThat(FileExportStats.getWrittenCount(indexKey)).isEqualTo(1L);
+                assertThat(ExportStats.getExportedCount(indexKey)).isEqualTo(draining ? 1L : 0L);
+                assertThat(ExportStats.getTotalFailureCount()).isZero();
+                assertThat(ExportStats.getPermanentDrops(indexKey))
+                        .isEqualTo("forced".equals(transition) || "expired".equals(transition) ? 1L : 0L);
+                assertThat(IndexingRetryCoordinator.getInstance().getTotalQueueSize()).isZero();
+            }
+        } finally {
+            server.stop(0);
+            FileExportService.resetForTests();
+            ExportReporterLifecycle.resetForTests();
+            RuntimeConfig.updateState(previous);
         }
     }
 

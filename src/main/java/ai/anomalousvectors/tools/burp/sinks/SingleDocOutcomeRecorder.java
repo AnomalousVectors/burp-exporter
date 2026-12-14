@@ -1,16 +1,15 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.search.SearchPushCancellation;
 
 /**
- * Shared single-document outcome accounting for reporters that push one document at a time.
+ * Shared failure accounting for single-document delivery and preparation.
  *
- * <p>Complements {@link BulkOutcomeRecorder} for callers such as {@code ExporterIndexConfigReporter},
- * {@code ExporterIndexLogForwarder}, {@code ExporterIndexStatsReporter}, and
- * {@code SettingsIndexReporter}, which each push individual documents via
- * {@code SearchClientWrapper.pushDocument} and would otherwise duplicate the same
- * {@code recordSuccess/recordFailure/recordLastError} triplet on every call site.</p>
+ * <p>Delivery records its initial failure before releasing accepted-operation ownership. Reporters
+ * use this helper only for preparation failures; recording an already-accounted delivery again
+ * would double-count. Retry failures retain their separate recovery accounting.</p>
  *
  * <p>When {@code openSearchActive} is {@code false}, counters are not touched (file-sink
  * accounting is handled elsewhere). Callers are responsible for any panel-only log output;
@@ -22,6 +21,9 @@ public final class SingleDocOutcomeRecorder {
 
     /**
      * Records one single-document push outcome for {@code indexKey}.
+     *
+     * <p>Safe for concurrent callers. An explicitly owned Stop drain may record its initial failure;
+     * stale or unscoped stopped work is ignored. Call once per initial outcome, not per retry.</p>
      *
      * @param indexKey logical index key (for example {@code "exporter"}, {@code "settings"});
      *                 must not be {@code null} or blank
@@ -48,7 +50,9 @@ public final class SingleDocOutcomeRecorder {
             // Index success counters are recorded by SearchClientWrapper.pushDocument.
             return;
         }
-        if (SearchPushCancellation.shouldSuppressFailureAccounting()) {
+        if (ExportRunContext.isStale()
+                || (SearchPushCancellation.shouldSuppressFailureAccounting()
+                        && ExportRunContext.currentToken() == null)) {
             return;
         }
         ExportStats.recordFailure(indexKey, 1);

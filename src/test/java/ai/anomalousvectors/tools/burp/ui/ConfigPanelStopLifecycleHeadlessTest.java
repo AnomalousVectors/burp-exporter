@@ -46,7 +46,7 @@ class ConfigPanelStopLifecycleHeadlessTest {
     void stopWaitsForPendingLogAcknowledgementBeforeBuildingFinalStats(boolean logSucceeds) throws Exception {
         ConfigState.State previous = RuntimeConfig.getState();
         CountDownLatch waitingForSingles = new CountDownLatch(1);
-        HeldExporterWrite destination = new HeldExporterWrite(logSucceeds);
+        HeldExporterWrite destination = new HeldExporterWrite(logSucceeds, true);
         Logger.LogListener progress = (level, message) -> {
             if (message.contains(ExportShutdownStatus.waitingForSingleDocumentsMessage())) {
                 waitingForSingles.countDown();
@@ -80,12 +80,14 @@ class ConfigPanelStopLifecycleHeadlessTest {
             destination.releaseLog();
             waitForControlStatus(controlStatus, "Stopped");
 
-            long expected = logSucceeds ? 2L : 1L;
+            long expected = 2L;
             assertThat(destination.snapshots()).hasSize(1);
             assertThat(destination.failure()).isNull();
             assertThat(destination.snapshots().getFirst().path("event").path("data").path("indexes")
                     .path("exporter").path("exported").asLong()).isEqualTo(expected);
             assertThat(ExportStats.getExportedCount("exporter")).isEqualTo(expected);
+            assertThat(ExportStats.getFailureCount("exporter")).isEqualTo(logSucceeds ? 0L : 1L);
+            assertThat(ExportStats.getRecoveredFailureCount("exporter")).isEqualTo(logSucceeds ? 0L : 1L);
             assertThat(SearchClientWrapper.awaitPendingSingleDocuments(token, 0L)).isTrue();
             assertThat(RuntimeConfig.isExportStopForceAbortRequested()).isFalse();
         } finally {
