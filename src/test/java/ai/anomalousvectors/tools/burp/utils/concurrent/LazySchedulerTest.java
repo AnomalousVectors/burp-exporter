@@ -2,6 +2,8 @@ package ai.anomalousvectors.tools.burp.utils.concurrent;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
@@ -283,6 +285,60 @@ class LazySchedulerTest {
             assertThat(observed.get()).isEqualTo(token);
         } finally {
             RuntimeConfig.setExportRunning(false);
+        }
+    }
+
+    @Test
+    void idleCooperativeStopCancelsFutureTickWithoutWaitingForItsDelay() {
+        holder = new LazyScheduler("lazy-scheduler-graceful-idle");
+        RuntimeConfig.resetExportRunForTests();
+        RuntimeConfig.setExportRunning(true);
+        var executor = holder.getOrStart();
+        holder.startRecurring(() -> { }, 1L, 1L, TimeUnit.DAYS);
+        RuntimeConfig.beginExportStop();
+        RuntimeConfig.setExportStopping(true);
+        try {
+            holder.stopAfterAcceptedWork();
+            assertThat(executor.isTerminated()).isTrue();
+            assertThat(holder.peek()).isNull();
+            assertThat(RuntimeConfig.isExportStopForceAbortRequested()).isFalse();
+        } finally {
+            RuntimeConfig.resetExportRunForTests();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"expired", "forced", "interrupted", "replacement"})
+    void gracefulRetirementCancelsOnlyWhenItsLifecycleRequiresIt(String mode) throws Exception {
+        holder = new LazyScheduler("lazy-scheduler-graceful-cancel");
+        RuntimeConfig.resetExportRunForTests();
+        RuntimeConfig.setExportRunning(true);
+        RuntimeConfig.beginExportStop();
+        RuntimeConfig.setExportStopping(true);
+        ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
+        set(holder, "executor", executor);
+        if (mode.equals("expired")) {
+            getStatic(RuntimeConfig.class, "exportStopDeadlineNanos", AtomicLong.class)
+                    .set(System.nanoTime() - 1L);
+        } else if (mode.equals("forced")) RuntimeConfig.requestExportStopForceAbort();
+        else if (mode.equals("interrupted")) Thread.currentThread().interrupt();
+        else when(executor.awaitTermination(anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.setExportRunning(true);
+            return false;
+        });
+        try {
+            holder.stopAfterAcceptedWork();
+            verify(executor).shutdown();
+            verify(executor).shutdownNow();
+            if (!mode.equals("replacement")) {
+                verify(executor, never()).awaitTermination(anyLong(), eq(TimeUnit.MILLISECONDS));
+            }
+            assertThat(RuntimeConfig.isExportStopForceAbortRequested()).isEqualTo(!mode.equals("replacement"));
+            assertThat(Thread.currentThread().isInterrupted()).isEqualTo(mode.equals("interrupted"));
+        } finally {
+            Thread.interrupted();
+            RuntimeConfig.resetExportRunForTests();
         }
     }
 }

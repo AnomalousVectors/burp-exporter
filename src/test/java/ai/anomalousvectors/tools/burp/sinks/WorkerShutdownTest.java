@@ -51,6 +51,7 @@ class WorkerShutdownTest {
     private static final List<Pattern> OWNER_FACTORY_PATTERNS = List.of(
             Pattern.compile("new\\s+Thread\\s*\\("),
             Pattern.compile("Executors\\.new"),
+            Pattern.compile("new\\s+ScheduledThreadPoolExecutor\\s*\\("),
             Pattern.compile("new\\s+LazyScheduler\\s*\\("),
             Pattern.compile("new\\s+Timer\\s*\\("));
 
@@ -92,8 +93,12 @@ class WorkerShutdownTest {
      * <p>LazyScheduler owners (stats, settings, findings, sitemap, Proxy History,
      * orphan export, and both parameter-integrity flushers) start lazily,
      * stop through their owner or {@link ExportReporterLifecycle}, unload through that lifecycle,
-     * restart lazily, wait at most {@link Workers#DEFAULT_SHUTDOWN_TIMEOUT_MS}, and interrupt their
-     * scheduled executor. Their owner tests plus this class cover termination. Live HTTP preparation
+     * restart lazily, and interrupt their executor for immediate teardown. Stats, Settings,
+     * Findings and Sitemap settle accepted periodic writes within the shared cooperative Stop
+     * deadline; other timer owners retain the {@link Workers#DEFAULT_SHUTDOWN_TIMEOUT_MS} wait.
+     * ScheduledWriterStopTest covers both HTTP transports, and LazySchedulerTest covers forced,
+     * expired and replacement-run retirement. Their owner tests plus this class cover termination.
+     * Live HTTP preparation
      * starts on admitted work, shares the Stop wait, releases cancelled queued allocations and
      * fences still-finishing older-run work; this class and LiveTrafficPreparationTest cover it.
      * ParameterIntegrityDetailReporter owns one coalescing delivery scheduler per run. It drains

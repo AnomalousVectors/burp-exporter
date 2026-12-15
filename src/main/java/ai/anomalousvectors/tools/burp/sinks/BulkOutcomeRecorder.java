@@ -23,7 +23,9 @@ public final class BulkOutcomeRecorder {
      * Records one search database bulk outcome.
      *
      * <p>Safe to call from any thread. Updates export counters and failure details and may emit a
-     * panel warning. Returns without mutation when the current run no longer accepts results.</p>
+     * panel warning. An already-admitted result may settle during its run's bounded cooperative
+     * Stop. Completed Stop and replacement runs reject the result; the caller owns its drain
+     * deadline and cancellation policy.</p>
      *
      * @param indexKey logical index key credited with the outcome
      * @param logPrefix source label for a failure warning; blank uses {@code Export}
@@ -39,6 +41,12 @@ public final class BulkOutcomeRecorder {
             String label,
             BulkPushOutcome outcome,
             boolean openSearchActive) {
+        return ExportRunContext.callForDrain(ExportRunContext.currentToken(),
+                () -> recordAccepted(indexKey, logPrefix, label, outcome, openSearchActive));
+    }
+
+    private static int recordAccepted(String indexKey, String logPrefix, String label,
+            BulkPushOutcome outcome, boolean openSearchActive) {
         if (!ExportRunContext.allowsRunMutation()) {
             return 0;
         }

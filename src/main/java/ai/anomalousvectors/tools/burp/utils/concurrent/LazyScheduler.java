@@ -1,10 +1,12 @@
 package ai.anomalousvectors.tools.burp.utils.concurrent;
 
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 
 /**
@@ -32,6 +34,7 @@ public final class LazyScheduler {
     private final long shutdownTimeoutMs;
     private volatile ScheduledExecutorService executor;
     private volatile boolean recurringStarted;
+    private ScheduledFuture<?> recurringTask;
 
     /**
      * Creates a new holder with the
@@ -72,11 +75,13 @@ public final class LazyScheduler {
         if (current != null) {
             return current;
         }
-        ScheduledExecutorService fresh = Executors.newSingleThreadScheduledExecutor(r -> {
+        ScheduledThreadPoolExecutor fresh = new ScheduledThreadPoolExecutor(1, r -> {
             Thread t = new Thread(r, threadName);
             t.setDaemon(true);
             return t;
         });
+        fresh.setRemoveOnCancelPolicy(true);
+        fresh.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
         executor = fresh;
         return fresh;
     }
@@ -109,7 +114,7 @@ public final class LazyScheduler {
             if (recurringStarted) {
                 return false;
             }
-            getOrStart().scheduleAtFixedRate(task, initialDelay, period, unit);
+            recurringTask = getOrStart().scheduleAtFixedRate(task, initialDelay, period, unit);
             recurringStarted = true;
             return true;
         }
@@ -120,7 +125,8 @@ public final class LazyScheduler {
      *
      * <p>The ownership check shares the start/stop monitor, preventing an invalidated caller
      * from recreating the scheduler after Stop. Each invocation also restores the originating
-     * context and skips work whose run has ended. Owners invalidate the run before stopping.</p>
+     * context and skips work whose run has ended or is stopping. Already-entered work retains
+     * its owner's delivery policy.</p>
      *
      * @param token originating run, captured before asynchronous work or source acquisition
      * @param task recurring work; must not be {@code null}
@@ -131,8 +137,74 @@ public final class LazyScheduler {
      */
     public synchronized boolean startRecurringForRun(
             ExportRunToken token, Runnable task, long initialDelay, long period, TimeUnit unit) {
-        return RuntimeConfig.isExportRunActive(token) && startRecurring(
-                () -> ExportRunContext.run(token, task), initialDelay, period, unit);
+        return !RuntimeConfig.isExportStopping() && RuntimeConfig.isExportRunActive(token) && startRecurring(
+                () -> {
+                    if (!RuntimeConfig.isExportStopping()) ExportRunContext.run(token, task);
+                }, initialDelay, period, unit);
+    }
+
+    /**
+     * Cancels future recurring invocations without interrupting an invocation already running.
+     *
+     * <p>Nonblocking and safe on the EDT. A later registration uses the same single worker, so
+     * an accepted invocation and its replacement cannot overlap. The executor remains owned
+     * until lifecycle shutdown; canceled registrations are removed from its delay queue.</p>
+     */
+    public synchronized void cancelRecurring() {
+        if (recurringTask != null) recurringTask.cancel(false);
+        recurringTask = null;
+        recurringStarted = false;
+    }
+
+    /**
+     * Retires a destination writer after its accepted work finishes during cooperative Stop.
+     *
+     * <p>Caller must run off the EDT. Future ticks are canceled without interrupting delivery;
+     * the existing shared Stop deadline bounds the termination wait. Expiration, force-stop or
+     * caller interruption cancels remaining work and requests force-abort so final statistics
+     * cannot race an unsettled writer. Idle owners return immediately. Outside cooperative Stop,
+     * this delegates to the immediate teardown policy of {@link #stop()}.</p>
+     */
+    public void stopAfterAcceptedWork() {
+        if (!RuntimeConfig.isExportStopping()) {
+            stop();
+            return;
+        }
+        ScheduledExecutorService current;
+        synchronized (this) {
+            current = executor;
+            cancelRecurring();
+            executor = null;
+        }
+        if (current == null) return;
+        ExportRunToken token = RuntimeConfig.currentExportRunToken();
+        if (!token.isValid()) token = RuntimeConfig.lastInvalidatedExportRunToken();
+        current.shutdown();
+        try {
+            while (!current.isTerminated()) {
+                long remaining = RuntimeConfig.remainingExportStopBudgetMs();
+                if (RuntimeConfig.isExportStopForceAbortRequested() || remaining <= 0L
+                        || Thread.currentThread().isInterrupted() || !ownsStoppingRun(token)) break;
+                if (current.awaitTermination(Math.min(remaining, 25L), TimeUnit.MILLISECONDS)) return;
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        if (!current.isTerminated()) {
+            current.shutdownNow();
+            if (ownsStoppingRun(token)) {
+                Logger.logWarnPanelOnly("[Export] Scheduled writer did not settle before Stop "
+                        + "cancellation: worker=" + threadName + ".");
+                RuntimeConfig.requestExportStopForceAbort();
+            }
+        }
+    }
+
+    private static boolean ownsStoppingRun(ExportRunToken token) {
+        return RuntimeConfig.isExportRunActive(token)
+                || (token.isValid() && RuntimeConfig.isExportStopping()
+                        && !RuntimeConfig.currentExportRunToken().isValid()
+                        && token.equals(RuntimeConfig.lastInvalidatedExportRunToken()));
     }
 
     /**
@@ -177,7 +249,7 @@ public final class LazyScheduler {
         synchronized (this) {
             current = executor;
             executor = null;
-            recurringStarted = false;
+            cancelRecurring();
         }
         Workers.awaitExecutorShutdown(current, RuntimeConfig.limitToExportStopBudgetMs(shutdownTimeoutMs));
     }

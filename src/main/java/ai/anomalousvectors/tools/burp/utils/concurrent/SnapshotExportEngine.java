@@ -73,7 +73,6 @@ public final class SnapshotExportEngine {
 
     private static final class RunCancellation {
         private final AtomicBoolean cancelled = new AtomicBoolean();
-        private final AtomicInteger activeFlushTasks = new AtomicInteger();
         private final Thread owner;
         private volatile ChunkFlushCoordinator flushCoordinator;
 
@@ -89,43 +88,14 @@ public final class SnapshotExportEngine {
             }
             owner.interrupt();
         }
-
-        private void flushStarted() {
-            activeFlushTasks.incrementAndGet();
-        }
-
-        private void flushFinished() {
-            synchronized (this) {
-                if (activeFlushTasks.decrementAndGet() == 0) {
-                    notifyAll();
-                }
-            }
-        }
-
-        private void awaitFlushTasks(long timeoutMs) {
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
-            synchronized (this) {
-                while (activeFlushTasks.get() > 0) {
-                    long remaining = deadline - System.nanoTime();
-                    if (remaining <= 0L) {
-                        return;
-                    }
-                    try {
-                        TimeUnit.NANOSECONDS.timedWait(this, remaining);
-                    } catch (InterruptedException e) {
-                        Thread.interrupted();
-                    }
-                }
-            }
-        }
     }
 
     /**
      * Cancels any active snapshot engine work owned by {@code token}.
      *
-     * <p>Safe to call from any thread. Cancellation is cooperative: builders and outstanding
-     * flush futures are interrupted or cancelled, but this method does not wait for their
-     * termination.</p>
+     * <p>Safe to call from any thread. Cancellation interrupts assembly and prevents queued
+     * flushes from starting. Already-started delivery may settle within the existing Stop budget;
+     * this method does not wait for its termination.</p>
      *
      * @param token run being stopped or aborted
      */
@@ -269,8 +239,9 @@ public final class SnapshotExportEngine {
      * Observes flushed chunks for route statistics and chunk-target tuning.
      *
      * <p>The engine invokes callbacks in chunk submission order on an internal engine thread;
-     * callers must not assume the EDT or the original calling thread. Callbacks are suppressed
-     * after cancellation or run-token invalidation.</p>
+     * callers must not assume the EDT or the original calling thread. Already-started delivery
+     * retains its callback during cooperative Stop. Completed Stop, force-abort, an expired Stop
+     * budget or a replacement run suppresses the callback.</p>
      */
     @FunctionalInterface
     public interface ChunkObserver {
@@ -353,6 +324,51 @@ public final class SnapshotExportEngine {
                     finalChunkTarget,
                     buildWorkers);
         }
+    }
+
+    /**
+     * Delivery outcomes and the exact contiguous source prefix consumed by a startup turn.
+     *
+     * @param result settled delivery counters and timings
+     * @param consumed source slots admitted, including filtered and preparation-failure slots
+     */
+    public record SliceResult(Result result, int consumed) {}
+
+    /**
+     * Exports a cooperative startup turn, settling accepted work before yielding.
+     *
+     * <p>Arguments follow {@link #run(ExportRunToken, List, int, long, int, IntUnaryOperator,
+     * ChunkTargetAdjuster, String, String, String, ItemPreparer, ChunkObserver)}. The elapsed-time
+     * allowance starts after gate acquisition. Preparation admission uses a live byte envelope
+     * for in-flight chunks plus one assembly chunk, accounting for both tree and serialized
+     * representations. One oversized item remains eligible alone. A slow accepted item or
+     * delivery may exceed the scheduling target; no deadline cancellation is performed.</p>
+     *
+     * @param token originating run token
+     * @param items immutable source range offered for this turn
+     * @param buildWorkers requested builder count
+     * @param bulkMaxBytes caller bulk-byte ceiling
+     * @param initialChunkTarget initial document-count target
+     * @param applyBackpressure optional pre-flush target adjustment
+     * @param adjustChunkTarget optional post-flush target adjustment
+     * @param baseUrl destination base URL
+     * @param indexName destination index name
+     * @param indexKey accounting index key
+     * @param preparer concurrent item-to-document callback
+     * @param chunkObserver optional ordered completion observer
+     * @param <T> source item type
+     * @return delivery result and source prefix; only an active originating run may advance it
+     */
+    public static <T> SliceResult runStartupSlice(
+            ExportRunToken token, List<T> items, int buildWorkers, long bulkMaxBytes,
+            int initialChunkTarget, IntUnaryOperator applyBackpressure,
+            ChunkTargetAdjuster adjustChunkTarget, String baseUrl, String indexName,
+            String indexKey, ItemPreparer<T> preparer, ChunkObserver chunkObserver) {
+        AtomicInteger consumed = new AtomicInteger();
+        Result result = runInternal(token, items, buildWorkers, bulkMaxBytes, initialChunkTarget,
+                applyBackpressure, adjustChunkTarget, baseUrl, indexName, indexKey,
+                preparer, chunkObserver, consumed);
+        return new SliceResult(result, consumed.get());
     }
 
     /**
@@ -444,6 +460,17 @@ public final class SnapshotExportEngine {
             String indexKey,
             ItemPreparer<T> preparer,
             ChunkObserver chunkObserver) {
+        return runInternal(token, items, buildWorkers, bulkMaxBytes, initialChunkTarget,
+                applyBackpressure, adjustChunkTarget, baseUrl, indexName, indexKey,
+                preparer, chunkObserver, null);
+    }
+
+    private static <T> Result runInternal(
+            ExportRunToken token, List<T> items, int buildWorkers, long bulkMaxBytes,
+            int initialChunkTarget, IntUnaryOperator applyBackpressure,
+            ChunkTargetAdjuster adjustChunkTarget, String baseUrl, String indexName,
+            String indexKey, ItemPreparer<T> preparer, ChunkObserver chunkObserver,
+            AtomicInteger sliceConsumed) {
         if (items == null || items.isEmpty()) {
             return new Result(0, 0, 0, 0, 0L, 0L, 0L, 0L, initialChunkTarget, Math.max(1, buildWorkers));
         }
@@ -475,16 +502,14 @@ public final class SnapshotExportEngine {
                     indexName,
                     indexKey,
                     preparer,
-                    chunkObserver);
+                    chunkObserver,
+                    sliceConsumed);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return new Result(0, 0, 0, 0, 0L, 0L, 0L, 0L, initialChunkTarget, Math.max(1, buildWorkers));
         } finally {
             if (acquired) {
                 ENGINE_GATE.release();
-            }
-            if (cancellation.cancelled.get()) {
-                cancellation.awaitFlushTasks(RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS);
             }
             ACTIVE_RUNS.remove(token.generation(), cancellation);
             if (cancellation.cancelled.get()) {
@@ -506,8 +531,10 @@ public final class SnapshotExportEngine {
             String indexName,
             String indexKey,
             ItemPreparer<T> preparer,
-            ChunkObserver chunkObserver) {
+            ChunkObserver chunkObserver,
+            AtomicInteger sliceConsumed) {
         int workers = Math.max(1, buildWorkers);
+        SourceCursor cursor = new SourceCursor(sliceConsumed);
         BlockingQueue<Object> queue = new ArrayBlockingQueue<>(queueCapacity(workers, initialChunkTarget));
         LongAdder buildNanos = new LongAdder();
         LongAdder preparationFailures = new LongAdder();
@@ -521,13 +548,12 @@ public final class SnapshotExportEngine {
         });
 
         for (int worker = 0; worker < workers; worker++) {
-            final int workerIndex = worker;
             buildPool.execute(() -> drainWorkerItems(
                     token,
                     cancellation,
                     items,
-                    workerIndex,
-                    workers,
+                    cursor,
+                    bulkMaxBytes,
                     preparer,
                     buildNanos,
                     preparationFailures,
@@ -642,6 +668,7 @@ public final class SnapshotExportEngine {
                     prepared.reservation().close();
                 }
             }
+            flushCoordinator.awaitAccepted();
             if (!buildWallEnded) {
                 buildWallMs = (System.nanoTime() - buildWallStartNs) / 1_000_000L;
             }
@@ -705,27 +732,65 @@ public final class SnapshotExportEngine {
                 && !Thread.currentThread().isInterrupted();
     }
 
+    /** Claims contiguous source slots only after memory admission, including skipped slots. */
+    private static final class SourceCursor {
+        private final AtomicInteger consumed;
+        private final StartupSnapshotCoordinator.SliceBudget budget;
+
+        private SourceCursor(AtomicInteger sliceConsumed) {
+            consumed = sliceConsumed == null ? new AtomicInteger() : sliceConsumed;
+            budget = sliceConsumed == null ? null : StartupSnapshotCoordinator.startSlice();
+        }
+
+        private boolean allowsNext(int size) {
+            int count = consumed.get();
+            return count < size && (budget == null || budget.allowsNext(count));
+        }
+
+        private long admissionBytes(long callerMaxBytes) {
+            if (budget == null) return MAX_BUILD_AHEAD_BYTES;
+            // Two representations per chunk; one assembly chunk overlaps the live flush slots.
+            long chunks = 1L + Math.min(MAX_IN_FLIGHT_FLUSHES, BulkByteBudget.maxInFlightFlushes());
+            long bytes = effectiveBulkMaxBytes(callerMaxBytes);
+            long multiplier = 2L * chunks;
+            return bytes > MAX_BUILD_AHEAD_BYTES / multiplier
+                    ? MAX_BUILD_AHEAD_BYTES : bytes * multiplier;
+        }
+    }
+
     private static <T> void drainWorkerItems(
             ExportRunToken token,
             RunCancellation cancellation,
             List<T> items,
-            int workerIndex,
-            int workers,
+            SourceCursor cursor,
+            long bulkMaxBytes,
             ItemPreparer<T> preparer,
             LongAdder buildNanos,
             LongAdder preparationFailures,
             BlockingQueue<Object> queue) {
         try {
-            for (int index = workerIndex; index < items.size(); index += workers) {
-                if (!isLive(token, cancellation)) {
-                    break;
+            while (isLive(token, cancellation)) {
+                int index;
+                SnapshotMemoryBudget.Reservation reservation;
+                // A builder cannot claim a later slot while an earlier slot awaits admission.
+                // Expiration therefore leaves one exact, unprocessed suffix for continuation.
+                synchronized (cursor) {
+                    if (!cursor.allowsNext(items.size())) break;
+                    index = cursor.consumed.get();
+                    long estimatedBytes;
+                    try {
+                        estimatedBytes = preparer.estimatedMemoryBytes(items.get(index));
+                    } catch (RuntimeException unavailable) {
+                        estimatedBytes = MAX_BUILD_AHEAD_BYTES;
+                    }
+                    reservation = MEMORY_BUDGET.acquire(estimatedBytes,
+                            () -> isLive(token, cancellation) && cursor.allowsNext(items.size()),
+                            () -> cursor.admissionBytes(bulkMaxBytes));
+                    if (reservation == null) break;
+                    cursor.consumed.incrementAndGet();
                 }
-                SnapshotMemoryBudget.Reservation reservation = null;
                 boolean queued = false;
                 try {
-                    reservation = MEMORY_BUDGET.acquire(
-                            preparer.estimatedMemoryBytes(items.get(index)), () -> isLive(token, cancellation));
-                    if (reservation == null) break;
                     long buildStartNs = System.nanoTime();
                     PreparedExportDocument prepared;
                     try {
@@ -749,7 +814,7 @@ public final class SnapshotExportEngine {
                             + (items.get(index) == null ? "null" : items.get(index).getClass().getSimpleName())
                             + ": " + DiagnosticText.exceptionMessage(e));
                 } finally {
-                    if (reservation != null && !queued) reservation.close();
+                    if (!queued) reservation.close();
                 }
             }
         } catch (InterruptedException e) {
@@ -792,7 +857,7 @@ public final class SnapshotExportEngine {
                 token,
                 () -> SearchClientWrapper.pushPreparedBulk(baseUrl, indexName, indexKey, snapshot));
         long chunkFlushMs = (System.nanoTime() - flushStartNs) / 1_000_000L;
-        if (!isLive(token, cancellation)) {
+        if (!allowsFlushCompletion(token)) {
             return null;
         }
         long fileFlushMs = outcome.fileFlushMs();
@@ -836,6 +901,12 @@ public final class SnapshotExportEngine {
             int nextChunkTarget,
             List<PreparedExportDocument> snapshot,
             BulkPushOutcome bulkOutcome) {
+    }
+
+    private static boolean allowsFlushCompletion(ExportRunToken token) {
+        return !RuntimeConfig.isExportStopForceAbortRequested()
+                && !RuntimeConfig.isExportStopBudgetExpired()
+                && ExportRunContext.callForDrain(token, ExportRunContext::allowsRunMutation);
     }
 
     private static final class ChunkFlushCoordinator {
@@ -939,7 +1010,6 @@ public final class SnapshotExportEngine {
                         token,
                         () -> {
                             if (!pending.start()) return null;
-                            cancellation.flushStarted();
                             try {
                                 return flushChunkSync(
                                         token,
@@ -952,7 +1022,6 @@ public final class SnapshotExportEngine {
                                         adjustChunkTarget,
                                         currentTarget);
                             } finally {
-                                cancellation.flushFinished();
                                 pending.finish();
                             }
                         });
@@ -960,7 +1029,7 @@ public final class SnapshotExportEngine {
                 pending.abandon();
                 throw submissionFailure;
             }
-            future = future.exceptionally(error -> isLive(token, cancellation)
+            future = future.exceptionally(error -> allowsFlushCompletion(token)
                     ? failureFlushOutcome(snapshot, currentTarget, error)
                     : null);
             pending.future = future;
@@ -982,8 +1051,50 @@ public final class SnapshotExportEngine {
             cancellation.cancelled.set(true);
             for (PendingFlush pending : inFlight) {
                 pending.abandon();
-                pending.future.cancel(true);
+                pending.cancelIfQueued();
             }
+        }
+
+        /** Settles admitted flushes in submission order before the engine owner retires. */
+        void awaitAccepted() {
+            boolean interrupted = Thread.interrupted();
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(
+                    RuntimeConfig.limitToExportStopBudgetMs(RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS));
+            try {
+                while (!inFlight.isEmpty() && allowsFlushCompletion(token)) {
+                    PendingFlush pending = inFlight.get(0);
+                    long remaining = Math.min(deadline - System.nanoTime(), TimeUnit.MILLISECONDS.toNanos(
+                            RuntimeConfig.limitToExportStopBudgetMs(RuntimeConfig.EXPORT_STOP_UX_WALL_CLOCK_MS)));
+                    if (remaining <= 0L) break;
+                    try {
+                        FlushOutcome outcome = pending.future.get(
+                                Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(25L)), TimeUnit.NANOSECONDS);
+                        inFlight.remove(pending);
+                        acceptOutcome(outcome);
+                    } catch (InterruptedException cancellationInterrupt) {
+                        interrupted = true;
+                    } catch (TimeoutException timeout) {
+                        // Recheck force-abort and ownership without interrupting accepted I/O.
+                    } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException error) {
+                        inFlight.remove(pending);
+                    }
+                }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+        }
+
+        private void acceptOutcome(FlushOutcome outcome) {
+            if (outcome == null || !allowsFlushCompletion(token)) return;
+            ExportRunContext.callForDrain(token, () -> {
+                merge(outcome);
+                if (chunkObserver != null) {
+                    chunkObserver.onChunkFlushed(
+                            outcome.snapshot(), outcome.bulkOutcome(), outcome.nextChunkTarget());
+                }
+                chunkTarget = outcome.nextChunkTarget();
+                return null;
+            });
         }
 
         private void awaitOldest() {
@@ -1022,18 +1133,14 @@ public final class SnapshotExportEngine {
                 // Failure outcomes are already merged via exceptionally; ignore join noise.
             }
             if (!oldest.isDone()) return;
+            if (outcome == null && !oldest.isCompletedExceptionally()) {
+                outcome = oldest.getNow(null);
+            }
             inFlight.remove(pending);
             // Completion accounting and reservation handback have one owner. The observer sees
             // ordered outcomes before another builder can reuse this chunk's memory allowance.
             try {
-                if (outcome != null && isLive(token, cancellation)) {
-                    merge(outcome);
-                    if (chunkObserver != null) {
-                        chunkObserver.onChunkFlushed(
-                                outcome.snapshot(), outcome.bulkOutcome(), outcome.nextChunkTarget());
-                    }
-                    chunkTarget = outcome.nextChunkTarget();
-                }
+                acceptOutcome(outcome);
             } finally {
                 pending.abandon();
             }
@@ -1051,8 +1158,8 @@ public final class SnapshotExportEngine {
             }
         }
 
-        // Cancelling a CompletableFuture does not prove that its transport has returned. Keep
-        // running work charged until its supplier exits; queued or completed work releases now.
+        // Started delivery retains its result future and memory charge until the supplier exits.
+        // Queued cancellation prevents entry; abandoning completed work releases immediately.
         private static final class PendingFlush {
             private final List<SnapshotMemoryBudget.Reservation> reservations;
             private CompletableFuture<FlushOutcome> future;
@@ -1080,6 +1187,10 @@ public final class SnapshotExportEngine {
                 if (!started || finished) release();
             }
 
+            synchronized void cancelIfQueued() {
+                if (!started) future.cancel(false);
+            }
+
             private void release() {
                 reservations.forEach(reservation -> reservation.close());
                 reservations.clear();
@@ -1105,7 +1216,7 @@ public final class SnapshotExportEngine {
                 List<PreparedExportDocument> snapshot,
                 int adjustedTarget,
                 Throwable error) {
-            if (!isLive(token, cancellation)) {
+            if (!allowsFlushCompletion(token)) {
                 return null;
             }
             int attemptedChunk = snapshot.size();

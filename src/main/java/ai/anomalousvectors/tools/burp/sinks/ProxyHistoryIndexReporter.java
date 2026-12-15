@@ -148,7 +148,7 @@ public final class ProxyHistoryIndexReporter {
         }
 
         EdtMonitor.start();
-        SnapshotExportEngine.Result result;
+        SnapshotExportEngine.SliceResult result;
         long sliceStartedNanos = System.nanoTime();
         try {
             result = exportStartupSlice(state, slice);
@@ -161,8 +161,8 @@ public final class ProxyHistoryIndexReporter {
             if (startupBacklog != state || !RuntimeConfig.isExportRunActive(token)) {
                 return;
             }
-            state.add(result);
-            state.offset += slice.size();
+            state.add(result.result());
+            state.offset += result.consumed();
             more = state.offset < state.history.size();
             if (!more) {
                 finishStartupBacklogLocked(state);
@@ -172,8 +172,8 @@ public final class ProxyHistoryIndexReporter {
                 StartupSnapshotCoordinator.Lane.PROXY_HISTORY,
                 "ProxyHistory",
                 sliceStart,
-                slice.size(),
-                result.totalChunkBytes(),
+                result.consumed(),
+                result.result().totalChunkBytes(),
                 elapsedMs,
                 more);
         if (more) {
@@ -185,7 +185,7 @@ public final class ProxyHistoryIndexReporter {
         }
     }
 
-    private static SnapshotExportEngine.Result exportStartupSlice(
+    private static SnapshotExportEngine.SliceResult exportStartupSlice(
             StartupBacklogState state,
             List<ProxyHttpRequestResponse> slice) {
         String trafficIndexName = TrafficRouteBucket.trafficIndexName();
@@ -193,7 +193,7 @@ public final class ProxyHistoryIndexReporter {
                 ? state.finalChunkTarget
                 : SnapshotBatchTuning.initialTarget();
         ExportStats.setCurrentProxyHistoryChunkTarget(chunkTarget);
-        return SnapshotExportEngine.run(
+        return SnapshotExportEngine.runStartupSlice(
                 state.token,
                 slice,
                 SnapshotExportEngine.defaultBuildWorkers(),
@@ -217,7 +217,9 @@ public final class ProxyHistoryIndexReporter {
                         }),
                 (chunk, outcome, nextChunkTarget) -> {
                     recordChunkOutcome(state.route, RuntimeConfig.isSearchActive(), outcome);
-                    ExportStats.setCurrentProxyHistoryChunkTarget(nextChunkTarget);
+                    if (RuntimeConfig.isExportRunActive(state.token)) {
+                        ExportStats.setCurrentProxyHistoryChunkTarget(nextChunkTarget);
+                    }
                 });
     }
 

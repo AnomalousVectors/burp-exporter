@@ -143,15 +143,15 @@ public final class ProxyWebSocketIndexReporter {
         }
 
         long sliceStartedNanos = System.nanoTime();
-        SnapshotExportEngine.Result result = exportStartupSlice(api, state, slice);
+        SnapshotExportEngine.SliceResult result = exportStartupSlice(api, state, slice);
         long elapsedMs = (System.nanoTime() - sliceStartedNanos) / 1_000_000L;
         boolean more;
         synchronized (STARTUP_BACKLOG_LOCK) {
             if (startupBacklog != state || !RuntimeConfig.isExportRunActive(token)) {
                 return;
             }
-            state.add(result);
-            state.offset += slice.size();
+            state.add(result.result());
+            state.offset += result.consumed();
             more = state.offset < state.history.size();
             if (!more) {
                 finishStartupBacklogLocked(state);
@@ -161,8 +161,8 @@ public final class ProxyWebSocketIndexReporter {
                 StartupSnapshotCoordinator.Lane.PROXY_WEBSOCKET,
                 "ProxyWebSocket",
                 sliceStart,
-                slice.size(),
-                result.totalChunkBytes(),
+                result.consumed(),
+                result.result().totalChunkBytes(),
                 elapsedMs,
                 more);
         if (more) {
@@ -174,13 +174,13 @@ public final class ProxyWebSocketIndexReporter {
         }
     }
 
-    private static SnapshotExportEngine.Result exportStartupSlice(
+    private static SnapshotExportEngine.SliceResult exportStartupSlice(
             MontoyaApi api,
             StartupBacklogState state,
             List<ProxyWebSocketMessage> slice) {
         String indexName = TrafficRouteBucket.trafficIndexName();
         AtomicInteger processed = new AtomicInteger();
-        return SnapshotExportEngine.run(
+        return SnapshotExportEngine.runStartupSlice(
                 state.token,
                 slice,
                 SnapshotExportEngine.defaultBuildWorkers(),

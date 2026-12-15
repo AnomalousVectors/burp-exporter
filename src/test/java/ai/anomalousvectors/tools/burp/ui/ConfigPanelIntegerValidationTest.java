@@ -167,16 +167,20 @@ class ConfigPanelIntegerValidationTest {
                 ExporterIndexStatsReporter.refreshScheduleForCurrentState();
                 LazyScheduler holder = getStatic(ExporterIndexStatsReporter.class, "SCHEDULER", LazyScheduler.class);
                 var original = holder.peek();
+                var originalRegistration = get(holder, "recurringTask", Object.class);
                 assertThat(original).isNotNull();
                 for (String invalid : new String[] {"", "0", "bad", "120.5"}) {
                     input(false).setText(invalid);
                     assertThat(holder.peek()).isSameAs(original);
+                    assertThat(get(holder, "recurringTask", Object.class)).isSameAs(originalRegistration);
                     assertThat(RuntimeConfig.exporterStatsIntervalSeconds()).isEqualTo(120);
                 }
                 input(false).setText("121");
-                assertThat(holder.peek()).isNotNull().isNotSameAs(original);
+                assertThat(holder.peek()).isSameAs(original);
+                assertThat(get(holder, "recurringTask", Object.class)).isNotSameAs(originalRegistration);
+                assertThat(((java.util.concurrent.Future<?>) originalRegistration).isCancelled()).isTrue();
                 assertThat(RuntimeConfig.exporterStatsIntervalSeconds()).isEqualTo(121);
-                assertThat(original.isShutdown()).isTrue();
+                assertThat(original.isShutdown()).isFalse();
             } catch (java.io.IOException failure) {
                 throw new AssertionError(failure);
             }

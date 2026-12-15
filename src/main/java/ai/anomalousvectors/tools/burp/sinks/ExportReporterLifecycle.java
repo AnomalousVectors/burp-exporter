@@ -48,8 +48,9 @@ public final class ExportReporterLifecycle {
     /**
      * Stops recurring background reporters and clears their in-memory session state.
      *
-     * <p>Safe to call from any thread. Callers close live request intake before invoking
-     * this method so no response-complete document is stranded during shutdown.</p>
+     * <p>Caller must run off the EDT. Accepted destination work may finish within the shared Stop
+     * deadline. Callers close live request intake first so no response-complete document is
+     * stranded during shutdown.</p>
      */
     public static void stopBackgroundReporters() {
         ParameterIntegritySessionLog.flushStopDebugValidation();

@@ -91,10 +91,11 @@ public final class SettingsIndexReporter {
     /**
      * Stops the periodic scheduler and clears the last pushed hash.
      *
-     * <p>Safe to call from any thread. The next {@link #start()} call creates a fresh scheduler.</p>
+     * <p>Caller must run off the EDT. Cooperative Stop settles accepted delivery within the
+     * shared deadline; other teardown cancels immediately. A later Start creates a fresh worker.</p>
      */
     public static void stop() {
-        SCHEDULER.stop();
+        SCHEDULER.stopAfterAcceptedWork();
         lastPushedHash.set(null);
         projectOptionsFailureLogged.set(false);
         userOptionsFailureLogged.set(false);

@@ -13,6 +13,8 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.opensearch.client.opensearch.indices.DeleteIndexRequest;
+import org.opensearch.client.json.JsonData;
+import org.opensearch.client.json.jackson3.JacksonJsonpMapper;
 
 import ai.anomalousvectors.tools.burp.sinks.SearchSink;
 import ai.anomalousvectors.tools.burp.sinks.TrafficQueueEntry;
@@ -28,11 +30,10 @@ import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
 /**
  * Verifies certificate-authenticated bulk export paths that bypass the classic HTTP client for mTLS.
  *
- * <p>Client PEMs are provisioned from the local multi/opensearch data volume
- * ({@code ${DATA_VOLUME_ROOT}/certs}) via {@link OpenSearchClientCertificateSupport}: signed by the
- * current root CA and recreated when that CA fingerprint changes. Tests skip when no OpenSearch or
- * certificate-stack option is configured, as in credential-free CI. Once any relevant option is
- * explicit, missing files and other broken prerequisites fail the test.</p>
+ * <p>Existing client PEM/key paths are supplied through {@code OPENSEARCH_CERT_PATH} and
+ * {@code OPENSEARCH_CERT_KEY_PATH}. {@link OpenSearchClientCertificateSupport} validates them
+ * without modifying credentials or the server. Unavailable external prerequisites skip these
+ * tests with a reason; export and stored-document assertions remain failures.</p>
  */
 @Tag("integration")
 @ResourceLock("traffic-opensearch-index")
@@ -53,7 +54,7 @@ class OpenSearchCertificateBulkIT {
 
             List<SearchSink.IndexResult> indexResults =
                     SearchSink.createSelectedIndexes(baseUrl, List.of(ConfigKeys.SRC_TRAFFIC), auth, () -> true);
-            assertThat(indexResults).isNotEmpty();
+            assertIndexReady(indexResults, indexName);
 
             Map<String, Object> document = new LinkedHashMap<>();
             document.put("meta", Map.of("schema_version", "1"));
@@ -68,6 +69,7 @@ class OpenSearchCertificateBulkIT {
                     .as("prepared bulk with client cert %s", certPaths.certificatePath())
                     .isEqualTo(1);
             assertThat(result.failedItems).isEmpty();
+            assertStoredDocument(baseUrl, auth, prepared);
         } finally {
             try {
                 deleteCertificateIndex(baseUrl, indexName, auth);
@@ -93,13 +95,14 @@ class OpenSearchCertificateBulkIT {
 
             List<SearchSink.IndexResult> indexResults =
                     SearchSink.createSelectedIndexes(baseUrl, List.of(ConfigKeys.SRC_TRAFFIC), auth, () -> true);
-            assertThat(indexResults).isNotEmpty();
+            assertIndexReady(indexResults, indexName);
             RuntimeConfig.setExportRunning(false);
             RuntimeConfig.setExportStarting(false);
             RuntimeConfig.setExportRunning(true);
 
             LinkedBlockingQueue<TrafficQueueEntry> queue = new LinkedBlockingQueue<>();
-            assertThat(queue.offer(TrafficQueueEntry.from(certificateTrafficDocument()))).isTrue();
+            TrafficQueueEntry entry = TrafficQueueEntry.from(certificateTrafficDocument());
+            assertThat(queue.offer(entry)).isTrue();
 
             ChunkedBulkSender.Result result =
                     ChunkedBulkSender.push(baseUrl, indexName, "traffic", queue, 10, 5L * 1024 * 1024, 10);
@@ -108,6 +111,7 @@ class OpenSearchCertificateBulkIT {
                     .as("chunked bulk with client cert %s", certPaths.certificatePath())
                     .isEqualTo(1);
             assertThat(result.failedItems).isEmpty();
+            assertStoredDocument(baseUrl, auth, entry.prepared());
         } finally {
             try {
                 deleteCertificateIndex(baseUrl, indexName, auth);
@@ -122,6 +126,30 @@ class OpenSearchCertificateBulkIT {
                 SearchConnector.closeAll();
             }
         }
+    }
+
+    private static void assertIndexReady(List<SearchSink.IndexResult> results, String indexName) {
+        assertThat(results).hasSize(1).allSatisfy(result -> {
+            assertThat(result.fullName()).isEqualTo(indexName);
+            assertThat(result.status()).isIn(
+                    SearchSink.IndexResult.Status.CREATED, SearchSink.IndexResult.Status.EXISTS);
+            assertThat(result.error()).isNull();
+        });
+    }
+
+    private static void assertStoredDocument(
+            String baseUrl, SearchAuth auth, PreparedExportDocument expected) throws IOException {
+        // A realtime ID lookup needs no refresh delay and cannot select another test's document.
+        var stored = SearchConnector.getClient(baseUrl, auth).get(
+                request -> request.index(expected.indexName()).id(expected.operationId()), JsonData.class);
+        assertThat(stored.found()).isTrue();
+        assertThat(stored.id()).isEqualTo(expected.operationId());
+        var source = stored.source();
+        if (source == null) {
+            throw new AssertionError("Stored certificate-authenticated document has no source");
+        }
+        assertThat(source.toJson())
+                .isEqualTo(JsonData.of(expected.document(), new JacksonJsonpMapper()).toJson());
     }
 
     private static void deleteCertificateIndex(

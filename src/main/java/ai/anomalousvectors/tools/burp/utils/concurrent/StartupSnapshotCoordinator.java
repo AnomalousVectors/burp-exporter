@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -21,8 +22,9 @@ import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
  * <p>One daemon owns all lane queues and dispatches at most one slice at a time. Each lane receives
  * one turn per rotation in Config Start order: Findings, Sitemap, Proxy History, then historic
  * WebSocket, then captured Repeater tabs. Per-lane byte and wall-time observations predict the next
- * item allowance around a 15-second target. A continuation returns to its lane tail, so no source can hold
- * {@link SnapshotExportEngine}'s heavy-work gate for an entire backlog.</p>
+ * item allowance around a 15-second target. Elapsed-time admission also limits each current turn;
+ * accepted work settles before a continuation returns to its lane tail. A single slow build or
+ * delivery may exceed the target without being interrupted.</p>
  *
  * <p>All public methods are safe to call from any thread. Submitted work runs serially on the
  * coordinator's daemon thread and must not block the EDT while waiting for completion.</p>
@@ -161,6 +163,42 @@ public final class StartupSnapshotCoordinator {
         }
         synchronized (LOCK) {
             return SLICE_TARGETS.getOrDefault(lane, INITIAL_SLICE_ITEMS);
+        }
+    }
+
+    /**
+     * Starts an elapsed-time admission budget for one coordinator turn.
+     *
+     * <p>Create the budget after acquiring any engine gate. Expiration prevents new items from
+     * starting; it does not cancel construction or delivery already accepted by that turn.</p>
+     *
+     * @return monotonic, thread-safe budget using the shared scheduling target
+     */
+    public static SliceBudget startSlice() {
+        return new SliceBudget(System::nanoTime);
+    }
+
+    /** Elapsed-time admission for a turn; existing work retains its normal completion owner. */
+    public static final class SliceBudget {
+        private final LongSupplier nanoTime;
+        private final long started;
+
+        SliceBudget(LongSupplier nanoTime) {
+            this.nanoTime = nanoTime;
+            this.started = nanoTime.getAsLong();
+        }
+
+        /**
+         * Reports whether another source item may start.
+         *
+         * <p>The first item is always eligible so a turn makes progress even after a scheduling
+         * pause. The caller remains responsible for checking run activity and item availability.</p>
+         *
+         * @param consumed source items already admitted during this turn
+         * @return whether the first-item guarantee or elapsed-time allowance permits admission
+         */
+        public boolean allowsNext(int consumed) {
+            return consumed == 0 || nanoTime.getAsLong() - started < TimeUnit.MILLISECONDS.toNanos(TARGET_SLICE_MS);
         }
     }
 

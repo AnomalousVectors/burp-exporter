@@ -371,7 +371,8 @@ public class SearchClientWrapper {
      * Pushes already-prepared documents in bulk without re-filtering or re-estimating payload size.
      *
      * <p>Scoped asynchronous work retains its exact {@link ExportRunContext} token and is rejected
-     * when stale. Ordinary unscoped live work captures the currently active run.</p>
+     * when stale. Ordinary unscoped live work captures the currently active run. Once admitted,
+     * delivery retains acknowledgement accounting during that run's bounded cooperative Stop.</p>
      *
      * @param baseUrl search-database base URL
      * @param indexName target index name
@@ -391,7 +392,7 @@ public class SearchClientWrapper {
         if (!RuntimeConfig.isExportRunActive(token)) {
             return BulkPushOutcome.empty();
         }
-        return ExportRunContext.call(
+        return ExportRunContext.callForDrain(
                 token,
                 () -> pushPreparedBulkForRun(
                         token, baseUrl, indexName, indexKey, preparedDocuments));

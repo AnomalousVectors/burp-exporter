@@ -451,7 +451,7 @@ class RepeaterTabsIndexReporterTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"normal", "coalesced", "cancelled"})
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"normal", "coalesced", "cancelled", "elapsed"})
     void slicedPreparationRetriesAfterInitialSetAndHonorsCancellation(String scenario) throws Exception {
         ConfigState.State previous = RuntimeConfig.getState();
         try {
@@ -466,7 +466,14 @@ class RepeaterTabsIndexReporterTest {
                     var queue = org.mockito.Mockito.mockStatic(TrafficExportQueue.class,
                             org.mockito.Mockito.CALLS_REAL_METHODS)) {
                 coordinator.when(() -> StartupSnapshotCoordinator.nextSliceItemCount(
-                        StartupSnapshotCoordinator.Lane.REPEATER_TABS)).thenReturn(1);
+                        StartupSnapshotCoordinator.Lane.REPEATER_TABS))
+                        .thenReturn("elapsed".equals(scenario) ? 50 : 1);
+                if ("elapsed".equals(scenario)) {
+                    var budget = mock(StartupSnapshotCoordinator.SliceBudget.class);
+                    when(budget.allowsNext(org.mockito.ArgumentMatchers.anyInt()))
+                            .thenAnswer(invocation -> invocation.<Integer>getArgument(0) == 0);
+                    coordinator.when(StartupSnapshotCoordinator::startSlice).thenReturn(budget);
+                }
                 coordinator.when(() -> StartupSnapshotCoordinator.submit(
                         org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
                         org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any()))

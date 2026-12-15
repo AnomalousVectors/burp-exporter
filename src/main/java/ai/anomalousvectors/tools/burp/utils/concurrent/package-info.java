@@ -24,7 +24,9 @@
  *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator} queues
  *       startup snapshot lanes and coalesced captured-Repeater preparation. Reporters re-queue
  *       continuations after bounded slices and share
- *       adaptive per-lane wall-time targeting, so sources interleave without raising engine concurrency.
+ *       adaptive per-lane wall-time targeting. Elapsed-time and live byte admission bound new
+ *       work; accepted deliveries settle before yielding the exact unprocessed source suffix.
+ *       Sources interleave without raising engine concurrency or imposing transport deadlines.
  *       Stop removes queued work and cooperatively cancels token-scoped engine activity.</li>
  *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext} carries the
  *       captured export-run token through explicitly scoped asynchronous work so stale outcomes

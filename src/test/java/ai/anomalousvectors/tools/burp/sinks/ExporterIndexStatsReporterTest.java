@@ -312,7 +312,7 @@ class ExporterIndexStatsReporterTest {
     }
 
     @Test
-    void refreshScheduleForCurrentState_recreatesScheduler_whenIntervalChanges() {
+    void refreshScheduleForCurrentState_reusesScheduler_whenIntervalChanges() {
         try {
             RuntimeConfig.updateState(stateWithInterval(30));
             RuntimeConfig.setExportRunning(true);
@@ -329,7 +329,7 @@ class ExporterIndexStatsReporterTest {
 
             ScheduledExecutorService secondScheduler = holder.peek();
             assertThat(secondScheduler).isNotNull();
-            assertThat(secondScheduler).isNotSameAs(firstScheduler);
+            assertThat(secondScheduler).isSameAs(firstScheduler);
             assertThat(Integer.class.cast(getStatic(ExporterIndexStatsReporter.class, "scheduledIntervalSeconds"))).isEqualTo(45);
         } finally {
             tearDown();

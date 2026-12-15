@@ -165,10 +165,11 @@ public final class FindingsIndexReporter {
     /**
      * Stops the periodic scheduler and clears per-session reporter state.
      *
-     * <p>Safe to call from any thread. The next {@link #start()} call creates a fresh scheduler.</p>
+     * <p>Caller must run off the EDT. Cooperative Stop settles accepted delivery within the
+     * shared deadline; other teardown cancels immediately. A later Start creates a fresh worker.</p>
      */
     public static void stop() {
-        SCHEDULER.stop();
+        SCHEDULER.stopAfterAcceptedWork();
         issuesAccessFailureLogged.set(false);
         RUN_ACTIVITY.clear();
         synchronized (STARTUP_BACKLOG_LOCK) {
@@ -296,10 +297,10 @@ public final class FindingsIndexReporter {
                     () -> runStartupBacklogSlice(api, token));
             return;
         }
-        SnapshotExportEngine.Result result;
+        SnapshotExportEngine.SliceResult sliceResult;
         long sliceStartedNanos = System.nanoTime();
         try {
-            result = exportStartupSlice(state, slice);
+            sliceResult = exportStartupSlice(state, slice);
         } catch (RuntimeException e) {
             if (ExportRunContext.isStale()) return;
             String msg = DiagnosticText.exceptionMessage(e);
@@ -312,10 +313,11 @@ public final class FindingsIndexReporter {
 
         boolean more;
         synchronized (STARTUP_BACKLOG_LOCK) {
-            if (startupBacklog != state) {
+            if (startupBacklog != state || !RuntimeConfig.isExportRunActive(token)) {
                 return;
             }
-            state.offset += slice.size();
+            state.addEngineResult(sliceResult.result());
+            state.offset += sliceResult.consumed();
             more = state.offset < state.issues.size() && RuntimeConfig.isExportRunActive(token);
             if (!more) {
                 finishStartupBacklogLocked(true);
@@ -326,8 +328,8 @@ public final class FindingsIndexReporter {
                 StartupSnapshotCoordinator.Lane.FINDINGS,
                 "Findings",
                 sliceStart,
-                slice.size(),
-                result.totalChunkBytes(),
+                sliceResult.consumed(),
+                sliceResult.result().totalChunkBytes(),
                 elapsedMs,
                 more);
         if (more) {
@@ -339,7 +341,7 @@ public final class FindingsIndexReporter {
         }
     }
 
-    private static SnapshotExportEngine.Result exportStartupSlice(
+    private static SnapshotExportEngine.SliceResult exportStartupSlice(
             StartupBacklogState state,
             List<AuditIssue> slice) {
         boolean openSearchActive = RuntimeConfig.isSearchActive();
@@ -348,7 +350,7 @@ public final class FindingsIndexReporter {
         int batchSize = SnapshotBatchTuning.initialTarget();
         int buildWorkers = SnapshotExportEngine.defaultBuildWorkers();
 
-        SnapshotExportEngine.Result exportResult = SnapshotExportEngine.run(
+        return SnapshotExportEngine.runStartupSlice(
                 state.token,
                 slice,
                 buildWorkers,
@@ -379,8 +381,6 @@ public final class FindingsIndexReporter {
                 (chunk, outcome, nextChunkTarget) ->
                         BulkOutcomeRecorder.record(
                                 "findings", "Findings", "Bulk push", outcome, openSearchActive));
-        state.addEngineResult(exportResult);
-        return exportResult;
     }
 
     /**
@@ -647,7 +647,8 @@ public final class FindingsIndexReporter {
                 () -> RuntimeConfig.isExportRunning() && !ExportRunContext.isStale(),
                 FindingsIndexReporter::flushPreparedBatch)) {
             for (AuditIssue issue : issues) {
-                if (!RuntimeConfig.isExportRunning() || ExportRunContext.isStale()) {
+                if (!RuntimeConfig.isExportRunning() || RuntimeConfig.isExportStopping()
+                        || ExportRunContext.isStale()) {
                     break;
                 }
                 AuditIssueSeverity sev = issue.severity();

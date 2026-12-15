@@ -76,7 +76,7 @@ public final class ExportRunContext {
     }
 
     /**
-     * Runs accepted diagnostic delivery through the owning run's bounded Stop drain.
+     * Runs accepted destination delivery through the owning run's bounded Stop drain.
      *
      * <p>Unlike ordinary producer work, already accepted delivery may finish while Stop is
      * draining that same generation. A newer Start or completed Stop revokes this permission.

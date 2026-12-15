@@ -182,16 +182,13 @@ tasks.test {
     }
     systemProperty("java.awt.headless", "true")
     systemProperty("burp.exporter.version", project.version.toString())
-    // Forward OpenSearch URL/creds from Gradle -P or env into the test JVM (forked process does not inherit -P)
+    // Forward connection options and existing PEM paths; tests never provision the external stack.
     listOf(
         "OPENSEARCH_URL",
         "OPENSEARCH_USER",
         "OPENSEARCH_PASSWORD",
         "OPENSEARCH_CERT_PATH",
         "OPENSEARCH_CERT_KEY_PATH",
-        "DATA_VOLUME_ROOT",
-        "OPENSEARCH_CONTAINER",
-        "OPENSEARCH_STACK_ENV",
     ).forEach { key ->
         val value = project.findProperty(key)?.toString()?.takeIf { it.isNotBlank() }
             ?: System.getenv(key)?.takeIf { it.isNotBlank() }

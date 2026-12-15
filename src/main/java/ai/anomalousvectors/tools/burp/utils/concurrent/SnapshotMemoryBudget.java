@@ -2,6 +2,7 @@ package ai.anomalousvectors.tools.burp.utils.concurrent;
 
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 
@@ -32,8 +33,26 @@ public final class SnapshotMemoryBudget {
      * @throws InterruptedException if the waiting thread is interrupted
      */
     public synchronized Reservation acquire(long estimatedBytes, BooleanSupplier active) throws InterruptedException {
+        return acquire(estimatedBytes, active, SnapshotExportEngine::maxBuildAheadBytes);
+    }
+
+    /**
+     * Waits for capacity under a live admission envelope within the shared memory owner.
+     *
+     * <p>An item larger than the tighter envelope is admitted alone, retaining its full estimate.
+     * Existing reservations are never shrunk when the envelope decreases. The process-wide
+     * capacity and prepared-size reconciliation still apply. Never call on a callback or EDT.</p>
+     *
+     * @param estimatedBytes estimated retained bytes
+     * @param active admission predicate, including originating-owner and optional time checks
+     * @param admissionBytes live positive byte envelope, capped by the process-wide capacity
+     * @return caller-owned reservation, or {@code null} when admission is no longer eligible
+     * @throws InterruptedException if the waiting thread is interrupted
+     */
+    public synchronized Reservation acquire(
+            long estimatedBytes, BooleanSupplier active, LongSupplier admissionBytes) throws InterruptedException {
         while (active.getAsBoolean()) {
-            Reservation reservation = tryAcquire(estimatedBytes, active);
+            Reservation reservation = tryAcquire(estimatedBytes, active, admissionBytes.getAsLong());
             if (reservation != null) return reservation;
             TimeUnit.MILLISECONDS.timedWait(this, 100L);
         }
@@ -48,8 +67,14 @@ public final class SnapshotMemoryBudget {
      * @return caller-owned reservation, or {@code null} when busy or retired
      */
     public synchronized Reservation tryAcquire(long estimatedBytes, BooleanSupplier active) {
+        return tryAcquire(estimatedBytes, active, SnapshotExportEngine.maxBuildAheadBytes());
+    }
+
+    private Reservation tryAcquire(long estimatedBytes, BooleanSupplier active, long admissionBytes) {
         int permits = SnapshotExportEngine.buildAheadReservationPermits(estimatedBytes);
         if (!active.getAsBoolean() || held + permits > SnapshotExportEngine.maxBuildAheadPermits()) return null;
+        int envelope = SnapshotExportEngine.buildAheadReservationPermits(admissionBytes);
+        if (held > 0 && held + permits > envelope) return null;
         held += permits;
         ExportStats.reserveSnapshotBuildAhead(permits, SnapshotExportEngine.buildAheadReservationBytes(permits));
         return new Reservation(permits);

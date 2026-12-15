@@ -17,7 +17,7 @@ import com.sun.net.httpserver.HttpServer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Holds a loopback log acknowledgement while collecting subsequent exporter statistics. */
+/** Holds a selected loopback document acknowledgement while collecting subsequent statistics. */
 public final class HeldExporterWrite implements AutoCloseable {
     private final HttpServer server;
     private final ExecutorService workers = Executors.newFixedThreadPool(2);
@@ -27,6 +27,7 @@ public final class HeldExporterWrite implements AutoCloseable {
     private final AtomicReference<Exception> failure = new AtomicReference<>();
     private final boolean logSucceeds;
     private final boolean recoverLogOnRetry;
+    private final String heldEventType;
     private final AtomicInteger logRequests = new AtomicInteger();
 
     /**
@@ -45,11 +46,27 @@ public final class HeldExporterWrite implements AutoCloseable {
      * @throws IOException if the listener cannot be created
      */
     public HeldExporterWrite(boolean logSucceeds, boolean recoverLogOnRetry) throws IOException {
+        this(logSucceeds, recoverLogOnRetry, "exporter", "log");
+    }
+
+    /**
+     * Holds a selected document on a fixture index until its acknowledgement is released.
+     * @param indexKey logical fixture index key
+     * @param eventType event type to hold; empty matches documents without an event
+     * @throws IOException if the listener cannot be created
+     */
+    public HeldExporterWrite(String indexKey, String eventType) throws IOException {
+        this(true, false, indexKey, eventType);
+    }
+
+    private HeldExporterWrite(boolean logSucceeds, boolean recoverLogOnRetry,
+            String indexKey, String eventType) throws IOException {
         this.logSucceeds = logSucceeds;
         this.recoverLogOnRetry = recoverLogOnRetry;
+        this.heldEventType = eventType;
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(workers);
-        server.createContext("/tool-burp-exporter/_bulk", this::respond);
+        server.createContext("/tool-burp-" + indexKey + "/_bulk", this::respond);
         server.start();
     }
 
@@ -87,7 +104,7 @@ public final class HeldExporterWrite implements AutoCloseable {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             JsonNode document = JsonMapper.builderWithJackson2Defaults().build()
                     .readTree(body.lines().skip(1L).findFirst().orElseThrow());
-            boolean log = "log".equals(document.path("event").path("type").asString());
+            boolean log = heldEventType.equals(document.path("event").path("type").asString());
             if (log) {
                 logReceived.countDown();
                 if (!release.await(10L, TimeUnit.SECONDS)) {

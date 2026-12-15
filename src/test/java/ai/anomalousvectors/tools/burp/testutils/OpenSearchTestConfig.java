@@ -34,7 +34,7 @@ public final class OpenSearchTestConfig {
         this.password = (password != null && !password.isBlank()) ? password : null;
     }
 
-    private static String getOption(String key) {
+    static String getOption(String key) {
         String v = System.getProperty(key);
         if (v != null && !v.isBlank()) return v;
         v = System.getenv(key);

@@ -140,10 +140,11 @@ public final class SitemapIndexReporter {
     /**
      * Stops the periodic scheduler and clears per-session reporter state.
      *
-     * <p>Safe to call from any thread. The next {@link #start()} call creates a fresh scheduler.</p>
+     * <p>Caller must run off the EDT. Cooperative Stop settles accepted delivery within the
+     * shared deadline; other teardown cancels immediately. A later Start creates a fresh worker.</p>
      */
     public static void stop() {
-        SCHEDULER.stop();
+        SCHEDULER.stopAfterAcceptedWork();
         RUN_ACTIVITY.clear();
         sourceReadFailureRun.set(null);
         synchronized (STARTUP_BACKLOG_LOCK) {
@@ -254,15 +255,15 @@ public final class SitemapIndexReporter {
         }
 
         long sliceStartedNanos = System.nanoTime();
-        SnapshotExportEngine.Result result = exportStartupSlice(state, slice);
+        SnapshotExportEngine.SliceResult result = exportStartupSlice(state, slice);
         long elapsedMs = (System.nanoTime() - sliceStartedNanos) / 1_000_000L;
         boolean more;
         synchronized (STARTUP_BACKLOG_LOCK) {
             if (startupBacklog != state || !RuntimeConfig.isExportRunActive(token)) {
                 return;
             }
-            state.add(result);
-            state.offset += slice.size();
+            state.add(result.result());
+            state.offset += result.consumed();
             more = state.offset < state.items.size();
             if (!more) {
                 finishStartupBacklogLocked(state);
@@ -272,8 +273,8 @@ public final class SitemapIndexReporter {
                 StartupSnapshotCoordinator.Lane.SITEMAP,
                 "Sitemap",
                 sliceStart,
-                slice.size(),
-                result.totalChunkBytes(),
+                result.consumed(),
+                result.result().totalChunkBytes(),
                 elapsedMs,
                 more);
         if (more) {
@@ -285,12 +286,12 @@ public final class SitemapIndexReporter {
         }
     }
 
-    private static SnapshotExportEngine.Result exportStartupSlice(
+    private static SnapshotExportEngine.SliceResult exportStartupSlice(
             StartupBacklogState state,
             List<HttpRequestResponse> slice) {
         boolean openSearchActive = RuntimeConfig.isSearchActive();
         String indexName = sitemapIndexName();
-        return SnapshotExportEngine.run(
+        return SnapshotExportEngine.runStartupSlice(
                 state.token,
                 slice,
                 SnapshotExportEngine.defaultBuildWorkers(),
@@ -523,7 +524,8 @@ public final class SitemapIndexReporter {
                 () -> RuntimeConfig.isExportRunning() && !ExportRunContext.isStale(),
                 SitemapIndexReporter::flushBatch)) {
             for (HttpRequestResponse item : items) {
-                if (!RuntimeConfig.isExportRunning() || ExportRunContext.isStale()) {
+                if (!RuntimeConfig.isExportRunning() || RuntimeConfig.isExportStopping()
+                        || ExportRunContext.isStale()) {
                     break;
                 }
                 SnapshotPacing.paceItem(processed);

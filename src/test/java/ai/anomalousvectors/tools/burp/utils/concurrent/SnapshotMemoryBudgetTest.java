@@ -51,6 +51,35 @@ class SnapshotMemoryBudgetTest {
     }
 
     @Test
+    void tighterEnvelopePreservesOversizedEstimateAndWaitsForItsRelease() throws Exception {
+        SnapshotMemoryBudget budget = new SnapshotMemoryBudget();
+        var first = budget.acquire(131_072L, () -> true, () -> 65_536L);
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            CountDownLatch attempted = new CountDownLatch(1);
+            var next = worker.submit(() -> budget.acquire(1L, () -> true, () -> {
+                attempted.countDown();
+                return 65_536L;
+            }));
+            try {
+                assertThat(attempted.await(1, TimeUnit.SECONDS)).isTrue();
+                assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isEqualTo(2);
+                assertThat(next.isDone()).isFalse();
+                first.close();
+                try (var admitted = next.get(1, TimeUnit.SECONDS)) {
+                    assertThat(admitted).isNotNull();
+                    assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isEqualTo(1);
+                }
+            } finally {
+                first.close();
+                next.cancel(true);
+                worker.shutdownNow();
+            }
+        } finally {
+            first.close();
+        }
+    }
+
+    @Test
     void underestimatedCompletedBuildsReconcileWithoutUpgradeDeadlock() throws Exception {
         SnapshotMemoryBudget budget = new SnapshotMemoryBudget();
         var first = budget.acquire(1L, () -> true);

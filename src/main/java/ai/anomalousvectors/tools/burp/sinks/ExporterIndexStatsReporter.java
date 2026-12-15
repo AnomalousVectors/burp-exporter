@@ -56,7 +56,7 @@ public final class ExporterIndexStatsReporter {
      *
      * <p>Created lazily by {@link LazyScheduler#getOrStart()} on {@link #start()} and torn down
      * by {@link #stop()} during UI stop or extension unload. Recreated on the next
-     * {@link #start()} when {@link #refreshScheduleForCurrentState()} detects an interval change.</p>
+     * {@link #start()} after lifecycle shutdown. Interval changes reuse the same worker.</p>
      */
     private static final LazyScheduler SCHEDULER =
             new LazyScheduler("burp-exporter-stats");
@@ -138,11 +138,11 @@ public final class ExporterIndexStatsReporter {
      * {@link #ENABLED} is {@code false} or exporter stats are disabled.</p>
      */
     public static void start() {
-        if (!ENABLED || SCHEDULER.isStarted() || !RuntimeConfig.isExporterStatsEnabled()) {
+        if (!ENABLED || !RuntimeConfig.isExporterStatsEnabled()) {
             return;
         }
         synchronized (ExporterIndexStatsReporter.class) {
-            if (SCHEDULER.isStarted() || !RuntimeConfig.isExporterStatsEnabled()) {
+            if (!RuntimeConfig.isExporterStatsEnabled()) {
                 return;
             }
             int intervalSeconds = RuntimeConfig.exporterStatsIntervalSeconds();
@@ -159,33 +159,32 @@ public final class ExporterIndexStatsReporter {
     /**
      * Stops the periodic stats scheduler.
      *
-     * <p>Safe to call from any thread. The next {@link #start()} call creates a fresh scheduler.</p>
+     * <p>Caller must run off the EDT. Cooperative Stop settles an accepted write within the
+     * shared deadline; other teardown cancels immediately. The next {@link #start()} creates
+     * a fresh scheduler.</p>
      */
     public static void stop() {
-        SCHEDULER.stop();
+        SCHEDULER.stopAfterAcceptedWork();
         lastPeriodicFailureDetail.set(null);
     }
 
     /**
      * Reconciles the scheduler with the current runtime exporter configuration.
      *
-     * <p>Safe to call from any thread. Stops the scheduler when exporter stats are disabled or
-     * export is stopped, starts it when newly enabled, and recreates it when the interval changes.</p>
+     * <p>Nonblocking and safe on the EDT. Disabled or stopped exports cancel future ticks only;
+     * accepted delivery finishes on the existing worker. Interval changes replace the recurring
+     * registration without interrupting delivery or overlapping invocations.</p>
      */
-    public static void refreshScheduleForCurrentState() {
+    public static synchronized void refreshScheduleForCurrentState() {
         if (!RuntimeConfig.isExportRunning() || !RuntimeConfig.isExporterStatsEnabled()) {
-            stop();
+            SCHEDULER.cancelRecurring();
             return;
         }
         int currentIntervalSeconds = RuntimeConfig.exporterStatsIntervalSeconds();
-        if (!SCHEDULER.isStarted()) {
-            start();
-            return;
-        }
         if (scheduledIntervalSeconds != currentIntervalSeconds) {
-            stop();
-            start();
+            SCHEDULER.cancelRecurring();
         }
+        start();
     }
 
     private static void pushPeriodicSnapshot() {

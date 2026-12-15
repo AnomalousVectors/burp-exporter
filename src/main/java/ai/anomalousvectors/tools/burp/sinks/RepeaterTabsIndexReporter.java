@@ -1087,7 +1087,9 @@ public final class RepeaterTabsIndexReporter {
         }
         int target = StartupSnapshotCoordinator.nextSliceItemCount(
                 StartupSnapshotCoordinator.Lane.REPEATER_TABS);
+        var budget = StartupSnapshotCoordinator.startSlice();
         for (int count = 0; count < target && pass.items.hasNext(); count++) {
+            if (!budget.allowsNext(count)) break;
             if (!RuntimeConfig.isExportRunActive(pass.token) || pass.state != runState) return;
             CapturedRepeaterItem item = pass.items.next();
             if (queueForRun(item, pass.token, pass.state, pass.retrying)) pass.refused.add(item);
