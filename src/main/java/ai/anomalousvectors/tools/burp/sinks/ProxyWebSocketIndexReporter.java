@@ -67,9 +67,6 @@ public final class ProxyWebSocketIndexReporter {
                 return;
             }
             MontoyaApi api = MontoyaApiProvider.get();
-            if (api == null) {
-                return;
-            }
             MontoyaApi apiRef = api;
             ExportRunToken token = RuntimeConfig.currentExportRunToken();
             synchronized (STARTUP_BACKLOG_LOCK) {
@@ -114,23 +111,29 @@ public final class ProxyWebSocketIndexReporter {
         StartupBacklogState state;
         List<ProxyWebSocketMessage> slice;
         int sliceStart;
+        if (startupBacklog == null) {
+            List<ProxyWebSocketMessage> history = StartupSnapshotCoordinator.readInitialList(
+                    StartupSnapshotCoordinator.Lane.PROXY_WEBSOCKET, token, "ProxyWebSocket",
+                    () -> api == null || api.proxy() == null ? null : api.proxy().webSocketHistory(),
+                    () -> runStartupBacklogSlice(api, token));
+            if (history == null || !RuntimeConfig.isExportRunActive(token)) return;
+            List<ProxyWebSocketMessage> captured = Collections.unmodifiableList(new ArrayList<>(history));
+            TrafficRouteBucket.Route route = TrafficRouteBucket.proxyWebSocketHistory();
+            StartupBacklogState initial = new StartupBacklogState(
+                    captured, route, SnapshotSummary.forRoute(route), token);
+            synchronized (STARTUP_BACKLOG_LOCK) {
+                if (!RuntimeConfig.isExportRunActive(token)) return;
+                if (startupBacklog == null) {
+                    startupBacklog = initial;
+                    Logger.logInfoPanelOnly("[StartupExport] ProxyWebSocket: exporting history backlog: "
+                            + captured.size() + " frame(s) with adaptive startup slices.");
+                    SnapshotPacing.resetCountersForSnapshot();
+                }
+            }
+        }
         synchronized (STARTUP_BACKLOG_LOCK) {
             state = startupBacklog;
-            if (state == null) {
-                List<ProxyWebSocketMessage> history = safeWebSocketHistory(api);
-                List<ProxyWebSocketMessage> captured =
-                        Collections.unmodifiableList(new ArrayList<>(history));
-                TrafficRouteBucket.Route route = TrafficRouteBucket.proxyWebSocketHistory();
-                state = new StartupBacklogState(
-                        captured,
-                        route,
-                        SnapshotSummary.forRoute(route),
-                        token);
-                startupBacklog = state;
-                Logger.logInfoPanelOnly("[StartupExport] ProxyWebSocket: exporting history backlog: "
-                        + captured.size() + " frame(s) with adaptive startup slices.");
-                SnapshotPacing.resetCountersForSnapshot();
-            }
+            if (state == null || !token.equals(state.token) || !RuntimeConfig.isExportRunActive(token)) return;
             if (state.offset >= state.history.size()) {
                 finishStartupBacklogLocked(state);
                 return;
@@ -303,22 +306,6 @@ public final class ProxyWebSocketIndexReporter {
             openSearchFlushMs += result.openSearchFlushMs();
             finalChunkTarget = result.finalChunkTarget();
             buildWorkers = result.buildWorkers();
-        }
-    }
-
-    static List<ProxyWebSocketMessage> safeWebSocketHistory(MontoyaApi api) {
-        try {
-            if (api == null) {
-                return List.of();
-            }
-            var proxy = api.proxy();
-            if (proxy == null) {
-                return List.of();
-            }
-            List<ProxyWebSocketMessage> history = proxy.webSocketHistory();
-            return history != null ? history : List.of();
-        } catch (RuntimeException ignored) {
-            return List.of();
         }
     }
 

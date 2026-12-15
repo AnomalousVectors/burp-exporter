@@ -93,9 +93,6 @@ public final class SitemapIndexReporter {
                 return;
             }
             MontoyaApi api = MontoyaApiProvider.get();
-            if (api == null) {
-                return;
-            }
             ExportRunToken token = ExportRunContext.captureToken();
             if (!RuntimeConfig.isExportRunActive(token)) return;
             // Ordered with other startup snapshots so Proxy History cannot starve Sitemap.
@@ -225,7 +222,10 @@ public final class SitemapIndexReporter {
         int sliceStart;
         if (startupBacklog == null) {
             var config = RuntimeConfig.getState();
-            List<HttpRequestResponse> items = safeSiteMapItems(api);
+            List<HttpRequestResponse> items = StartupSnapshotCoordinator.readInitialList(
+                    StartupSnapshotCoordinator.Lane.SITEMAP, token, "Sitemap",
+                    () -> api == null || api.siteMap() == null ? null : api.siteMap().requestResponses(),
+                    () -> runStartupBacklogSlice(api, token));
             if (items == null || !RuntimeConfig.isExportRunActive(token)) return;
             StartupBacklogState initial = new StartupBacklogState(
                     Collections.unmodifiableList(new ArrayList<>(items)), config,

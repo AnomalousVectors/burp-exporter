@@ -15,6 +15,7 @@ import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.SystemMetrics;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.search.BatchSizeController;
 import ai.anomalousvectors.tools.burp.utils.search.BulkRateLimitBackoff;
@@ -134,6 +135,9 @@ public final class StatsClipboardSnapshot {
     private static Map<String, String> buildOverviewSection(boolean fileVisible, boolean databaseVisible) {
         Map<String, String> rows = new LinkedHashMap<>();
         rows.put("Export Running", RuntimeConfig.isExportRunning() ? "Yes" : "No");
+        var startupStates = StartupSnapshotCoordinator.startupStatus();
+        rows.put("Startup Backlogs", StatsPanelFormatters.startupBacklogs(startupStates));
+        rows.put("Startup Sources", StatsPanelFormatters.startupBacklogDetails(startupStates));
         if (databaseVisible) {
             rows.put("Soft Outage", StatsPanelFormatters.formatSoftOutage(
                     IndexingRetryCoordinator.getInstance().isSoftCapacityOutage()));

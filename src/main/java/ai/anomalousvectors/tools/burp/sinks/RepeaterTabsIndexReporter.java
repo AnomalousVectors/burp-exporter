@@ -123,6 +123,7 @@ public final class RepeaterTabsIndexReporter {
     private static volatile String currentStartupSessionId = RepeaterMetadataTraceLabels.NONE;
     private static volatile StartupExportStatsSnapshot startupExportStatsSnapshot =
             StartupExportStatsSnapshot.empty();
+    private static final StartupTabWalkDelegate STARTUP_TAB_WALK_DELEGATE = new StartupTabWalkDelegate();
     private static final RepeaterSwingTabWalker<RepeaterTabMetadata> STARTUP_TAB_WALKER =
             new RepeaterSwingTabWalker<>(
                     REPEATER_TOOL_TITLE,
@@ -130,7 +131,7 @@ public final class RepeaterTabsIndexReporter {
                     STARTUP_TAB_WALK_RETRY_DELAY_MS,
                     STARTUP_TAB_WALK_STEP_DELAY_MS,
                     () -> List.of(Frame.getFrames()),
-                    new StartupTabWalkDelegate());
+                    STARTUP_TAB_WALK_DELEGATE);
 
     private RepeaterTabsIndexReporter() {}
 
@@ -375,6 +376,7 @@ public final class RepeaterTabsIndexReporter {
             return;
         }
         int generation = RUN_GENERATION.get();
+        ExportRunToken token = RuntimeConfig.currentExportRunToken();
         openCaptureWindowForCurrentRun();
         Logger.logInfoPanelOnly("[StartupExport] Repeater Tabs: export starting startupSession="
                 + currentStartupSessionId() + ".");
@@ -382,7 +384,13 @@ public final class RepeaterTabsIndexReporter {
                 + generation
                 + " startupSession=" + currentStartupSessionId()
                 + " with trafficToolTypes=" + describeRuntimeTrafficToolTypes() + ".");
-        STARTUP_TAB_WALKER.schedule(generation);
+        Runnable scheduleWalk = () -> {
+            if (!isStartupWalkStillValid(generation) || !RuntimeConfig.isExportRunActive(token)) return;
+            STARTUP_TAB_WALK_DELEGATE.beginCapture(token);
+            STARTUP_TAB_WALKER.schedule(generation);
+        };
+        if (SwingUtilities.isEventDispatchThread()) scheduleWalk.run();
+        else SwingUtilities.invokeLater(scheduleWalk);
     }
 
     /**
@@ -1514,6 +1522,16 @@ public final class RepeaterTabsIndexReporter {
     private static final class StartupTabWalkDelegate
             implements RepeaterSwingTabWalker.Delegate<RepeaterTabMetadata> {
 
+        // EDT-owned telemetry follows the same serialized lifecycle as the walk callbacks.
+        private ExportRunToken token;
+        private boolean lastPassSucceeded;
+
+        private void beginCapture(ExportRunToken runToken) {
+            token = runToken;
+            lastPassSucceeded = false;
+            StartupSnapshotCoordinator.recordRepeaterCapture(token, true, false);
+        }
+
         @Override
         public boolean isWalkValid(int generation) {
             return isStartupWalkStillValid(generation);
@@ -1545,6 +1563,7 @@ public final class RepeaterTabsIndexReporter {
 
         @Override
         public void onPassUnavailable(int passNumber, int delayMs) {
+            lastPassSucceeded = false;
             Logger.logDebug("[RepeaterTabs] Startup tab walk pass " + passNumber
                     + " startupSession=" + currentStartupSessionId()
                     + " (" + delayMs + " ms) could not locate Burp's Repeater tool tab.");
@@ -1555,6 +1574,7 @@ public final class RepeaterTabsIndexReporter {
                 int passNumber,
                 int delayMs,
                 RepeaterSwingTabWalker.PassResult result) {
+            lastPassSucceeded = result.unobservedSlotCount() == 0;
             logStartupTabWalkResult(passNumber, delayMs, result);
         }
 
@@ -1563,6 +1583,7 @@ public final class RepeaterTabsIndexReporter {
                 int passNumber,
                 int delayMs,
                 RepeaterSwingTabWalker.WalkFailure failure) {
+            lastPassSucceeded = false;
             logStartupTabWalkFailure(passNumber, delayMs, failure);
         }
 
@@ -1570,6 +1591,7 @@ public final class RepeaterTabsIndexReporter {
         public void onWalkCompleted() {
             scheduleStartupExportCompletionSummary();
             closeCaptureWindowForCurrentRun();
+            StartupSnapshotCoordinator.recordRepeaterCapture(token, false, !lastPassSucceeded);
         }
     }
 

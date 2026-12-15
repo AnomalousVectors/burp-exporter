@@ -112,6 +112,7 @@ class StatsClipboardSnapshotTest {
         assertThat(text).contains("Traffic\t100");
         assertThat(text).contains("Mis-gate Suspects: 1");
         assertThat(text).contains("Export Running: No");
+        assertThat(text).contains("Startup Backlogs:", "Startup Sources:");
         assertThat(text).contains("Soft Outage: No");
         assertThat(text).contains("Authorization Failures: No");
         assertThat(text).contains("Database Exported Size:");

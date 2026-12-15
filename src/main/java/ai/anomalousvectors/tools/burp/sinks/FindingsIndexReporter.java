@@ -118,9 +118,6 @@ public final class FindingsIndexReporter {
                 return;
             }
             MontoyaApi api = MontoyaApiProvider.get();
-            if (api == null) {
-                return;
-            }
             ExportRunToken token = ExportRunContext.captureToken();
             if (!RuntimeConfig.isExportRunActive(token)) return;
             // Ordered with other startup snapshots; slices re-submit so Sitemap/Proxy can interleave.
@@ -255,7 +252,10 @@ public final class FindingsIndexReporter {
         int sliceStart;
         if (startupBacklog == null) {
             var config = RuntimeConfig.getState();
-            List<AuditIssue> issues = safeIssues(api);
+            List<AuditIssue> issues = StartupSnapshotCoordinator.readInitialList(
+                    StartupSnapshotCoordinator.Lane.FINDINGS, token, "Findings",
+                    () -> api == null || api.siteMap() == null ? null : api.siteMap().issues(),
+                    () -> runStartupBacklogSlice(api, token));
             if (issues == null || !RuntimeConfig.isExportRunActive(token)) return;
             var severities = config.findingsSeverities();
             boolean filterBySeverity = severities != null && !severities.isEmpty();
@@ -305,6 +305,7 @@ public final class FindingsIndexReporter {
             if (ExportRunContext.isStale()) return;
             String msg = DiagnosticText.exceptionMessage(e);
             Logger.logWarnPanelOnly("[SnapshotExport] Findings: push failed: " + msg);
+            StartupSnapshotCoordinator.recordFailure(StartupSnapshotCoordinator.Lane.FINDINGS, token);
             finishStartupBacklog(true);
             return;
         } finally {

@@ -756,7 +756,8 @@ class StatsPanelTest {
             assertThat(findByName(miscCard, "miscStats.row.Overview.3", JPanel.class).isVisible()).isTrue();
             assertThat(findByName(miscCard, "miscStats.row.Overview.4", JPanel.class).isVisible()).isTrue();
             assertThat(findByName(miscCard, "miscStats.row.Overview.5", JPanel.class).isVisible()).isTrue();
-            assertThat(findByName(miscCard, "miscStats.row.Overview.6", JPanel.class)).isNull();
+            assertThat(findByName(miscCard, "miscStats.row.Overview.6", JPanel.class).isVisible()).isTrue();
+            assertThat(labels).contains("Startup Backlogs");
             JLabel streamingHeader = findByName(miscCard, "miscStats.section.Streaming Recovery", JLabel.class);
             JPanel streamingRow = findByName(miscCard, "miscStats.row.Streaming Recovery.0", JPanel.class);
             assertThat(streamingHeader.isVisible()).isTrue();

@@ -2,6 +2,7 @@ package ai.anomalousvectors.tools.burp.ui;
 
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotExportEngine;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.search.BulkByteBudget;
 import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
@@ -35,6 +36,46 @@ final class StatsPanelFormatters {
     private static final double[] NICE_TICK_STEPS = { 1.0, 2.5, 5.0, 10.0 };
 
     private StatsPanelFormatters() {}
+
+    /** Formats source-processing counts independently of destination delivery queues. */
+    static String startupBacklogs(Map<StartupSnapshotCoordinator.Lane, StartupSnapshotCoordinator.Status> states) {
+        if (states.isEmpty()) return "-";
+        List<String> parts = new ArrayList<>();
+        for (StartupSnapshotCoordinator.Status status : StartupSnapshotCoordinator.Status.values()) {
+            long count = states.values().stream().filter(value -> value == status).count();
+            if (count > 0) parts.add(statusLabel(status) + " " + count);
+        }
+        return String.join(" / ", parts);
+    }
+
+    /** Formats stable per-source details for the tooltip and clipboard snapshot. */
+    static String startupBacklogDetails(
+            Map<StartupSnapshotCoordinator.Lane, StartupSnapshotCoordinator.Status> states) {
+        List<String> parts = new ArrayList<>();
+        for (StartupSnapshotCoordinator.Lane lane : StartupSnapshotCoordinator.Lane.values()) {
+            StartupSnapshotCoordinator.Status status = states.get(lane);
+            if (status == null) continue;
+            String source = switch (lane) {
+                case FINDINGS -> "Findings";
+                case SITEMAP -> "Sitemap";
+                case PROXY_HISTORY -> "Proxy HTTP history";
+                case PROXY_WEBSOCKET -> "Proxy WebSocket history";
+                case REPEATER_TABS -> "Repeater tabs";
+            };
+            parts.add(source + ": " + statusLabel(status));
+        }
+        return parts.isEmpty() ? "-" : String.join("; ", parts);
+    }
+
+    private static String statusLabel(StartupSnapshotCoordinator.Status status) {
+        return switch (status) {
+            case WAITING -> "Waiting";
+            case ACTIVE -> "Active";
+            case FINISHED -> "Finished";
+            case FAILED -> "Failed";
+            case CANCELED -> "Canceled";
+        };
+    }
 
     /** Formats rejected new documents, rejected requeues and expiry using shared reason totals. */
     static String trafficSpillDropReasons() {

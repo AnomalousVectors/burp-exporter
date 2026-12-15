@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.lang.reflect.Proxy;
-import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -33,15 +32,10 @@ class ExporterIndexReporterStartupNullSafetyTest {
     }
 
     @Test
-    void sitemapAndWebsocketHelpers_noop_whenMontoyaSubApisThrowDuringStartup() {
+    void sitemapAndWebsocketScopeHelpers_noop_whenMontoyaSubApisThrowDuringStartup() {
         MontoyaApi api = throwingMontoyaApi();
 
         assertThat(callStatic(SitemapIndexReporter.class, "safeSiteMapItems", api)).isNull();
-
-        Object wsHistoryObj = callStatic(ProxyWebSocketIndexReporter.class, "safeWebSocketHistory", api);
-        assertThat(wsHistoryObj).isInstanceOf(List.class);
-        List<?> wsHistory = (List<?>) wsHistoryObj;
-        assertThat(wsHistory).isEmpty();
 
         boolean inScope = WebSocketTrafficDocumentBuilder.safeBurpInScope(api, "https://example.com");
         assertThat(inScope).isFalse();

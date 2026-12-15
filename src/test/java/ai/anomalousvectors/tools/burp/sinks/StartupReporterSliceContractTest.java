@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -33,14 +34,26 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotExportEngine;
 import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.export.BulkPushOutcome;
 
 /** Verifies every historic startup reporter uses a genuinely bounded multi-slice threshold. */
 class StartupReporterSliceContractTest {
+    private final ConfigState.State previousState = RuntimeConfig.getState();
+
+    @BeforeEach
+    void configureSources() {
+        RuntimeConfig.updateState(new ConfigState.State(List.of("findings", "sitemap", "traffic"),
+                "all", List.of(), new ConfigState.Sinks(true, "path/to/directory", true, false,
+                        false, "", "", "", false),
+                ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy_history"),
+                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+    }
 
     @AfterEach
     void reset() {
         ExportReporterLifecycle.resetForTests();
+        RuntimeConfig.updateState(previousState);
     }
 
     @Test
@@ -77,6 +90,7 @@ class StartupReporterSliceContractTest {
         sourceFixture(api, StartupSnapshotCoordinator.Lane.PROXY_HISTORY);
         RuntimeConfig.setExportRunning(true);
         var token = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(token);
         try (var engine = mockStatic(SnapshotExportEngine.class, CALLS_REAL_METHODS)) {
             engine.when(() -> SnapshotExportEngine.<Object>runStartupSlice(any(), anyList(), anyInt(),
                     anyLong(), anyInt(), any(), any(), anyString(), anyString(), anyString(), any(), any()))
@@ -111,6 +125,7 @@ class StartupReporterSliceContractTest {
         };
         RuntimeConfig.setExportRunning(true);
         var token = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(token);
         ArrayDeque<Runnable> continuations = new ArrayDeque<>();
         List<Object> consumed = new ArrayList<>();
         try (var coordinator = mockStatic(StartupSnapshotCoordinator.class, CALLS_REAL_METHODS);

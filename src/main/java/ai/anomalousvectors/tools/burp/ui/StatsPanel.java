@@ -75,6 +75,7 @@ import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.SystemMetrics;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.search.BatchSizeController;
@@ -376,6 +377,7 @@ public final class StatsPanel extends JPanel {
     private final JPanel memoryLegendPanel;
     private final JButton chartStyleButton;
     private final JLabel exportRunningValue;
+    private final JLabel startupBacklogsValue;
     private final JLabel sharedBatchSizeValue;
     private final JLabel proxyHistoryChunkTargetValue;
     private final JLabel trafficQueueValue;
@@ -712,7 +714,7 @@ public final class StatsPanel extends JPanel {
                         "Authorization Failures",
                         "Traffic Spill Status",
                         "Database Exported Size",
-                        "Files Exported Size"
+                        "Files Exported Size", "Startup Backlogs"
                 }),
                 new MetricSection("Process", new String[] {
                         "Heap Used / Max", "Heap Committed",
@@ -773,6 +775,7 @@ public final class StatsPanel extends JPanel {
         miscSectionComponents = new HashMap<>(miscState.sections());
         final Map<String, JLabel> miscValues = miscState.values();
         exportRunningValue = miscValues.get("Export Running");
+        startupBacklogsValue = miscValues.get("Startup Backlogs");
         softOutageValue = miscValues.get("Soft Outage");
         authorizationRecoveryValue = miscValues.get("Authorization Failures");
         trafficSpillStatusValue = miscValues.get("Traffic Spill Status");
@@ -952,6 +955,11 @@ public final class StatsPanel extends JPanel {
                 trafficQueueDocs, trafficQueueBytes, spillDocs, spillBytes, retryDocs, retryBytes);
 
         exportRunningValue.setText(exportRunning ? "Yes" : "No");
+        var startupStates = StartupSnapshotCoordinator.startupStatus();
+        startupBacklogsValue.setText(StatsPanelFormatters.startupBacklogs(startupStates));
+        startupBacklogsValue.setToolTipText(Tooltips.htmlRaw(
+                "Source capture and backlog processing; destination delivery may still be pending.",
+                StatsPanelFormatters.startupBacklogDetails(startupStates)));
         long dbExportedBytes = ExportStats.getTotalExportedBytes();
         long fileExportedBytes = FileExportStats.getTotalExportedBytes();
         exportedSizeValue.setForeground(appearance.text());
@@ -1721,13 +1729,14 @@ public final class StatsPanel extends JPanel {
         boolean trafficRelevant = RuntimeConfig.isAnyTrafficExportEnabled();
         setMiscSectionVisible("Overview", true);
         // Overview: Export Running, Soft Outage, Authorization Failures, Traffic Spill Status,
-        // Database size, Files size.
+        // Database size, Files size, Startup Backlogs.
         setMiscRowVisible("Overview", 0, true);
         setMiscRowVisible("Overview", 1, openSearchVisible);
         setMiscRowVisible("Overview", 2, openSearchVisible);
         setMiscRowVisible("Overview", 3, trafficRelevant);
         setMiscRowVisible("Overview", 4, openSearchVisible);
         setMiscRowVisible("Overview", 5, fileVisible);
+        setMiscRowVisible("Overview", 6, true);
         setMiscSectionVisible("Process", true);
         for (String section : MISC_DATABASE_SECTIONS) {
             setMiscSectionVisible(section, openSearchVisible);
@@ -2172,6 +2181,11 @@ public final class StatsPanel extends JPanel {
         tooltips.put("Export Running", Tooltips.htmlRaw(
                 "Whether an export session is active.",
                 "<b>Yes</b> after Start until Stop; controls whether reporters enqueue new work."));
+        tooltips.put("Startup Backlogs", Tooltips.htmlRaw(
+                "Selected startup sources waiting, active, finished, failed or canceled.",
+                "Covers Findings, Sitemap, Proxy HTTP/WebSocket history and Repeater tab capture.",
+                "Finished means source processing ended; destination delivery may still be pending.",
+                "Unavailable initial API lists receive one retry. Hover the value for source details."));
         tooltips.put("Shared Batch Size", Tooltips.htmlRaw(
                 "Doc-count target for the <b>shared</b> batch controller:",
                 "live traffic drain, sitemap/findings bulks, and retry drain.",

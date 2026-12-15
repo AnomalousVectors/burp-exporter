@@ -25,6 +25,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import ai.anomalousvectors.tools.burp.testutils.TestPathSupport;
 import ai.anomalousvectors.tools.burp.utils.IndexNaming;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -63,6 +64,7 @@ class ProxyHistoryIndexReporterTest {
             RuntimeConfig.setExportRunning(true);
             RuntimeConfig.setExportStarting(false);
             var token = RuntimeConfig.currentExportRunToken();
+            StartupSnapshotCoordinator.beginRun(token);
             // Keep destination sends paused while the real snapshot engine transfers to retry.
             set(coordinator, "authorizationRecoveryPaused", new AtomicBoolean(true));
             set(coordinator, "drainThread", Thread.currentThread());
@@ -109,6 +111,7 @@ class ProxyHistoryIndexReporterTest {
                     ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy_history"),
                     ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
             RuntimeConfig.setExportRunning(true);
+            StartupSnapshotCoordinator.beginRun(RuntimeConfig.currentExportRunToken());
             ProxyHttpRequestResponse first = proxyHistoryItem("https://example.test/duplicate");
             ProxyHttpRequestResponse second = sameWrapper
                     ? first : proxyHistoryItem("https://example.test/duplicate");

@@ -85,9 +85,6 @@ public final class ProxyHistoryIndexReporter {
                 return;
             }
             MontoyaApi api = MontoyaApiProvider.get();
-            if (api == null || api.proxy() == null) {
-                return;
-            }
             MontoyaApi apiRef = api;
             ExportRunToken token = RuntimeConfig.currentExportRunToken();
             // After Findings/Sitemap on the ordered startup queue (ConfigPanel submission order).
@@ -116,26 +113,30 @@ public final class ProxyHistoryIndexReporter {
         StartupBacklogState state;
         List<ProxyHttpRequestResponse> slice;
         int sliceStart;
+        if (startupBacklog == null) {
+            List<ProxyHttpRequestResponse> history = StartupSnapshotCoordinator.readInitialList(
+                    StartupSnapshotCoordinator.Lane.PROXY_HISTORY, token, "ProxyHistory",
+                    () -> api == null || api.proxy() == null ? null : api.proxy().history(),
+                    () -> runStartupBacklogSlice(api, token));
+            if (history == null || !RuntimeConfig.isExportRunActive(token)) return;
+            List<ProxyHttpRequestResponse> captured = Collections.unmodifiableList(new ArrayList<>(history));
+            TrafficRouteBucket.Route route = TrafficRouteBucket.proxyHistorySnapshot();
+            StartupBacklogState initial = new StartupBacklogState(
+                    captured, RuntimeConfig.getState(), new SnapshotScopeCache(api), route,
+                    SnapshotSummary.forRoute(route), token);
+            synchronized (STARTUP_BACKLOG_LOCK) {
+                if (!RuntimeConfig.isExportRunActive(token)) return;
+                if (startupBacklog == null) {
+                    startupBacklog = initial;
+                    Logger.logInfoPanelOnly("[StartupExport] ProxyHistory: exporting backlog: "
+                            + captured.size() + " item(s) with adaptive startup slices.");
+                    SnapshotPacing.resetCountersForSnapshot();
+                }
+            }
+        }
         synchronized (STARTUP_BACKLOG_LOCK) {
             state = startupBacklog;
-            if (state == null) {
-                List<ProxyHttpRequestResponse> history = api.proxy().history();
-                List<ProxyHttpRequestResponse> captured = history == null
-                        ? List.of()
-                        : Collections.unmodifiableList(new ArrayList<>(history));
-                TrafficRouteBucket.Route route = TrafficRouteBucket.proxyHistorySnapshot();
-                state = new StartupBacklogState(
-                        captured,
-                        RuntimeConfig.getState(),
-                        new SnapshotScopeCache(api),
-                        route,
-                        SnapshotSummary.forRoute(route),
-                        token);
-                startupBacklog = state;
-                Logger.logInfoPanelOnly("[StartupExport] ProxyHistory: exporting backlog: "
-                        + captured.size() + " item(s) with adaptive startup slices.");
-                SnapshotPacing.resetCountersForSnapshot();
-            }
+            if (state == null || !token.equals(state.token) || !RuntimeConfig.isExportRunActive(token)) return;
             if (state.offset >= state.history.size()) {
                 finishStartupBacklogLocked(state);
                 return;

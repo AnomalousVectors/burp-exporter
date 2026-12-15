@@ -2,13 +2,16 @@ package ai.anomalousvectors.tools.burp.utils.concurrent;
 
 import java.util.ArrayDeque;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -45,13 +48,30 @@ public final class StartupSnapshotCoordinator {
         REPEATER_TABS
     }
 
-    private record QueuedStep(ExportRunToken token, String name, Runnable work) {
+    /** Processing state of a startup source, independent of destination retry queues. */
+    public enum Status {
+        /** Selected source awaiting its turn or another list-read attempt. */
+        WAITING,
+        /** Source capture or backlog processing is active. */
+        ACTIVE,
+        /** Source processing finished; destination delivery may still be pending. */
+        FINISHED,
+        /** Source processing failed, including an exhausted initial list read. */
+        FAILED,
+        /** Stop or source deselection canceled unfinished processing. */
+        CANCELED
+    }
+
+    private record QueuedStep(Lane lane, ExportRunToken token, String name, Runnable work) {
     }
 
     private static final Object LOCK = new Object();
     private static final Map<Lane, ArrayDeque<QueuedStep>> QUEUES = new EnumMap<>(Lane.class);
     private static final Map<Lane, Integer> SLICE_TARGETS = new EnumMap<>(Lane.class);
     private static final Map<Lane, SliceProfile> SLICE_PROFILES = new EnumMap<>(Lane.class);
+    private static final Map<Lane, Status> STATUS = new EnumMap<>(Lane.class);
+    private static final Map<Lane, Integer> READ_ATTEMPTS = new EnumMap<>(Lane.class);
+    private static final EnumSet<Lane> CAPTURING = EnumSet.noneOf(Lane.class);
     static final int INITIAL_SLICE_ITEMS = 50;
     static final int MIN_SLICE_ITEMS = 1;
     static final int MAX_SLICE_ITEMS = 250;
@@ -61,6 +81,7 @@ public final class StartupSnapshotCoordinator {
     private static final double PROFILE_WEIGHT = 0.25d;
     private static ExecutorService executor;
     private static ExportRunToken activeRun;
+    private static boolean runCanceled;
     private static long workerGeneration;
     private static int nextLane;
     private static boolean workerScheduled;
@@ -94,6 +115,12 @@ public final class StartupSnapshotCoordinator {
                 return;
             }
             heldRun = token;
+            for (Lane lane : Lane.values()) {
+                if (isSelected(lane)) {
+                    STATUS.put(lane, Status.WAITING);
+                    if (lane == Lane.REPEATER_TABS) CAPTURING.add(lane);
+                }
+            }
             nextLane = 0;
             resetSliceTargetsLocked();
             removeStaleLocked();
@@ -141,11 +168,158 @@ public final class StartupSnapshotCoordinator {
             if (!claimRunLocked(token)) {
                 return;
             }
-            QUEUES.get(lane).addLast(new QueuedStep(token, name, step));
+            if (STATUS.get(lane) != Status.FAILED) STATUS.put(lane, Status.WAITING);
+            QUEUES.get(lane).addLast(new QueuedStep(lane, token, name, step));
             if (!token.equals(heldRun)) {
                 scheduleWorkerLocked();
             }
         }
+    }
+
+    /**
+     * Returns an immutable snapshot of the latest run's source-processing states.
+     *
+     * <p>Terminal states survive Stop and are replaced at the next Start. An empty map means no
+     * startup sources have been scheduled. This method performs no Burp API or destination I/O.</p>
+     *
+     * @return per-source states in the latest run
+     */
+    public static Map<Lane, Status> startupStatus() {
+        synchronized (LOCK) {
+            Map<Lane, Status> snapshot = new EnumMap<>(STATUS);
+            if (RuntimeConfig.isExportRunActive(activeRun)) {
+                snapshot.replaceAll((lane, status) -> (status == Status.WAITING || status == Status.ACTIVE)
+                        && !isSelected(lane) ? Status.CANCELED : status);
+            }
+            return Map.copyOf(snapshot);
+        }
+    }
+
+    /**
+     * Acquires an initial source list with at most one additional fair-lane attempt.
+     *
+     * <p>Caller must run on the coordinator worker, before creating backlog state or exporting
+     * any list items. Null results and runtime exceptions are unavailable reads, not empty lists.
+     * A first failure queues {@code retry}; a second marks the source failed. Valid empty lists
+     * return normally. Stop, deselection and stale runs discard the result without retrying.</p>
+     *
+     * @param lane source lane, excluding the Swing-based Repeater capture
+     * @param token owning export run
+     * @param source short operator-facing source label
+     * @param read initial Burp API list acquisition
+     * @param retry continuation that repeats acquisition before exporting
+     * @param <T> source item type
+     * @return acquired list, or {@code null} when unavailable or canceled
+     */
+    public static <T> List<T> readInitialList(
+            Lane lane, ExportRunToken token, String source, Supplier<List<T>> read, Runnable retry) {
+        synchronized (LOCK) {
+            if (!ownsActiveRunLocked(token)) return null;
+            if (!isSelected(lane)) {
+                STATUS.put(lane, Status.CANCELED);
+                return null;
+            }
+            int attempts = READ_ATTEMPTS.getOrDefault(lane, 0);
+            if (attempts >= 2) return null;
+            READ_ATTEMPTS.put(lane, attempts + 1);
+        }
+        List<T> result = null;
+        String failure = "Burp returned no source list";
+        try {
+            result = read.get();
+        } catch (RuntimeException e) {
+            failure = DiagnosticText.exceptionMessage(e);
+        }
+        synchronized (LOCK) {
+            if (!ownsActiveRunLocked(token)) return null;
+            if (!isSelected(lane)) {
+                STATUS.put(lane, Status.CANCELED);
+                return null;
+            }
+            int attempt = READ_ATTEMPTS.get(lane);
+            if (result != null) {
+                READ_ATTEMPTS.remove(lane);
+                if (attempt > 1) {
+                    Logger.logInfoPanelOnly("[StartupExport] " + source + ": initial source read recovered.");
+                }
+                return result;
+            }
+            if (attempt < 2) {
+                Logger.logInfoPanelOnly("[StartupExport] " + source
+                        + ": initial source read unavailable; retrying once in the next lane rotation: " + failure);
+                submit(lane, token, source, retry);
+            } else {
+                STATUS.put(lane, Status.FAILED);
+                Logger.logWarnPanelOnly("[StartupExport] " + source
+                        + ": initial source read failed after 2 attempts; backlog was not exported: " + failure);
+            }
+            return null;
+        }
+    }
+
+    /**
+     * Records Repeater's capture phase without changing its Swing-walk scheduling or retry policy.
+     *
+     * @param token owning export run
+     * @param capturing whether the UI capture phase is still active
+     * @param failed whether the completed capture remained incomplete after its existing retries
+     */
+    public static void recordRepeaterCapture(ExportRunToken token, boolean capturing, boolean failed) {
+        synchronized (LOCK) {
+            if (!ownsActiveRunLocked(token)) return;
+            if (capturing) {
+                CAPTURING.add(Lane.REPEATER_TABS);
+                STATUS.put(Lane.REPEATER_TABS, Status.ACTIVE);
+            } else {
+                CAPTURING.remove(Lane.REPEATER_TABS);
+                if (failed) STATUS.put(Lane.REPEATER_TABS, Status.FAILED);
+                finishLaneIfIdleLocked(Lane.REPEATER_TABS);
+            }
+        }
+    }
+
+    /**
+     * Marks a reporter-handled processing failure without replaying any exported items.
+     *
+     * @param lane failed source
+     * @param token owning export run
+     */
+    public static void recordFailure(Lane lane, ExportRunToken token) {
+        synchronized (LOCK) {
+            if (ownsActiveRunLocked(token)) STATUS.put(lane, Status.FAILED);
+        }
+    }
+
+    private static boolean ownsActiveRunLocked(ExportRunToken token) {
+        return !runCanceled && token != null && token.equals(activeRun) && RuntimeConfig.isExportRunActive(token);
+    }
+
+    private static boolean canDispatch(ExportRunToken token) {
+        synchronized (LOCK) {
+            return ownsActiveRunLocked(token);
+        }
+    }
+
+    private static boolean isSelected(Lane lane) {
+        var config = RuntimeConfig.getState();
+        List<String> sources = config.dataSources();
+        List<String> tools = config.trafficToolTypes();
+        if (sources == null) return false;
+        return switch (lane) {
+            case FINDINGS -> sources.contains("findings");
+            case SITEMAP -> sources.contains("sitemap");
+            case PROXY_HISTORY, PROXY_WEBSOCKET -> sources.contains("traffic")
+                    && tools != null && tools.contains("proxy_history");
+            case REPEATER_TABS -> sources.contains("traffic")
+                    && tools != null && tools.contains("repeater_tabs");
+        };
+    }
+
+    private static void finishLaneIfIdleLocked(Lane lane) {
+        if (CAPTURING.contains(lane) || !QUEUES.get(lane).isEmpty()
+                || (runningStep != null && runningStep.lane() == lane)) return;
+        Status status = STATUS.get(lane);
+        if (status == Status.ACTIVE || status == Status.WAITING) STATUS.put(lane, Status.FINISHED);
     }
 
     /**
@@ -272,6 +446,10 @@ public final class StartupSnapshotCoordinator {
             return;
         }
         synchronized (LOCK) {
+            if (token.equals(activeRun)) {
+                runCanceled = true;
+                cancelUnfinishedLocked();
+            }
             for (ArrayDeque<QueuedStep> queue : QUEUES.values()) {
                 queue.removeIf(step -> token.equals(step.token()));
             }
@@ -334,6 +512,7 @@ public final class StartupSnapshotCoordinator {
                 return true;
             }
             activeRun = null;
+            cancelUnfinishedLocked();
             heldRun = null;
             for (ArrayDeque<QueuedStep> queue : QUEUES.values()) {
                 queue.clear();
@@ -367,6 +546,10 @@ public final class StartupSnapshotCoordinator {
         ExecutorService retired;
         synchronized (LOCK) {
             activeRun = null;
+            runCanceled = false;
+            STATUS.clear();
+            READ_ATTEMPTS.clear();
+            CAPTURING.clear();
             for (ArrayDeque<QueuedStep> queue : QUEUES.values()) {
                 queue.clear();
             }
@@ -386,6 +569,7 @@ public final class StartupSnapshotCoordinator {
 
     private static void scheduleWorkerLocked() {
         if (workerScheduled
+                || runCanceled
                 || heldRun != null
                 || activeRun == null
                 || !RuntimeConfig.isExportRunActive(activeRun)
@@ -409,7 +593,7 @@ public final class StartupSnapshotCoordinator {
 
     private static boolean claimRunLocked(ExportRunToken token) {
         if (token.equals(activeRun)) {
-            return true;
+            return !runCanceled;
         }
         if (activeRun != null && RuntimeConfig.isExportRunActive(activeRun)) {
             return false;
@@ -424,6 +608,10 @@ public final class StartupSnapshotCoordinator {
         workerScheduled = false;
         workerGeneration++;
         activeRun = token;
+        runCanceled = false;
+        STATUS.clear();
+        READ_ATTEMPTS.clear();
+        CAPTURING.clear();
         nextLane = 0;
         resetSliceTargetsLocked();
         if (retired != null) {
@@ -453,15 +641,17 @@ public final class StartupSnapshotCoordinator {
                     return;
                 }
                 runningStep = step;
+                if (STATUS.get(step.lane()) != Status.FAILED) STATUS.put(step.lane(), Status.ACTIVE);
             }
             awaitAuthorizationRecovery(step.token());
-            if (RuntimeConfig.isExportRunActive(step.token())) {
+            if (canDispatch(step.token())) {
                 try {
                     step.work().run();
                 } catch (RuntimeException e) {
-                    if (RuntimeConfig.isExportRunActive(step.token())) {
+                    if (canDispatch(step.token())) {
                         String msg = DiagnosticText.exceptionMessage(e);
                         Logger.logWarnPanelOnly("[StartupExport] " + step.name() + " failed: " + msg);
+                        recordFailure(step.lane(), step.token());
                     }
                 }
             }
@@ -472,9 +662,16 @@ public final class StartupSnapshotCoordinator {
                 if (runningStep == step) {
                     runningStep = null;
                 }
+                finishLaneIfIdleLocked(step.lane());
                 LOCK.notifyAll();
             }
         }
+    }
+
+    private static void cancelUnfinishedLocked() {
+        STATUS.replaceAll((lane, status) -> status == Status.WAITING || status == Status.ACTIVE
+                ? Status.CANCELED : status);
+        CAPTURING.clear();
     }
 
     private static ExecutorService newCoordinatorExecutor() {
@@ -486,7 +683,7 @@ public final class StartupSnapshotCoordinator {
     }
 
     private static void awaitAuthorizationRecovery(ExportRunToken token) {
-        while (RuntimeConfig.isExportRunActive(token)
+        while (canDispatch(token)
                 && IndexingRetryCoordinator.getInstance().isAuthorizationRecoveryPaused()
                 && !RuntimeConfig.isAnyFileExportEnabled()) {
             try {

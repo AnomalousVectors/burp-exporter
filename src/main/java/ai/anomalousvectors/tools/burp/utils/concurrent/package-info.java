@@ -27,6 +27,8 @@
  *       adaptive per-lane wall-time targeting. Elapsed-time and live byte admission bound new
  *       work; accepted deliveries settle before yielding the exact unprocessed source suffix.
  *       Sources interleave without raising engine concurrency or imposing transport deadlines.
+ *       Initial source-list reads receive one fair-lane retry when unavailable; per-source
+ *       processing states remain separate from destination delivery queues.
  *       Stop removes queued work and cooperatively cancels token-scoped engine activity.</li>
  *   <li>{@link ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext} carries the
  *       captured export-run token through explicitly scoped asynchronous work so stale outcomes

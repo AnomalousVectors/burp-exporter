@@ -18,18 +18,225 @@ import org.junit.jupiter.api.Test;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
+import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator.Lane;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator.Status;
 
 /** Deterministic fairness and generation-isolation tests for startup snapshot scheduling. */
 class StartupSnapshotCoordinatorTest {
+    private final ConfigState.State previousState = RuntimeConfig.getState();
 
     @AfterEach
     void resetCoordinator() {
         ExportRunToken token = RuntimeConfig.currentExportRunToken();
         RuntimeConfig.setExportRunning(false);
+        RuntimeConfig.setExportStopping(false);
         StartupSnapshotCoordinator.cancelRun(token);
         StartupSnapshotCoordinator.awaitIdle(token, 2_000L);
         StartupSnapshotCoordinator.resetForTests();
         RuntimeConfig.resetExportRunForTests();
+        RuntimeConfig.updateState(previousState);
+    }
+
+    @Test
+    void failedReadYieldsToOtherLanesBeforeItsSingleRetry() {
+        configureSources();
+        ExportRunToken token = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(token);
+        AtomicInteger reads = new AtomicInteger();
+        List<String> order = new CopyOnWriteArrayList<>();
+        Runnable retry = () -> {
+            order.add("retry");
+            List<String> recovered = StartupSnapshotCoordinator.readInitialList(
+                    Lane.FINDINGS, token, "Findings", () -> {
+                        reads.incrementAndGet();
+                        return List.of("original");
+                    }, () -> { throw new AssertionError("Unexpected third attempt"); });
+            assertThat(recovered).containsExactly("original");
+        };
+        StartupSnapshotCoordinator.submit(Lane.FINDINGS, token, "Findings", () -> {
+            order.add("first");
+            assertThat(StartupSnapshotCoordinator.readInitialList(Lane.FINDINGS, token, "Findings", () -> {
+                reads.incrementAndGet();
+                return null;
+            }, retry)).isNull();
+        });
+        StartupSnapshotCoordinator.submit(Lane.SITEMAP, token, "Sitemap", () -> {
+            order.add("other lane");
+            assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.FINDINGS)).isEqualTo(Status.WAITING);
+        });
+        StartupSnapshotCoordinator.activateRun(token);
+        assertThat(StartupSnapshotCoordinator.awaitIdle(token, 5_000L)).isTrue();
+        assertThat(reads).hasValue(2);
+        assertThat(order).containsExactly("first", "other lane", "retry");
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.FINDINGS)).isEqualTo(Status.FINISHED);
+    }
+
+    @Test
+    void stopBetweenAttemptsCancelsRetryAndRetainsTerminalStatus() {
+        configureSources();
+        ExportRunToken token = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(token);
+        AtomicInteger retries = new AtomicInteger();
+        StartupSnapshotCoordinator.submit(Lane.FINDINGS, token, "Findings", () ->
+                StartupSnapshotCoordinator.readInitialList(Lane.FINDINGS, token, "Findings",
+                        () -> null, retries::incrementAndGet));
+        StartupSnapshotCoordinator.submit(Lane.SITEMAP, token, "Stop", () -> {
+            RuntimeConfig.setExportRunning(false);
+            StartupSnapshotCoordinator.cancelRun(token);
+        });
+        StartupSnapshotCoordinator.activateRun(token);
+        assertThat(StartupSnapshotCoordinator.awaitIdle(token, 5_000L)).isTrue();
+        assertThat(retries).hasValue(0);
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.FINDINGS)).isEqualTo(Status.CANCELED);
+        assertThat(StartupSnapshotCoordinator.shutdownRun(token, 2_000L)).isTrue();
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.FINDINGS)).isEqualTo(Status.CANCELED);
+    }
+
+    @Test
+    void deselectionBetweenAttemptsAvoidsAnotherSourceRead() {
+        configureSources();
+        ExportRunToken token = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(token);
+        AtomicInteger reads = new AtomicInteger();
+        Runnable retry = () -> StartupSnapshotCoordinator.readInitialList(
+                Lane.FINDINGS, token, "Findings", () -> {
+                    reads.incrementAndGet();
+                    return List.of();
+                }, () -> { throw new AssertionError("Unexpected retry"); });
+        StartupSnapshotCoordinator.submit(Lane.FINDINGS, token, "Findings", () ->
+                StartupSnapshotCoordinator.readInitialList(Lane.FINDINGS, token, "Findings", () -> {
+                    reads.incrementAndGet();
+                    return null;
+                }, retry));
+        StartupSnapshotCoordinator.submit(Lane.SITEMAP, token, "Deselect", () -> {
+            var state = RuntimeConfig.getState();
+            RuntimeConfig.updateState(new ConfigState.State(List.of("sitemap"), state.scopeType(),
+                    state.customEntries(), state.sinks(), state.settingsSub(), state.trafficToolTypes(),
+                    state.findingsSeverities(), null));
+        });
+        StartupSnapshotCoordinator.activateRun(token);
+        assertThat(StartupSnapshotCoordinator.awaitIdle(token, 5_000L)).isTrue();
+        assertThat(reads).hasValue(1);
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.FINDINGS)).isEqualTo(Status.CANCELED);
+    }
+
+    @Test
+    void captureAndPreparationMustBothFinishBeforeRepeaterIsFinished() {
+        configureSources();
+        ExportRunToken token = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(token);
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.REPEATER_TABS)).isEqualTo(Status.WAITING);
+        StartupSnapshotCoordinator.recordRepeaterCapture(token, true, false);
+        StartupSnapshotCoordinator.submit(Lane.REPEATER_TABS, token, "Preparation", () -> {});
+        StartupSnapshotCoordinator.activateRun(token);
+        assertThat(StartupSnapshotCoordinator.awaitIdle(token, 5_000L)).isTrue();
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.REPEATER_TABS)).isEqualTo(Status.ACTIVE);
+        StartupSnapshotCoordinator.recordRepeaterCapture(token, false, false);
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.REPEATER_TABS)).isEqualTo(Status.FINISHED);
+    }
+
+    @Test
+    void lateFailureAndCaptureCallbacksCannotChangeANewerRun() {
+        configureSources();
+        ExportRunToken oldToken = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(oldToken);
+        RuntimeConfig.setExportRunning(false);
+        StartupSnapshotCoordinator.cancelRun(oldToken);
+        RuntimeConfig.setExportRunning(true);
+        ExportRunToken newToken = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(newToken);
+        var before = StartupSnapshotCoordinator.startupStatus();
+        StartupSnapshotCoordinator.recordFailure(Lane.FINDINGS, oldToken);
+        StartupSnapshotCoordinator.recordRepeaterCapture(oldToken, false, true);
+        AtomicInteger staleReads = new AtomicInteger();
+        assertThat(StartupSnapshotCoordinator.readInitialList(Lane.FINDINGS, oldToken, "stale", () -> {
+            staleReads.incrementAndGet();
+            return List.of();
+        }, () -> {})).isNull();
+        assertThat(staleReads).hasValue(0);
+        assertThat(StartupSnapshotCoordinator.startupStatus()).isEqualTo(before);
+    }
+
+    private static void configureSources() {
+        RuntimeConfig.updateState(new ConfigState.State(List.of("findings", "sitemap", "traffic"),
+                "all", List.of(), new ConfigState.Sinks(true, "path/to/directory", false, "", "", "", false),
+                ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy_history", "repeater_tabs"),
+                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+        RuntimeConfig.setExportRunning(true);
+    }
+
+    @Test
+    void stopDuringSourceReadDiscardsReturnedListWithoutRetryOrCompletion() {
+        configureSources();
+        ExportRunToken token = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(token);
+        AtomicInteger accepted = new AtomicInteger();
+        AtomicInteger retries = new AtomicInteger();
+        StartupSnapshotCoordinator.submit(Lane.FINDINGS, token, "Findings", () -> {
+            List<String> result = StartupSnapshotCoordinator.readInitialList(Lane.FINDINGS, token, "Findings", () -> {
+                RuntimeConfig.setExportRunning(false);
+                StartupSnapshotCoordinator.cancelRun(token);
+                return List.of("late item");
+            }, retries::incrementAndGet);
+            if (result != null) accepted.incrementAndGet();
+        });
+        StartupSnapshotCoordinator.activateRun(token);
+        assertThat(StartupSnapshotCoordinator.awaitIdle(token, 5_000L)).isTrue();
+        assertThat(accepted).hasValue(0);
+        assertThat(retries).hasValue(0);
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.FINDINGS)).isEqualTo(Status.CANCELED);
+    }
+
+    @Test
+    void failedCaptureAndThrownSliceRemainFailedAfterTheirQueuesEmpty() {
+        configureSources();
+        ExportRunToken token = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(token);
+        StartupSnapshotCoordinator.recordRepeaterCapture(token, true, false);
+        StartupSnapshotCoordinator.recordRepeaterCapture(token, false, true);
+        StartupSnapshotCoordinator.submit(Lane.FINDINGS, token, "Findings", () -> {
+            throw new IllegalStateException("fixture preparation failure");
+        });
+        StartupSnapshotCoordinator.activateRun(token);
+        assertThat(StartupSnapshotCoordinator.awaitIdle(token, 5_000L)).isTrue();
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.FINDINGS)).isEqualTo(Status.FAILED);
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.REPEATER_TABS)).isEqualTo(Status.FAILED);
+    }
+
+    @Test
+    void gracefulStopRejectsLateRetriesWhileTheTokenRemainsActiveForAcceptedDelivery() {
+        configureSources();
+        ExportRunToken token = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(token);
+        AtomicInteger retries = new AtomicInteger();
+        StartupSnapshotCoordinator.submit(Lane.FINDINGS, token, "Findings", () -> {
+            assertThat(StartupSnapshotCoordinator.readInitialList(Lane.FINDINGS, token, "Findings", () -> {
+                RuntimeConfig.setExportStopping(true);
+                StartupSnapshotCoordinator.cancelRun(token);
+                assertThat(RuntimeConfig.isExportRunActive(token)).isTrue();
+                return null;
+            }, retries::incrementAndGet)).isNull();
+        });
+        StartupSnapshotCoordinator.activateRun(token);
+        assertThat(StartupSnapshotCoordinator.awaitIdle(token, 5_000L)).isTrue();
+        StartupSnapshotCoordinator.submit(Lane.FINDINGS, token, "late", retries::incrementAndGet);
+        StartupSnapshotCoordinator.recordRepeaterCapture(token, true, false);
+        assertThat(StartupSnapshotCoordinator.awaitIdle(token, 5_000L)).isTrue();
+        assertThat(retries).hasValue(0);
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.FINDINGS)).isEqualTo(Status.CANCELED);
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.REPEATER_TABS)).isEqualTo(Status.CANCELED);
+
+        RuntimeConfig.setExportRunning(false);
+        RuntimeConfig.setExportStopping(false);
+        RuntimeConfig.setExportRunning(true);
+        ExportRunToken next = RuntimeConfig.currentExportRunToken();
+        StartupSnapshotCoordinator.beginRun(next);
+        StartupSnapshotCoordinator.submit(Lane.FINDINGS, next, "new run", retries::incrementAndGet);
+        StartupSnapshotCoordinator.activateRun(next);
+        assertThat(StartupSnapshotCoordinator.awaitIdle(next, 5_000L)).isTrue();
+        assertThat(retries).hasValue(1);
+        assertThat(StartupSnapshotCoordinator.startupStatus().get(Lane.FINDINGS)).isEqualTo(Status.FINISHED);
     }
 
     @Test

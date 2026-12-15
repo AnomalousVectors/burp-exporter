@@ -1,6 +1,9 @@
 package ai.anomalousvectors.tools.burp.ui;
 
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator.Lane;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator.Status;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -11,6 +14,24 @@ import static org.assertj.core.api.Assertions.assertThat;
  * unit scaling) without needing a Swing harness.
  */
 class StatsPanelFormattersTest {
+
+    @Test
+    void startupBacklogsShowsAllStatesAndStableSourceDetails() {
+        Map<Lane, Status> states = Map.of(
+                Lane.FINDINGS, Status.FAILED, Lane.SITEMAP, Status.FINISHED,
+                Lane.PROXY_HISTORY, Status.ACTIVE, Lane.PROXY_WEBSOCKET, Status.WAITING,
+                Lane.REPEATER_TABS, Status.CANCELED);
+        assertThat(StatsPanelFormatters.startupBacklogs(Map.of())).isEqualTo("-");
+        assertThat(StatsPanelFormatters.startupBacklogDetails(Map.of())).isEqualTo("-");
+        assertThat(StatsPanelFormatters.startupBacklogs(states))
+                .isEqualTo("Waiting 1 / Active 1 / Finished 1 / Failed 1 / Canceled 1");
+        assertThat(StatsPanelFormatters.startupBacklogDetails(states)).isEqualTo(
+                "Findings: Failed; Sitemap: Finished; Proxy HTTP history: Active; "
+                        + "Proxy WebSocket history: Waiting; Repeater tabs: Canceled");
+        assertThat(StatsPanelFormatters.startupBacklogs(Map.of(
+                Lane.FINDINGS, Status.FINISHED, Lane.SITEMAP, Status.FINISHED)))
+                .isEqualTo("Finished 2");
+    }
 
     @BeforeEach
     public void resetStats() {
