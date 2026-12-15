@@ -271,6 +271,7 @@ final class ConfigOpenSearchInlinePanels {
         String importTip = Tooltips.htmlRaw(
                 "<b>Import pinned certificate</b>",
                 "Import a pinned X.509 server certificate for OpenSearch TLS trust.",
+                "For bundles, choose the certificate to pin. Maximum file size: 10 MiB.",
                 "Common file types: <code>.cer</code>, <code>.crt</code>, <code>.der</code>, <code>.pem</code>.",
                 "Imported certificate bytes and source path stay in session memory only.");
         Tooltips.apply(fields.importPinnedCertificateButton(), importTip);

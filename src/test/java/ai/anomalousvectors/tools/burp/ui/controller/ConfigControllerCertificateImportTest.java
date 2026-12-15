@@ -6,6 +6,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.timeout;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
 import ai.anomalousvectors.tools.burp.utils.search.TlsPinTestSupport;
+import ai.anomalousvectors.tools.burp.utils.search.SearchTlsSupport;
 
 /** Verifies off-EDT certificate reads, destination isolation, and stale-result fencing. */
 class ConfigControllerCertificateImportTest {
@@ -37,7 +39,7 @@ class ConfigControllerCertificateImportTest {
             assertThat(SwingUtilities.isEventDispatchThread()).isFalse();
             started.countDown();
             awaitIgnoringInterrupt(release);
-            return certificate("new");
+            return candidates("new");
         });
         try {
             clearPins();
@@ -70,7 +72,7 @@ class ConfigControllerCertificateImportTest {
                 started.countDown();
                 awaitIgnoringInterrupt(release);
             }
-            return certificate(path.toString());
+            return candidates(path.toString());
         });
         try {
             clearPins();
@@ -100,7 +102,7 @@ class ConfigControllerCertificateImportTest {
         ConfigController controller = controller(ui, executor, path -> {
             started.countDown();
             awaitIgnoringInterrupt(release);
-            return certificate("stale");
+            return candidates("stale");
         });
         try {
             clearPins();
@@ -151,7 +153,7 @@ class ConfigControllerCertificateImportTest {
         ConfigController controller = controller(ui, executor, path -> {
             started.countDown();
             awaitIgnoringInterrupt(release);
-            return certificate("owned-pin");
+            return candidates("owned-pin");
         });
         try {
             clearPins();
@@ -189,7 +191,7 @@ class ConfigControllerCertificateImportTest {
                     started.countDown();
                     awaitIgnoringInterrupt(release);
                     if (!success) throw new java.io.IOException("old-import-failure");
-                    return certificate("new-pin");
+                    return candidates("new-pin");
                 });
         try {
             clearPins();
@@ -222,6 +224,10 @@ class ConfigControllerCertificateImportTest {
 
     private static SecureCredentialStore.PinnedTlsCertificate certificate(String value) {
         return TlsPinTestSupport.certificate(value);
+    }
+
+    private static List<SearchTlsSupport.CertificateCandidate> candidates(String value) {
+        return List.of(new SearchTlsSupport.CertificateCandidate(certificate(value), "CN=Fixture", "CN=Fixture"));
     }
 
     private static void awaitIgnoringInterrupt(CountDownLatch release) {

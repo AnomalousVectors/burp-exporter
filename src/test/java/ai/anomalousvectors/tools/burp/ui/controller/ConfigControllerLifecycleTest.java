@@ -30,6 +30,7 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigJsonMapper;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigParseResult;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.search.SearchTlsSupport.CertificateCandidate;
 import ai.anomalousvectors.tools.burp.utils.search.SearchAuth;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionSettings;
 import ai.anomalousvectors.tools.burp.utils.search.SearchConnectionStatus;
@@ -70,7 +71,8 @@ class ConfigControllerLifecycleTest {
                 }, path -> {
                     started.countDown();
                     awaitIgnoringInterrupt(release);
-                    return TlsPinTestSupport.certificate("stale");
+                    return List.of(new CertificateCandidate(
+                            TlsPinTestSupport.certificate("stale"), "CN=Fixture", "CN=Fixture"));
                 });
         var previousPin = ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore.loadPinnedTlsCertificate();
         try {
@@ -109,7 +111,9 @@ class ConfigControllerLifecycleTest {
                 path -> { calls.incrementAndGet(); return emptyImport(RuntimeConfig.getState()); },
                 (path, json, replacement) -> { },
                 settings -> { calls.incrementAndGet(); return connectionStatus("unused"); },
-                path -> { calls.incrementAndGet(); return TlsPinTestSupport.certificate("unused"); });
+                path -> { calls.incrementAndGet(); return List.of(
+                        new CertificateCandidate(
+                                TlsPinTestSupport.certificate("unused"), "CN=Fixture", "CN=Fixture")); });
         try {
             RuntimeConfig.beginExportStart();
             if (!phase.equals("starting")) RuntimeConfig.setExportStarting(false);

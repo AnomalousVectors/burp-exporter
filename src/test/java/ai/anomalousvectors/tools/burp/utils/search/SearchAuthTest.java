@@ -51,11 +51,11 @@ class SearchAuthTest {
 
     @Test
     void readBoundedFile_acceptsTheExactTenMebibyteLimit() throws Exception {
-        Path file = fileWithSize("maximum-client-auth-file", ".pem", SearchAuth.MAX_CLIENT_AUTH_FILE_BYTES);
+        Path file = fileWithSize("maximum-client-auth-file", ".pem", SearchCertificateFiles.MAX_FILE_BYTES);
         byte[] bytes = null;
         try {
-            bytes = SearchAuth.readBoundedFile(file, "Client authentication file");
-            assertThat(bytes).hasSize(SearchAuth.MAX_CLIENT_AUTH_FILE_BYTES);
+            bytes = SearchCertificateFiles.readBoundedFile(file, "Client authentication file");
+            assertThat(bytes).hasSize(SearchCertificateFiles.MAX_FILE_BYTES);
         } finally {
             if (bytes != null) {
                 Arrays.fill(bytes, (byte) 0);
@@ -101,7 +101,7 @@ class SearchAuthTest {
     }
 
     private static Path oversizedFile(String prefix, String suffix) throws Exception {
-        return fileWithSize(prefix, suffix, SearchAuth.MAX_CLIENT_AUTH_FILE_BYTES + 1L);
+        return fileWithSize(prefix, suffix, SearchCertificateFiles.MAX_FILE_BYTES + 1L);
     }
 
     private static Path fileWithSize(String prefix, String suffix, long size) throws Exception {

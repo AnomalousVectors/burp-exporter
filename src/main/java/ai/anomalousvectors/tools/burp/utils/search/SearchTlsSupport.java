@@ -1,14 +1,14 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.cert.CertificateException;
-import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 
 import javax.net.ssl.SSLContext;
 
@@ -150,25 +150,53 @@ public final class SearchTlsSupport {
     }
 
     /**
-     * Imports one X.509 certificate file and returns session-ready pin material.
+     * One parsed certificate and its precomputed identification text for a pin chooser.
      *
-     * <p>DER and PEM encodings are supported by the JCA certificate factory as long as the file
-     * contains a single X.509 certificate.</p>
+     * @param pin immutable, canonical single-certificate pin material
+     * @param subject certificate subject in RFC 2253 form
+     * @param issuer certificate issuer in RFC 2253 form
+     */
+    public record CertificateCandidate(SecureCredentialStore.PinnedTlsCertificate pin,
+            String subject, String issuer) {
+        /**
+         * Requires complete identification material; construction does not perform I/O.
+         *
+         * @throws NullPointerException when any component is {@code null}
+         */
+        public CertificateCandidate {
+            Objects.requireNonNull(pin, "pin");
+            Objects.requireNonNull(subject, "subject");
+            Objects.requireNonNull(issuer, "issuer");
+        }
+    }
+
+    /**
+     * Parses every certificate in a PEM or DER file without replacing session trust material.
+     *
+     * <p>Caller must run off the EDT. Reads are bounded to 10 MiB, including files that grow
+     * during reading. All certificate members must parse before any candidates are returned.
+     * Order is preserved for display; callers require a user choice when multiple candidates
+     * exist. Each candidate remains an exact single-certificate pin, not a chain trust anchor.</p>
      *
      * @param path source file chosen by the user
-     * @return imported pin material
-     * @throws IOException when the file cannot be read
-     * @throws CertificateException when the file does not contain a readable X.509 certificate
+     * @return immutable, nonempty list of parsed candidates with precomputed display text
+     * @throws IOException when the file cannot be read or exceeds 10 MiB
+     * @throws CertificateException when no certificate is selected or complete parsing fails
      */
-    public static SecureCredentialStore.PinnedTlsCertificate importPinnedCertificate(Path path)
+    public static List<CertificateCandidate> importPinnedCertificates(Path path)
             throws IOException, CertificateException {
         if (path == null) {
             throw new CertificateException("Certificate file was not selected.");
         }
-        try (InputStream input = Files.newInputStream(path)) {
-            return SecureCredentialStore.PinnedTlsCertificate.fromCertificate(
-                    path.toAbsolutePath().normalize().toString(),
-                    CertificateFactory.getInstance("X.509").generateCertificate(input).getEncoded());
+        try {
+            String source = path.toAbsolutePath().normalize().toString();
+            List<CertificateCandidate> candidates = new ArrayList<>();
+            for (X509Certificate certificate : SearchCertificateFiles.readCertificates(path, "Pinned TLS certificate")) {
+                candidates.add(new CertificateCandidate(
+                        SecureCredentialStore.PinnedTlsCertificate.fromCertificate(source, certificate.getEncoded()),
+                        certificate.getSubjectX500Principal().getName(), certificate.getIssuerX500Principal().getName()));
+            }
+            return List.copyOf(candidates);
         } catch (IllegalArgumentException e) {
             throw new CertificateException(e.getMessage(), e);
         }

@@ -1634,6 +1634,23 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     }
 
     /**
+     * Opens the bundle's certificate chooser without blocking the EDT or choosing a default pin.
+     *
+     * <p>Caller must invoke on the EDT. Cancellation leaves the existing pin unchanged.</p>
+     *
+     * @param destination destination being configured
+     * @param candidates worker-parsed certificate identities
+     * @param selected EDT callback receiving the chosen pin, or {@code null} on Cancel
+     * @return EDT action that silently dismisses the chooser during controller cancellation
+     */
+    @Override
+    public Runnable choosePinnedCertificate(ConfigState.SearchDestination destination,
+            List<SearchTlsSupport.CertificateCandidate> candidates,
+            Consumer<SecureCredentialStore.PinnedTlsCertificate> selected) {
+        return CertificateSelectionDialogs.show(this, destination, candidates, selected);
+    }
+
+    /**
      * Updates the Control status area on the EDT.
      *
      * <p>Safe to call from any thread. Calls from a background thread wait for the EDT; if that
@@ -2714,6 +2731,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         String importTip = Tooltips.htmlRaw(
                 "<b>Import pinned certificate</b>",
                 "Import a pinned X.509 server certificate for " + destination.displayName() + " TLS trust.",
+                "For bundles, choose the certificate to pin. Maximum file size: 10 MiB.",
                 "Common file types: <code>.cer</code>, <code>.crt</code>, <code>.der</code>, <code>.pem</code>.",
                 "Imported certificate bytes and source path stay in session memory only.");
         Tooltips.apply(importButton, importTip);

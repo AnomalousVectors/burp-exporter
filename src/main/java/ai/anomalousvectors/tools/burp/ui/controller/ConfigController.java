@@ -4,11 +4,13 @@ import java.nio.file.Path;
 import java.util.Objects;
 import java.util.EnumMap;
 import java.util.Optional;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
 import javax.swing.SwingUtilities;
@@ -52,6 +54,23 @@ public final class ConfigController implements AutoCloseable {
 
         /** Displays import/export/control status on the EDT. */
         void onControlStatus(String message);
+
+        /**
+         * Opens a nonblocking chooser for a multi-certificate pin import on the EDT.
+         *
+         * <p>Caller must invoke on the EDT. Implementations must not wait for user input.</p>
+         *
+         * @param destination destination whose trust is being configured
+         * @param candidates fully parsed certificates and worker-prepared identification text
+         * @param selected EDT callback receiving the selected pin, or {@code null} on Cancel
+         * @return EDT action that dismisses the chooser without selecting a certificate
+         */
+        default Runnable choosePinnedCertificate(ConfigState.SearchDestination destination,
+                List<SearchTlsSupport.CertificateCandidate> candidates,
+                Consumer<SecureCredentialStore.PinnedTlsCertificate> selected) {
+            selected.accept(null);
+            return () -> { };
+        }
 
         /**
          * Applies the newest successfully imported state on the EDT.
@@ -119,10 +138,10 @@ public final class ConfigController implements AutoCloseable {
          * Reads certificate material on a worker without changing the session's current pin.
          *
          * @param path user-selected certificate file
-         * @return parsed certificate and its source metadata
+         * @return immutable, nonempty parsed candidates and their source metadata
          * @throws Exception when reading or certificate validation fails
          */
-        SecureCredentialStore.PinnedTlsCertificate importCertificate(Path path) throws Exception;
+        List<SearchTlsSupport.CertificateCandidate> importCertificate(Path path) throws Exception;
     }
 
     private static final int WORKER_COUNT = 3;
@@ -137,6 +156,8 @@ public final class ConfigController implements AutoCloseable {
     private final EnumMap<ConfigState.SearchDestination, Long> certificateGenerations =
             new EnumMap<>(ConfigState.SearchDestination.class);
     private final EnumMap<ConfigState.SearchDestination, Future<?>> activeCertificates =
+            new EnumMap<>(ConfigState.SearchDestination.class);
+    private final EnumMap<ConfigState.SearchDestination, Runnable> activeCertificateSelections =
             new EnumMap<>(ConfigState.SearchDestination.class);
     private final Object lifecycleLock = new Object();
     private long connectionGeneration;
@@ -170,7 +191,7 @@ public final class ConfigController implements AutoCloseable {
             ConfigImporter importer,
             ConfigExporter exporter,
             ConnectionProbe connectionProbe) {
-        this(ui, executor, importer, exporter, connectionProbe, SearchTlsSupport::importPinnedCertificate);
+        this(ui, executor, importer, exporter, connectionProbe, SearchTlsSupport::importPinnedCertificates);
     }
 
     ConfigController(Ui ui, ExecutorService executor, ConfigImporter importer,
@@ -217,15 +238,15 @@ public final class ConfigController implements AutoCloseable {
     }
 
     /**
-     * Reads and parses a destination's pinned certificate off the EDT.
+     * Parses a destination's certificate file off the EDT and requests explicit bundle selection.
      *
      * <p>Only the newest import for that destination may save session material. Status is published
      * only for the selected destination; applying a new pin invalidates tests of its previous trust.
-     * Safe to call from any thread; accepted results are applied on the EDT. Failure preserves the
-     * existing pin and is logged; its status cannot replace a newer test result. Closing the controller
-     * fences completion even when
-     * file I/O ignores interruption; submissions after close or while destinations are locked
-     * are ignored.</p>
+     * Safe to call from any thread; accepted results and modeless bundle selection run on the EDT.
+     * A single certificate imports directly. Cancel and failure preserve the existing pin; failures
+     * are logged without replacing a newer test result. Closing the controller dismisses pending
+     * choosers and fences completion even when file I/O ignores interruption. Submissions after close
+     * or while destinations are locked are ignored.</p>
      *
      * @param destination destination whose pin is replaced; must not be {@code null}
      * @param path certificate file selected by the user
@@ -241,6 +262,7 @@ public final class ConfigController implements AutoCloseable {
             observeDestinationLifecycle();
             if (RuntimeConfig.areDestinationsLocked()) return;
             long generation = nextCertificateGeneration(destination);
+            dismissCertificateSelection(destination);
             long statusGeneration = connectionGeneration;
             Future<?> previous = activeCertificates.remove(destination);
             if (previous != null) {
@@ -254,25 +276,15 @@ public final class ConfigController implements AutoCloseable {
     private void runCertificateImport(
             ConfigState.SearchDestination destination, Path path, long generation, long statusGeneration) {
         try {
-            SecureCredentialStore.PinnedTlsCertificate certificate = certificateImporter.importCertificate(path);
-            postCertificateResult(destination, generation, () -> {
-                boolean published = SecureCredentialStore.withSnapshot(() -> {
-                    if (RuntimeConfig.areDestinationsLocked()) return false;
-                    SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(), certificate);
-                    return true;
-                });
-                if (!published) return;
-                Logger.logInfoPanelOnly("[ConfigPanel] Imported " + destination.displayName()
-                        + " pinned TLS certificate: fingerprint=" + certificate.fingerprintSha256()
-                        + ", source=" + DiagnosticText.value(certificate.sourcePath()));
-                if (isSelectedConnectionDestination(destination)) {
-                    // A newly applied pin also supersedes tests that started during its file read.
-                    invalidateConnection();
-                    hasDatabaseStatus = true;
-                    ui.onDatabaseStatus("Pinned TLS certificate imported\nTrust: " + certificate.fingerprintSha256()
-                            + "\nSource: " + DiagnosticText.value(certificate.sourcePath()));
-                }
-            });
+            List<SearchTlsSupport.CertificateCandidate> candidates =
+                    List.copyOf(certificateImporter.importCertificate(path));
+            if (candidates.isEmpty()) throw new IllegalArgumentException("Certificate file contains no certificate.");
+            if (candidates.size() == 1) {
+                postCertificateResult(destination, generation,
+                        () -> publishCertificate(destination, candidates.getFirst().pin()));
+            } else {
+                SwingUtilities.invokeLater(() -> beginCertificateSelection(destination, generation, candidates));
+            }
         } catch (Exception e) {
             String detail = userFacingMessage(e);
             postCertificateResult(destination, generation, () -> {
@@ -286,11 +298,67 @@ public final class ConfigController implements AutoCloseable {
         }
     }
 
+    /** Never holds the lifecycle lock while asking the UI to open its chooser. */
+    private void beginCertificateSelection(ConfigState.SearchDestination destination, long generation,
+            List<SearchTlsSupport.CertificateCandidate> candidates) {
+        synchronized (lifecycleLock) {
+            if (!isCurrentCertificateImport(destination, generation)) return;
+            activeCertificates.remove(destination);
+        }
+        Runnable dismissal = ui.choosePinnedCertificate(destination, candidates, selected ->
+                postCertificateResult(destination, generation, () -> {
+                    if (!activeCertificateSelections.containsKey(destination)) return;
+                    dismissCertificateSelection(destination);
+                    if (selected == null) {
+                        Logger.logDebug("[ConfigPanel] " + destination.displayName()
+                                + " pinned TLS certificate selection canceled.");
+                    } else if (candidates.stream().anyMatch(candidate -> candidate.pin() == selected)) {
+                        publishCertificate(destination, selected);
+                    }
+                }));
+        synchronized (lifecycleLock) {
+            if (isCurrentCertificateImport(destination, generation)) {
+                activeCertificateSelections.put(destination, Objects.requireNonNull(dismissal, "dismissal"));
+            } else {
+                dismissal.run();
+            }
+        }
+    }
+
+    /** Requires the lifecycle lock and a current import generation. */
+    private void publishCertificate(ConfigState.SearchDestination destination,
+            SecureCredentialStore.PinnedTlsCertificate certificate) {
+        boolean published = SecureCredentialStore.withSnapshot(() -> {
+            if (RuntimeConfig.areDestinationsLocked()) return false;
+            SecureCredentialStore.savePinnedTlsCertificate(destination.configKey(), certificate);
+            return true;
+        });
+        if (!published) return;
+        Logger.logInfoPanelOnly("[ConfigPanel] Imported " + destination.displayName()
+                + " pinned TLS certificate: fingerprint=" + certificate.fingerprintSha256()
+                + ", source=" + DiagnosticText.value(certificate.sourcePath()));
+        if (isSelectedConnectionDestination(destination)) {
+            invalidateConnection();
+            hasDatabaseStatus = true;
+            ui.onDatabaseStatus("Pinned TLS certificate imported\nTrust: " + certificate.fingerprintSha256()
+                    + "\nSource: " + DiagnosticText.value(certificate.sourcePath()));
+        }
+    }
+
+    private boolean isCurrentCertificateImport(ConfigState.SearchDestination destination, long generation) {
+        return !closed && !RuntimeConfig.areDestinationsLocked()
+                && certificateGenerations.getOrDefault(destination, 0L) == generation;
+    }
+
+    private void dismissCertificateSelection(ConfigState.SearchDestination destination) {
+        Runnable dismissal = activeCertificateSelections.remove(destination);
+        if (dismissal != null) runOnEdt(dismissal);
+    }
+
     private void postCertificateResult(ConfigState.SearchDestination destination, long generation, Runnable result) {
         SwingUtilities.invokeLater(() -> {
             synchronized (lifecycleLock) {
-                if (!closed && !RuntimeConfig.areDestinationsLocked()
-                        && certificateGenerations.getOrDefault(destination, 0L) == generation) {
+                if (isCurrentCertificateImport(destination, generation)) {
                     activeCertificates.remove(destination);
                     result.run();
                 }
@@ -306,6 +374,7 @@ public final class ConfigController implements AutoCloseable {
         synchronized (lifecycleLock) {
             for (ConfigState.SearchDestination destination : ConfigState.SearchDestination.values()) {
                 nextCertificateGeneration(destination);
+                dismissCertificateSelection(destination);
             }
             activeCertificates.values().forEach(future -> future.cancel(true));
             activeCertificates.clear();

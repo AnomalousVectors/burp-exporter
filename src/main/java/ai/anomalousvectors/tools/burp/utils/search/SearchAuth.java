@@ -1,21 +1,16 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
-import java.security.cert.CertificateException;
-import java.security.cert.CertificateFactory;
 import java.security.spec.PKCS8EncodedKeySpec;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -45,7 +40,6 @@ import ai.anomalousvectors.tools.burp.utils.config.SecureCredentialStore;
  * serialize, or persist an instance or values returned by secret-bearing methods.</p>
  */
 public final class SearchAuth {
-    static final int MAX_CLIENT_AUTH_FILE_BYTES = 10 * 1024 * 1024;
 
     /** Supported HTTP authentication modes for search database destinations. */
     public enum Mode {
@@ -418,8 +412,8 @@ public final class SearchAuth {
         }
         Path selectedCertificate = Path.of(certificatePath);
         Path selectedPrivateKey = Path.of(keyPath);
-        validateSelectedFileSize(selectedCertificate, "Client certificate");
-        validateSelectedFileSize(selectedPrivateKey, "Client private key");
+        SearchCertificateFiles.validateSize(selectedCertificate, "Client certificate");
+        SearchCertificateFiles.validateSize(selectedPrivateKey, "Client private key");
         KeyStore keyStore = KeyStore.getInstance("PKCS12");
         char[] passphrase = keyPassphrase.toCharArray();
         try {
@@ -455,27 +449,11 @@ public final class SearchAuth {
     }
 
     private static Certificate[] readCertificateChain(Path path) throws IOException, GeneralSecurityException {
-        byte[] certificateBytes = readBoundedFile(path, "Client certificate");
-        try (var input = new ByteArrayInputStream(certificateBytes)) {
-            CertificateFactory factory = CertificateFactory.getInstance("X.509");
-            List<Certificate> chain = new ArrayList<>();
-            while (input.available() > 0) {
-                input.mark(1);
-                int next = input.read();
-                if (next == ' ' || next == '\t' || next == '\r' || next == '\n') continue;
-                input.reset();
-                // Parse each member so malformed trailing input cannot silently discard a chain.
-                chain.add(factory.generateCertificate(input));
-            }
-            if (chain.isEmpty()) throw new CertificateException("Client certificate file contains no certificate.");
-            return chain.toArray(Certificate[]::new);
-        } finally {
-            Arrays.fill(certificateBytes, (byte) 0);
-        }
+        return SearchCertificateFiles.readCertificates(path, "Client certificate").toArray(Certificate[]::new);
     }
 
     private static PrivateKey readPrivateKey(Path path, char[] passphrase) throws IOException, GeneralSecurityException {
-        byte[] keyBytes = readBoundedFile(path, "Client private key");
+        byte[] keyBytes = SearchCertificateFiles.readBoundedFile(path, "Client private key");
         byte[] encoded = null;
         try {
             boolean rsaPkcs1 = isPemBlock(keyBytes, "RSA PRIVATE KEY");
@@ -527,28 +505,6 @@ public final class SearchAuth {
                 Arrays.fill(encoded, (byte) 0);
             }
         }
-    }
-
-    static byte[] readBoundedFile(Path path, String description) throws IOException {
-        validateSelectedFileSize(path, description);
-        try (var input = Files.newInputStream(path)) {
-            byte[] bytes = input.readNBytes(MAX_CLIENT_AUTH_FILE_BYTES + 1);
-            if (bytes.length > MAX_CLIENT_AUTH_FILE_BYTES) {
-                Arrays.fill(bytes, (byte) 0);
-                throw fileTooLarge(path, description);
-            }
-            return bytes;
-        }
-    }
-
-    private static void validateSelectedFileSize(Path path, String description) throws IOException {
-        if (Files.size(path) > MAX_CLIENT_AUTH_FILE_BYTES) {
-            throw fileTooLarge(path, description);
-        }
-    }
-
-    private static IOException fileTooLarge(Path path, String description) {
-        return new IOException(description + " exceeds the 10 MiB limit: " + path);
     }
 
     private static void destroySecretKey(SecretKey secretKey) {
