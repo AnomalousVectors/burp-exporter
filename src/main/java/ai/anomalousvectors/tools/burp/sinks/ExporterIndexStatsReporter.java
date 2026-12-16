@@ -26,7 +26,8 @@ import ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper;
  * Periodically pushes exporter stats snapshots to the Exporter index.
  *
  * <p>Started when export startup reaches the exporter-stats phase; runs on a single daemon
- * scheduler. Snapshots are emitted only while export is running, the {@code exporter} source is
+ * scheduler. Non-final snapshots are emitted only after destination startup completes, while the
+ * export is ready, the {@code exporter} source is
  * enabled, the {@code stats} sub-option is selected, and at least one sink is active. The
  * interval is read from {@link RuntimeConfig#exporterStatsIntervalSeconds()} so UI changes can
  * reschedule the reporter without restarting the extension.</p>
@@ -69,11 +70,12 @@ public final class ExporterIndexStatsReporter {
     private ExporterIndexStatsReporter() {}
 
     /**
-     * Pushes one stats snapshot immediately while export is running.
+     * Pushes one stats snapshot immediately while export is ready.
      *
      * <p>Safe for concurrent callers, but performs synchronous destination I/O. Caller must invoke
-     * off the EDT. Returns immediately when export is stopped, the exporter stats sub-option is
-     * disabled, or no sink is enabled. This is an on-demand push, not the periodic ticker.</p>
+     * off the EDT. Returns immediately during startup or after Stop, when the exporter stats
+     * sub-option is disabled, or when no sink is enabled. This is an on-demand push, not the
+     * periodic ticker.</p>
      */
     public static void pushSnapshotNow() {
         if (!ENABLED) {
@@ -137,14 +139,16 @@ public final class ExporterIndexStatsReporter {
      *
      * <p>Safe to call from any thread. Uses a single daemon scheduler and the current runtime
      * interval from {@link RuntimeConfig#exporterStatsIntervalSeconds()}. Returns immediately when
-     * {@link #ENABLED} is {@code false} or exporter stats are disabled.</p>
+     * export is not ready, {@link #ENABLED} is {@code false}, or exporter stats are disabled.
+     * Startup calls this method after destination initialization; earlier configuration updates
+     * must not admit snapshots to partially initialized sinks.</p>
      */
     public static void start() {
-        if (!ENABLED || !RuntimeConfig.isExporterStatsEnabled()) {
+        if (!ENABLED || !RuntimeConfig.isExportReady() || !RuntimeConfig.isExporterStatsEnabled()) {
             return;
         }
         synchronized (ExporterIndexStatsReporter.class) {
-            if (!RuntimeConfig.isExporterStatsEnabled()) {
+            if (!RuntimeConfig.isExportReady() || !RuntimeConfig.isExporterStatsEnabled()) {
                 return;
             }
             int intervalSeconds = RuntimeConfig.exporterStatsIntervalSeconds();
@@ -173,12 +177,12 @@ public final class ExporterIndexStatsReporter {
     /**
      * Reconciles the scheduler with the current runtime exporter configuration.
      *
-     * <p>Nonblocking and safe on the EDT. Disabled or stopped exports cancel future ticks only;
-     * accepted delivery finishes on the existing worker. Interval changes replace the recurring
-     * registration without interrupting delivery or overlapping invocations.</p>
+     * <p>Nonblocking and safe on the EDT. Starting, disabled, or stopped exports cancel future
+     * ticks only; accepted delivery finishes on the existing worker. Interval changes replace
+     * the recurring registration without interrupting delivery or overlapping invocations.</p>
      */
     public static synchronized void refreshScheduleForCurrentState() {
-        if (!RuntimeConfig.isExportRunning() || !RuntimeConfig.isExporterStatsEnabled()) {
+        if (!RuntimeConfig.isExportReady() || !RuntimeConfig.isExporterStatsEnabled()) {
             SCHEDULER.cancelRecurring();
             return;
         }
@@ -212,7 +216,7 @@ public final class ExporterIndexStatsReporter {
     private static ExporterStatsPushOutcome pushSnapshotForRun(SnapshotPushKind kind) {
         boolean finalSnapshot = kind == SnapshotPushKind.FINAL;
         try {
-            if (!finalSnapshot && !RuntimeConfig.isExportRunning()) {
+            if (!finalSnapshot && !RuntimeConfig.isExportReady()) {
                 return ExporterStatsPushOutcome.skippedDisabled();
             }
             if (!finalSnapshot && ExportAdmissionController.shouldPauseExporterNonFinal()) {

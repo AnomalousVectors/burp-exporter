@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -370,6 +371,95 @@ class ExporterIndexStatsReporterTest {
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 intervalSeconds,
                 null);
+    }
+
+    @Test
+    void startingRefreshUsesLatestIntervalOnlyAfterDestinationReadiness() {
+        try {
+            ExporterIndexStatsReporter.stop();
+            RuntimeConfig.updateState(stateWithInterval(30));
+            RuntimeConfig.beginExportStart();
+            LazyScheduler holder = getStatic(ExporterIndexStatsReporter.class, "SCHEDULER", LazyScheduler.class);
+
+            ExporterIndexStatsReporter.start();
+            ExporterIndexStatsReporter.refreshScheduleForCurrentState();
+            RuntimeConfig.updateState(stateWithInterval(45));
+            ExporterIndexStatsReporter.refreshScheduleForCurrentState();
+            assertThat(holder.peek()).isNull();
+            assertThat(holder.isStarted()).isFalse();
+
+            RuntimeConfig.setExportStarting(false);
+            ExporterIndexStatsReporter.start();
+            assertThat(holder.peek()).isNotNull();
+            assertThat(holder.isStarted()).isTrue();
+            assertThat(getStatic(ExporterIndexStatsReporter.class, "scheduledIntervalSeconds")).isEqualTo(45);
+
+            RuntimeConfig.setExportRunning(false);
+            ExporterIndexStatsReporter.refreshScheduleForCurrentState();
+            assertThat(((ScheduledThreadPoolExecutor) holder.peek()).getQueue()).isEmpty();
+        } finally {
+            tearDown();
+        }
+    }
+
+    @Test
+    void canceledStartupCannotScheduleStatsAndNextReadyRunCanStart() {
+        try {
+            ExporterIndexStatsReporter.stop();
+            RuntimeConfig.updateState(stateWithInterval(30));
+            RuntimeConfig.beginExportStart();
+            RuntimeConfig.setExportRunning(false);
+            ExporterIndexStatsReporter.start();
+            ExporterIndexStatsReporter.refreshScheduleForCurrentState();
+            LazyScheduler holder = getStatic(ExporterIndexStatsReporter.class, "SCHEDULER", LazyScheduler.class);
+            assertThat(holder.peek()).isNull();
+
+            RuntimeConfig.beginExportStart();
+            RuntimeConfig.setExportStarting(false);
+            ExporterIndexStatsReporter.start();
+            assertThat(holder.isStarted()).isTrue();
+        } finally {
+            tearDown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void nonFinalSnapshotsRequireReadinessAndFinalSnapshotStillWritesAfterStop(boolean periodic) throws Exception {
+        try {
+            Path root = TestPathSupport.createDirectory("exporter-stats-startup-readiness");
+            var state = stateWithInterval(30);
+            RuntimeConfig.updateState(new ConfigState.State(state.dataSources(), state.scopeType(),
+                    state.customEntries(), new ConfigState.Sinks(true, root.toString(), true, false,
+                            false, "https://opensearch.url:9200", "", "", false),
+                    state.settingsSub(), state.trafficToolTypes(), state.findingsSeverities(),
+                    state.exporterSubOptions(), state.exporterStatsIntervalSeconds(), null));
+            RuntimeConfig.beginExportStart();
+            Path output = root.resolve(RuntimeConfig.indexNameForKey("exporter") + ".jsonl");
+
+            pushNonFinalSnapshot(periodic);
+            assertThat(output).doesNotExist();
+            assertThat(FileExportStats.getWrittenCount("exporter")).isZero();
+            assertThat(ExportStats.getPermanentDrops("exporter")).isZero();
+
+            RuntimeConfig.setExportStarting(false);
+            pushNonFinalSnapshot(periodic);
+            assertThat(FileExportStats.getWrittenCount("exporter")).isEqualTo(1);
+
+            RuntimeConfig.setExportRunning(false);
+            pushNonFinalSnapshot(periodic);
+            assertThat(FileExportStats.getWrittenCount("exporter")).isEqualTo(1);
+            assertThat(ExporterIndexStatsReporter.pushFinalSnapshotNow().succeeded()).isTrue();
+            assertThat(FileExportStats.getWrittenCount("exporter")).isEqualTo(2);
+            assertThat(Files.readAllLines(output)).hasSize(2);
+        } finally {
+            tearDown();
+        }
+    }
+
+    private static void pushNonFinalSnapshot(boolean periodic) {
+        if (periodic) callStatic(ExporterIndexStatsReporter.class, "pushPeriodicSnapshot");
+        else ExporterIndexStatsReporter.pushSnapshotNow();
     }
 
     private static Map<?, ?> asMap(Object value) {
