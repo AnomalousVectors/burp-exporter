@@ -12,6 +12,7 @@ import java.awt.Shape;
 import java.awt.geom.Rectangle2D;
 import java.awt.geom.PathIterator;
 import java.awt.image.BufferedImage;
+import java.awt.event.MouseEvent;
 import java.io.Serial;
 import java.lang.reflect.InvocationTargetException;
 import java.text.SimpleDateFormat;
@@ -290,7 +291,7 @@ class StatsPanelTest {
         assertThat(fileIndexModel.getColumnName(5)).isEqualTo("Appended");
         assertThat(fileIndexModel.getColumnName(6)).isEqualTo("Final Size");
         assertThat(fileIndexModel.getColumnName(7)).isEqualTo("Integrity");
-        assertThat(indexModel.getColumnName(7)).isEqualTo("Last Bulk (ms)");
+        assertThat(indexModel.getColumnName(7)).isEqualTo("Last Live Bulk (ms)");
         assertThat(fileIndexModel.getColumnName(8)).isEqualTo("Last Append (ms)");
         assertThat(fileIndexModel.getColumnName(9)).isEqualTo("Last Error");
         assertThat(cardsRow.getComponentCount()).isEqualTo(1);
@@ -353,6 +354,13 @@ class StatsPanelTest {
             assertThat(fileTip.getClientProperty("html.disable")).isEqualTo(Boolean.FALSE);
             assertThat(byIndexTable.getTableHeader().getToolTipText()).startsWith("<html>");
             assertThat(fileTable.getTableHeader().getToolTipText()).startsWith("<html>");
+            var header = byIndexTable.getTableHeader();
+            var bounds = header.getHeaderRect(byIndexTable.convertColumnIndexToView(7));
+            MouseEvent hover = new MouseEvent(header, MouseEvent.MOUSE_MOVED, 0L, 0,
+                    bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 0, false);
+            assertThat(header.getToolTipText(hover)).contains(
+                    "most recent live traffic bulk HTTP request", "Excludes startup snapshot exports",
+                    "Other indexes show <code>-</code>");
         });
     }
 
@@ -598,7 +606,7 @@ class StatsPanelTest {
         onEdt(() -> call(panel, "refreshDashboard"));
 
         // Trailing Total row aggregates only the index rows, not the indented traffic-source
-        // sub-rows nested under the Traffic index row. The "Last Bulk (ms)" / "Last Error"
+        // sub-rows nested under the Traffic index row. The "Last Live Bulk (ms)" / "Last Error"
         // columns are rendered as "-" because totals do not have a meaningful per-row
         // last-push or last-error attribution.
         assertTotalRowMatchesIndexRowSum(indexModel, indent);

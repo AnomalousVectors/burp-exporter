@@ -1106,7 +1106,7 @@ public final class StatsPanel extends JPanel {
      * <p>Row order is: index rows in alphabetical order, the Traffic row, traffic-source
      * sub-rows directly under it (indented in the first column), then a Total row that
      * aggregates only the index rows. Sub-rows show route-attributed Failures, Queued, Recovered
-     * Failures, Retry Drops, and Permanent Drops; Last Bulk / Last Error stay {@code "-"}
+     * Failures, Retry Drops, and Permanent Drops; Last Live Bulk / Last Error stay {@code "-"}
      * because those are index-level only.</p>
      */
     private void rebuildByIndexTable() {
@@ -1355,8 +1355,9 @@ public final class StatsPanel extends JPanel {
                 "Documents that failed earlier and later succeeded via the retry drain.",
                 "Retry-from-queue is the normal path while export is running.",
                 "Log recoveries may include <code>evidence=bulk_item_success</code>."));
-        tips.put("Last Bulk (ms)", Tooltips.htmlRaw(
+        tips.put("Last Live Bulk (ms)", Tooltips.htmlRaw(
                 "Duration of the most recent live traffic bulk HTTP request for Traffic.",
+                "Excludes startup snapshot exports.",
                 "Other indexes show <code>-</code>."));
         tips.put("Last Error", Tooltips.htmlRaw(
                 "Most recent search push error summary for this index, when available."));

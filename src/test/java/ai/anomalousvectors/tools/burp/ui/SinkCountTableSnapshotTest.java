@@ -97,7 +97,7 @@ class SinkCountTableSnapshotTest {
                 "Recovered Failures",
                 "Retry Drops",
                 "Permanent Drops",
-                "Last Bulk (ms)",
+                "Last Live Bulk (ms)",
                 "Last Error");
         assertThat(snapshot.rows()).allSatisfy(row -> assertThat(row.values()).hasSize(9));
         SinkCountTableSnapshot.Row traffic = rowNamed(snapshot, "Traffic");
@@ -105,6 +105,26 @@ class SinkCountTableSnapshotTest {
         assertThat(traffic.toTextValues()[1]).isEqualTo("1,234");
         assertThat(rowNamed(snapshot, "    Proxy").values().get(1)).isEqualTo(1_234L);
         assertThat(snapshot.rows().getLast().values().getFirst()).isEqualTo("Total");
+    }
+
+    @Test
+    void databaseSnapshot_displaysOnlyLiveTrafficBulkTimingAcrossSnapshotActivity() {
+        ExportStats.recordProxyHistorySnapshot(10, 10, 900L, 10, 1, 512L, 20L, 20L, 880L, 1);
+        SinkCountTableSnapshot initial = SinkCountTableSnapshot.database();
+        assertThat(initial.rows()).allSatisfy(row -> assertThat(row.values().get(7)).isEqualTo("-"));
+
+        ExportStats.recordLastLiveBulkDurationMs("traffic", 123L);
+        ExportStats.recordLastLiveBulkDurationMs("findings", 456L);
+        ExportStats.recordProxyHistorySnapshot(20, 20, 1_800L, 20, 1, 1_024L, 40L, 40L, 1_760L, 1);
+        SinkCountTableSnapshot snapshot = SinkCountTableSnapshot.database();
+
+        assertThat(rowNamed(snapshot, "Traffic").toSwingValues()[7]).isEqualTo(123L);
+        assertThat(rowNamed(snapshot, "Traffic").toTextValues()[7]).isEqualTo("123");
+        assertThat(snapshot.rows().stream().filter(row -> !"Traffic".equals(row.values().getFirst())))
+                .allSatisfy(row -> {
+                    assertThat(row.toSwingValues()[7]).isEqualTo("-");
+                    assertThat(row.toTextValues()[7]).isEqualTo("-");
+                });
     }
 
     @Test

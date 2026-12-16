@@ -104,7 +104,7 @@ class StatsClipboardSnapshotTest {
                         + "\tLast Append (ms)\tLast Error");
         assertThat(text).contains("Database Counts");
         assertThat(text).contains(
-                "Index\tExported\tFailures\tQueued\tRecovered Failures\tRetry Drops\tPermanent Drops\tLast Bulk (ms)\tLast Error");
+                "Index\tExported\tFailures\tQueued\tRecovered Failures\tRetry Drops\tPermanent Drops\tLast Live Bulk (ms)\tLast Error");
         assertThat(text).contains("Misc Stats");
         assertThat(text).contains("Traffic\t101");
         assertThat(text).contains("Traffic\t101\t0\t2");

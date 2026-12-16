@@ -31,7 +31,7 @@ record SinkCountTableSnapshot(List<String> columns, List<Row> rows) {
             "Recovered Failures",
             "Retry Drops",
             "Permanent Drops",
-            "Last Bulk (ms)",
+            "Last Live Bulk (ms)",
             "Last Error");
 
     SinkCountTableSnapshot {
