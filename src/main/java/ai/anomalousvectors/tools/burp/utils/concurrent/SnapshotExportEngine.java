@@ -64,7 +64,7 @@ public final class SnapshotExportEngine {
     private record QueuedPreparedDocument(
             PreparedExportDocument document, SnapshotMemoryBudget.Reservation reservation) {}
 
-    /** Minimum completed flush-slot wait logged at INFO. */
+    /** Minimum completed flush-slot wait included in diagnostics. */
     static final long SLOW_FLUSH_SLOT_WAIT_LOG_MS = 1_000L;
     /** Delay before warning that a live flush is still awaiting its transport-owned outcome. */
     static final long FLUSH_SLOT_WATCHDOG_LOG_MS = 120_000L;
@@ -669,6 +669,7 @@ public final class SnapshotExportEngine {
                 }
             }
             flushCoordinator.awaitAccepted();
+            flushCoordinator.finishWaitLog();
             if (!buildWallEnded) {
                 buildWallMs = (System.nanoTime() - buildWallStartNs) / 1_000_000L;
             }
@@ -918,6 +919,7 @@ public final class SnapshotExportEngine {
         private final IntUnaryOperator applyBackpressure;
         private final ChunkTargetAdjuster adjustChunkTarget;
         private final ChunkObserver chunkObserver;
+        private final SnapshotFlushWaitLog flushWaitLog;
         private final List<PendingFlush> inFlight = new CopyOnWriteArrayList<>();
         private int chunkTarget;
         private int attempted;
@@ -946,11 +948,21 @@ public final class SnapshotExportEngine {
             this.applyBackpressure = applyBackpressure;
             this.adjustChunkTarget = adjustChunkTarget;
             this.chunkObserver = chunkObserver;
+            this.flushWaitLog = new SnapshotFlushWaitLog(indexName);
             this.chunkTarget = initialChunkTarget;
         }
 
         int chunkTarget() {
             return chunkTarget;
+        }
+
+        private void finishWaitLog() {
+            if (allowsFlushCompletion(token)) {
+                ExportRunContext.callForDrain(token, () -> {
+                    flushWaitLog.finish();
+                    return null;
+                });
+            }
         }
 
         int attempted() {
@@ -1149,13 +1161,7 @@ public final class SnapshotExportEngine {
                 return;
             }
             ExportStats.recordFlushSlotWaitMs(waitedMs);
-            if (waitedMs >= SLOW_FLUSH_SLOT_WAIT_LOG_MS) {
-                Logger.logInfoPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
-                        + " Snapshot flush slot wait: index=" + indexName
-                        + " waitedMs=" + waitedMs
-                        + " inFlightBeforeWait=" + inFlightBeforeWait
-                        + " maxInFlightFlushes=" + BulkByteBudget.maxInFlightFlushes() + ".");
-            }
+            flushWaitLog.record(waitedMs, inFlightBeforeWait, BulkByteBudget.maxInFlightFlushes());
         }
 
         // Started delivery retains its result future and memory charge until the supplier exits.
