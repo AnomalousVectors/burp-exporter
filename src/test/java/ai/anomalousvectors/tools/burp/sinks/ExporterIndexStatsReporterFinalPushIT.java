@@ -2,15 +2,17 @@ package ai.anomalousvectors.tools.burp.sinks;
 
 import static ai.anomalousvectors.tools.burp.testutils.PartialFieldOpenSearchTestSupport.createIndex;
 import static ai.anomalousvectors.tools.burp.testutils.PartialFieldOpenSearchTestSupport.deleteIndex;
-import static ai.anomalousvectors.tools.burp.testutils.PartialFieldOpenSearchTestSupport.openSearchSinks;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.opensearch.client.opensearch.OpenSearchClient;
 import org.opensearch.client.opensearch._types.FieldValue;
@@ -21,10 +23,13 @@ import org.opensearch.client.opensearch.core.SearchResponse;
 import org.opensearch.client.opensearch.indices.RefreshRequest;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import ai.anomalousvectors.tools.burp.testutils.OpenSearchReachable;
 import ai.anomalousvectors.tools.burp.testutils.OpenSearchTestConfig;
+import ai.anomalousvectors.tools.burp.testutils.TestPathSupport;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 import ai.anomalousvectors.tools.burp.utils.IndexNaming;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
@@ -43,24 +48,30 @@ class ExporterIndexStatsReporterFinalPushIT {
     @AfterEach
     public void cleanup() {
         ExporterIndexStatsReporter.stop();
+        FileExportService.resetForTests();
         RuntimeConfig.updateState(previous);
         RuntimeConfig.setExportRunning(false);
         ExportStats.resetForTests();
         deleteIndex("exporter");
     }
 
-    @Test
-    void pushFinalSnapshotNow_writesRunningFalseAndStatsWhenExportStopped() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void pushFinalSnapshotNow_writesCaptureTimeCountsAndAcknowledgesDelivery(boolean withFiles) throws Exception {
         Assumptions.assumeTrue(OpenSearchReachable.isReachable(), "OpenSearch dev cluster not reachable");
         deleteIndex("exporter");
         createIndex("exporter");
         ExportStats.resetForTests();
+        FileExportService.resetForTests();
+        Path output = TestPathSupport.createDirectory("final-snapshot-counts");
+        OpenSearchTestConfig config = OpenSearchTestConfig.get();
 
         RuntimeConfig.updateState(new ConfigState.State(
                 List.of(ConfigKeys.SRC_EXPORTER),
                 ConfigKeys.SCOPE_ALL,
                 List.of(),
-                openSearchSinks(),
+                new ConfigState.Sinks(withFiles, output.toString(), true, false,
+                        true, config.baseUrl(), config.username(), config.password(), false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
                 ConfigState.DEFAULT_FINDINGS_SEVERITIES,
@@ -92,7 +103,6 @@ class ExporterIndexStatsReporterFinalPushIT {
 
         assertThat(outcome.succeeded()).isTrue();
 
-        OpenSearchTestConfig config = OpenSearchTestConfig.get();
         OpenSearchClient client = SearchConnector.getClient(
                 config.baseUrl(), config.username(), config.password());
         String indexName = IndexNaming.indexNameForShortName("exporter");
@@ -126,7 +136,20 @@ class ExporterIndexStatsReporterFinalPushIT {
                 "indexed exporter stats document");
         assertThat(source.path("event").path("data").path("export").path("running").asBoolean()).isFalse();
         assertThat(source.path("event").path("data").path("indexes")
-                .path("exporter").path("exported").asLong()).isEqualTo(count.count());
+                .path("exporter").path("exported").asLong()).isZero();
+        assertThat(source.path("event").path("data").path("indexes")
+                .path("exporter").path("count").asLong()).isZero();
+        assertThat(source.path("event").path("data").path("export").path("count_basis").asString())
+                .isEqualTo("before_snapshot_delivery");
+        assertThat(source.path("event").path("data").path("indexes")
+                .path("exporter").has("file_written")).isFalse();
+        assertThat(FileExportStats.getWrittenCount("exporter")).isEqualTo(withFiles ? 1L : 0L);
+        if (withFiles) {
+            List<String> lines = Files.readAllLines(output.resolve(indexName + ".jsonl"));
+            assertThat(lines).hasSize(1);
+            JsonNode fileSource = JsonMapper.builderWithJackson2Defaults().build().readTree(lines.getFirst());
+            assertThat(fileSource.path("event").path("data")).isEqualTo(source.path("event").path("data"));
+        }
         JsonNode stats = source.path("event").path("data").path("stats");
         assertThat(source.path("event").path("data").path("traffic")
                 .has("proxy_correlation")).isFalse();

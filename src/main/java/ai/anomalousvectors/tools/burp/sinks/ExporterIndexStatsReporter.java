@@ -38,7 +38,9 @@ import ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper;
  * <p>{@code stats_snapshot} {@code event.data} uses a nested layout ({@code jvm}, {@code export},
  * {@code indexes}, {@code traffic}, {@code stats}, optional {@code proxy_history_last_run}).
  * Attribution maps include only non-zero counters; file attribution is omitted when file export is
- * off; failure attribution is omitted when traffic has no failures.</p>
+ * off; failure attribution is omitted when traffic has no failures. Delivery counters are sampled
+ * during construction, before this snapshot is delivered, as indicated by
+ * {@code export.count_basis=before_snapshot_delivery}. They exclude this snapshot's own writes.</p>
  */
 public final class ExporterIndexStatsReporter {
 
@@ -287,7 +289,7 @@ public final class ExporterIndexStatsReporter {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("jvm", buildJvmSection(SystemMetrics.snapshot()));
         data.put("export", buildExportSection(finalSnapshot));
-        data.put("indexes", buildIndexesSection(finalSnapshot));
+        data.put("indexes", buildIndexesSection());
         data.put("traffic", buildTrafficSection());
         data.put("stats", buildStatsSection());
         Map<String, Object> snapshotLastRuns = buildSnapshotLastRunsSection();
@@ -355,6 +357,7 @@ public final class ExporterIndexStatsReporter {
         Map<String, Object> export = new LinkedHashMap<>();
         boolean exportRunning = !finalSnapshot && RuntimeConfig.isExportRunning();
         export.put("running", exportRunning);
+        export.put("count_basis", "before_snapshot_delivery");
         export.put("batch_size", ai.anomalousvectors.tools.burp.utils.search.BatchSizeController.getInstance()
                 .getCurrentBatchSize());
         export.put("throughput_docs_per_sec_60", ExportStats.getThroughputDocsPerSecLast60s());
@@ -373,11 +376,11 @@ public final class ExporterIndexStatsReporter {
         return export;
     }
 
-    private static Map<String, Object> buildIndexesSection(boolean finalSnapshot) {
+    private static Map<String, Object> buildIndexesSection() {
         Map<String, Object> indexes = new LinkedHashMap<>();
         for (String key : ExportStats.getIndexKeys()) {
             Map<String, Object> index = new LinkedHashMap<>();
-            long exported = exportedCountForSnapshot(key, finalSnapshot);
+            long exported = ExportStats.getExportedCount(key);
             index.put("exported", exported);
             index.put("count", exported);
             index.put("bytes", ExportStats.getExportedBytes(key));
@@ -406,14 +409,6 @@ public final class ExporterIndexStatsReporter {
             indexes.put(key, index);
         }
         return indexes;
-    }
-
-    private static long exportedCountForSnapshot(String key, boolean finalSnapshot) {
-        long exported = ExportStats.getExportedCount(key);
-        if (finalSnapshot && "exporter".equals(key) && RuntimeConfig.isSearchActive()) {
-            return exported + 1L;
-        }
-        return exported;
     }
 
     private static Map<String, Object> buildTrafficSection() {

@@ -398,12 +398,15 @@ class ExporterLifecycleTest {
                 assertThat(destination.failure()).isNull();
                 assertThat(destination.snapshots()).hasSize(1);
                 var snapshot = destination.snapshots().getFirst();
-                long expected = 2L;
                 assertThat(snapshot.path("event").path("data").path("indexes")
-                        .path("exporter").path("exported").asLong()).isEqualTo(expected);
+                        .path("exporter").path("exported").asLong()).isEqualTo(1L);
+                assertThat(snapshot.path("event").path("data").path("indexes")
+                        .path("exporter").path("file_written").asLong()).isEqualTo(1L);
+                assertThat(snapshot.path("event").path("data").path("export")
+                        .path("count_basis").asString()).isEqualTo("before_snapshot_delivery");
                 assertThat(snapshot.path("event").path("data").path("export")
                         .path("running").asBoolean()).isFalse();
-                assertThat(ExportStats.getExportedCount("exporter")).isEqualTo(expected);
+                assertThat(ExportStats.getExportedCount("exporter")).isEqualTo(2L);
                 assertThat(ExportStats.getFailureCount("exporter")).isEqualTo(logSucceeds ? 0L : 1L);
                 assertThat(ExportStats.getRecoveredFailureCount("exporter")).isEqualTo(logSucceeds ? 0L : 1L);
                 assertThat(snapshot.path("event").path("data").path("indexes")

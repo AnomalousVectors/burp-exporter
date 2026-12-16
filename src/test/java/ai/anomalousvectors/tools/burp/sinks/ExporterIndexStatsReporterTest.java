@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.concurrent.ScheduledExecutorService;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -131,7 +133,21 @@ class ExporterIndexStatsReporterTest {
             ExporterStatsPushOutcome outcome = ExporterIndexStatsReporter.pushFinalSnapshotNow();
 
             assertThat(outcome.succeeded()).isTrue();
-            assertThat(root.resolve(IndexNaming.indexNameForShortName("exporter") + ".jsonl")).exists();
+            Path output = root.resolve(IndexNaming.indexNameForShortName("exporter") + ".jsonl");
+            assertThat(output).exists();
+            assertThat(FileExportStats.getWrittenCount("exporter")).isEqualTo(1L);
+
+            assertThat(ExporterIndexStatsReporter.pushFinalSnapshotNow().succeeded()).isTrue();
+            List<String> lines = Files.readAllLines(output);
+            assertThat(lines).hasSize(2);
+            var lastData = JsonMapper.builderWithJackson2Defaults().build().readTree(lines.getLast())
+                    .path("event").path("data");
+            assertThat(lastData.path("export").path("count_basis").asString())
+                    .isEqualTo("before_snapshot_delivery");
+            assertThat(lastData.path("indexes").path("exporter").path("file_written").asLong())
+                    .isEqualTo(1L);
+            assertThat(FileExportStats.getWrittenCount("exporter")).isEqualTo(2L);
+            assertThat(ExportStats.getExportedCount("exporter")).isZero();
         } finally {
             tearDown();
         }
@@ -162,8 +178,9 @@ class ExporterIndexStatsReporterTest {
         }
     }
 
-    @Test
-    void finalSnapshotDoc_countsPendingExporterStatsDocumentWhenOpenSearchActive() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void snapshotDoc_reportsOnlyCompletedDeliveriesBeforeItsOwnWrite(boolean finalSnapshot) {
         try {
             RuntimeConfig.updateState(new ConfigState.State(
                     List.of(ConfigKeys.SRC_EXPORTER),
@@ -178,6 +195,7 @@ class ExporterIndexStatsReporterTest {
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
             ExportStats.recordSuccess("exporter", 7);
+            FileExportStats.recordSuccess("exporter", 7);
             ExportStats.recordSuccess("traffic", 3);
             ExportStats.recordSearchBodyPrefixTruncation("traffic");
             ExportStats.reserveSnapshotBuildAhead(4, 256L * 1024L);
@@ -185,7 +203,7 @@ class ExporterIndexStatsReporterTest {
             FileExportStats.recordFailure("traffic", 1);
             FileExportStats.recordRetryAttempt("traffic", 2);
 
-            Map<?, ?> doc = asMap(callStatic(ExporterIndexStatsReporter.class, "buildSnapshotDoc", true));
+            Map<?, ?> doc = asMap(callStatic(ExporterIndexStatsReporter.class, "buildSnapshotDoc", finalSnapshot));
             Map<?, ?> event = asMap(doc.get("event"));
             Map<?, ?> data = asMap(event.get("data"));
             Map<?, ?> indexes = asMap(data.get("indexes"));
@@ -194,8 +212,10 @@ class ExporterIndexStatsReporterTest {
             Map<?, ?> stats = asMap(data.get("stats"));
             Map<?, ?> buildAhead = asMap(stats.get("snapshot_build_ahead"));
 
-            assertThat(exporter.get("exported")).isEqualTo(8L);
-            assertThat(exporter.get("count")).isEqualTo(8L);
+            assertThat(asMap(data.get("export")).get("count_basis")).isEqualTo("before_snapshot_delivery");
+            assertThat(exporter.get("exported")).isEqualTo(7L);
+            assertThat(exporter.get("count")).isEqualTo(7L);
+            assertThat(exporter.get("file_written")).isEqualTo(7L);
             assertThat(traffic.get("exported")).isEqualTo(3L);
             assertThat(traffic.get("body_truncations")).isEqualTo(1L);
             assertThat(traffic.get("file_written")).isEqualTo(3L);
@@ -207,6 +227,7 @@ class ExporterIndexStatsReporterTest {
             assertThat(buildAhead.get("capacity_bytes")).isEqualTo(64L * 1024L * 1024L);
             assertThat(buildAhead.get("capacity_permits")).isEqualTo(1_024);
             assertThat(ExportStats.getExportedCount("exporter")).isEqualTo(7L);
+            assertThat(FileExportStats.getWrittenCount("exporter")).isEqualTo(7L);
         } finally {
             tearDown();
         }

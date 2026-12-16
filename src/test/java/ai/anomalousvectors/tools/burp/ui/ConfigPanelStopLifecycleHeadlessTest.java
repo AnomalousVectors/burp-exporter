@@ -80,12 +80,13 @@ class ConfigPanelStopLifecycleHeadlessTest {
             destination.releaseLog();
             waitForControlStatus(controlStatus, "Stopped");
 
-            long expected = 2L;
             assertThat(destination.snapshots()).hasSize(1);
             assertThat(destination.failure()).isNull();
             assertThat(destination.snapshots().getFirst().path("event").path("data").path("indexes")
-                    .path("exporter").path("exported").asLong()).isEqualTo(expected);
-            assertThat(ExportStats.getExportedCount("exporter")).isEqualTo(expected);
+                    .path("exporter").path("exported").asLong()).isEqualTo(1L);
+            assertThat(destination.snapshots().getFirst().path("event").path("data").path("export")
+                    .path("count_basis").asString()).isEqualTo("before_snapshot_delivery");
+            assertThat(ExportStats.getExportedCount("exporter")).isEqualTo(2L);
             assertThat(ExportStats.getFailureCount("exporter")).isEqualTo(logSucceeds ? 0L : 1L);
             assertThat(ExportStats.getRecoveredFailureCount("exporter")).isEqualTo(logSucceeds ? 0L : 1L);
             assertThat(SearchClientWrapper.awaitPendingSingleDocuments(token, 0L)).isTrue();
