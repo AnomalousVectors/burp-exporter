@@ -10,13 +10,22 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.LinkedHashMap;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.stream.Stream;
+
+import javax.swing.SwingUtilities;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
@@ -25,16 +34,21 @@ import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.testutils.Reflect;
+import ai.anomalousvectors.tools.burp.ui.ConfigPanel;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.Annotations;
+import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.HttpHeader;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.proxy.http.InterceptedRequest;
 import burp.api.montoya.proxy.http.ProxyRequestToBeSentAction;
 import burp.api.montoya.proxy.websocket.InterceptedTextMessage;
+import burp.api.montoya.proxy.websocket.InterceptedBinaryMessage;
+import burp.api.montoya.proxy.websocket.BinaryMessageReceivedAction;
+import burp.api.montoya.proxy.websocket.BinaryMessageToBeSentAction;
 import burp.api.montoya.proxy.websocket.ProxyMessageHandler;
 import burp.api.montoya.proxy.websocket.ProxyWebSocket;
 import burp.api.montoya.proxy.websocket.ProxyWebSocketCreation;
@@ -226,6 +240,229 @@ class ProxyWebSocketLiveHandlerTest {
                 assertThat(websocket.get("change_stages")).isNull();
             });
         });
+    }
+
+    @ParameterizedTest
+    @MethodSource("stageVariants")
+    void activeClearPreservesComparisonPositionsAcrossOverlappingFrames(Direction direction, boolean binary)
+            throws Exception {
+        configureProxyExport();
+        ProxyMessageHandler handler = registerHandler();
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> withFrameActionFactories(() -> {
+            receive(handler, "first", direction, binary);
+            assertThat(ExportAdmissionController.liveBytesHeld()).isPositive();
+            ProxyWebSocketLiveHandler.clearRunState();
+            assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+            receive(handler, "second", direction, binary);
+
+            assertFinalFrame(handler, "first", direction, binary, null);
+            assertFinalFrame(handler, "second", direction, binary, List.of());
+            receive(handler, "original", direction, binary);
+            assertFinalFrame(handler, "modified", direction, binary, List.of("RECEIVED_TO_SENT"));
+            assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+        }));
+    }
+
+    @ParameterizedTest
+    @MethodSource("stageVariants")
+    void repeatedClearsPreserveRejectedAndDiscardedSlotsWithoutRetainingPayloads(Direction direction, boolean binary)
+            throws Exception {
+        configureProxyExport();
+        ProxyMessageHandler handler = registerHandler();
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> withFrameActionFactories(() -> {
+            receive(handler, "first", direction, binary);
+            ExportAdmissionController.setMemBudgetOverrideForTests(1L);
+            receive(handler, "rejected", direction, binary);
+            ExportAdmissionController.setMemBudgetOverrideForTests(4_000_000L);
+            ProxyWebSocketLiveHandler.clearRunState();
+            receive(handler, "middle", direction, binary);
+            ProxyWebSocketLiveHandler.clearRunState();
+            ProxyWebSocketLiveHandler.clearRunState();
+            assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+            receive(handler, "last", direction, binary);
+
+            assertFinalFrame(handler, "first", direction, binary, null);
+            assertFinalFrame(handler, "rejected", direction, binary, null);
+            assertFinalFrame(handler, "middle", direction, binary, null);
+            assertFinalFrame(handler, "last", direction, binary, List.of());
+            assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+        }));
+    }
+
+    @ParameterizedTest
+    @MethodSource("stageVariants")
+    void clearingOneStageDoesNotConsumeAnotherDirectionOrMessageType(Direction direction, boolean binary)
+            throws Exception {
+        configureProxyExport();
+        ProxyMessageHandler handler = registerHandler();
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> withFrameActionFactories(() -> {
+            receive(handler, "old", direction, binary);
+            ProxyWebSocketLiveHandler.clearRunState();
+            receive(handler, "new", direction, binary);
+            for (Direction other : Direction.values()) {
+                for (boolean otherBinary : new boolean[] {false, true}) {
+                    if (other != direction || otherBinary != binary) {
+                        receive(handler, "independent", other, otherBinary);
+                        assertFinalFrame(handler, "independent", other, otherBinary, List.of());
+                    }
+                }
+            }
+            assertFinalFrame(handler, "old", direction, binary, null);
+            assertFinalFrame(handler, "new", direction, binary, List.of());
+            assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+        }));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"stop", "deselect", "close"})
+    void terminalTransitionsReleaseComparisonsAndFenceOldHandlers(String transition) throws Exception {
+        configureProxyExport();
+        var creation = handshakeCreation();
+        ProxyWebSocketLiveHandler.instance().handleWebSocketCreation(creation);
+        ProxyMessageHandler handler = attachedHandler(creation, 1);
+        var state = RuntimeConfig.getState();
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> withFrameActionFactories(() -> {
+            for (Direction direction : Direction.values()) {
+                receive(handler, "old-text", direction, false);
+                receive(handler, "old-binary", direction, true);
+            }
+            ProxyWebSocketLiveHandler.clearRunState();
+            receive(handler, "pending", Direction.CLIENT_TO_SERVER, false);
+            assertThat(ExportAdmissionController.liveBytesHeld()).isPositive();
+            switch (transition) {
+                case "stop" -> RuntimeConfig.setExportRunning(false);
+                case "deselect" -> TrafficExportQueueTestSupport.updateTrafficTools(List.of("repeater"));
+                case "close" -> handler.onClose();
+                default -> throw new AssertionError("Unknown terminal transition");
+            }
+            assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+            for (Direction direction : Direction.values()) {
+                handler.handleTextMessageToBeSent(textMessage("old-text", direction));
+                handler.handleBinaryMessageToBeSent(binaryMessage("old-binary", direction));
+            }
+            assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+            RuntimeConfig.updateState(state);
+            RuntimeConfig.setExportRunning(true);
+            ProxyMessageHandler current = "close".equals(transition)
+                    ? registerHandler() : attachedHandler(creation, 2);
+            handler.handleTextMessageToBeSent(textMessage("stale", Direction.CLIENT_TO_SERVER));
+            assertThat(TrafficExportQueue.getCurrentSize()).isZero();
+            for (Direction direction : Direction.values()) {
+                for (boolean binary : new boolean[] {false, true}) {
+                    receive(current, "fresh", direction, binary);
+                    assertFinalFrame(current, "fresh", direction, binary, List.of());
+                }
+            }
+            assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+        }));
+    }
+
+    @Test
+    void clearsNeverReplaceContinuationMessages() throws Exception {
+        configureProxyExport();
+        ProxyMessageHandler handler = registerHandler();
+        var text = textMessage("text-\u03bb", Direction.CLIENT_TO_SERVER);
+        var binary = binaryMessage("binary-\u03bb", Direction.SERVER_TO_CLIENT);
+        TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> {
+            try (var receivedText = mockStatic(TextMessageReceivedAction.class);
+                    var sentText = mockStatic(TextMessageToBeSentAction.class);
+                    var receivedBinary = mockStatic(BinaryMessageReceivedAction.class);
+                    var sentBinary = mockStatic(BinaryMessageToBeSentAction.class)) {
+                handler.handleTextMessageReceived(text);
+                handler.handleBinaryMessageReceived(binary);
+                ProxyWebSocketLiveHandler.clearRunState();
+                handler.handleTextMessageToBeSent(text);
+                handler.handleBinaryMessageToBeSent(binary);
+                receivedText.verify(() -> TextMessageReceivedAction.continueWith(text));
+                sentText.verify(() -> TextMessageToBeSentAction.continueWith(text));
+                receivedBinary.verify(() -> BinaryMessageReceivedAction.continueWith(binary));
+                sentBinary.verify(() -> BinaryMessageToBeSentAction.continueWith(binary));
+            }
+        });
+    }
+
+    @Test
+    void configPanelPublicationPreservesComparisonPositionsWithoutReplacingTheRun() throws Exception {
+        ConfigPanel[] panels = new ConfigPanel[1];
+        SwingUtilities.invokeAndWait(() -> panels[0] = new ConfigPanel());
+        try {
+            configureProxyExport();
+            var run = RuntimeConfig.currentExportRunToken();
+            var state = RuntimeConfig.getState();
+            var edited = new ConfigState.State(List.of("traffic", "sitemap"), state.scopeType(),
+                    state.customEntries(), state.sinks(), state.settingsSub(), state.trafficToolTypes(),
+                    state.findingsSeverities(), state.exporterSubOptions(), state.exporterStatsIntervalSeconds(),
+                    state.indexNameBaseTemplate(), state.enabledExportFieldsByIndex(), state.uiPreferences());
+            ProxyMessageHandler handler = registerHandler();
+            TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> withTextActionFactories(() -> {
+                handler.handleTextMessageReceived(textMessage("first", Direction.CLIENT_TO_SERVER));
+                try {
+                    SwingUtilities.invokeAndWait(() -> Reflect.call(panels[0], "publishRuntimeConfig", edited,
+                            (Runnable) () -> { }));
+                } catch (Exception failure) {
+                    throw new AssertionError(failure);
+                }
+                assertThat(RuntimeConfig.currentExportRunToken()).isSameAs(run);
+                assertThat(RuntimeConfig.getState().dataSources()).contains("sitemap");
+                assertThat(ExportAdmissionController.liveBytesHeld()).isZero();
+                receive(handler, "second", Direction.CLIENT_TO_SERVER, false);
+                assertFinalFrame(handler, "first", Direction.CLIENT_TO_SERVER, false, null);
+                assertFinalFrame(handler, "second", Direction.CLIENT_TO_SERVER, false, List.of());
+            }));
+        } finally {
+            SwingUtilities.invokeAndWait(panels[0]::closeForUnload);
+        }
+    }
+
+    private static Stream<Arguments> stageVariants() {
+        return Stream.of(Direction.values()).flatMap(direction -> Stream.of(false, true)
+                .map(binary -> Arguments.of(direction, binary)));
+    }
+
+    private static void receive(ProxyMessageHandler handler, String payload, Direction direction, boolean binary) {
+        if (binary) {
+            handler.handleBinaryMessageReceived(binaryMessage(payload, direction));
+        } else {
+            handler.handleTextMessageReceived(textMessage(payload, direction));
+        }
+    }
+
+    private static void assertFinalFrame(ProxyMessageHandler handler, String payload, Direction direction,
+            boolean binary, List<String> changes) {
+        if (binary) {
+            handler.handleBinaryMessageToBeSent(binaryMessage(payload, direction));
+        } else {
+            handler.handleTextMessageToBeSent(textMessage(payload, direction));
+        }
+        assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
+        Map<?, ?> websocket = nestedMap(queuedDocument(), "websocket");
+        assertThat(websocket.get("change_stages")).isEqualTo(changes);
+        assertThat(websocket.get("direction")).isEqualTo(direction.name());
+        assertThat(websocket.get("message_type")).isEqualTo(binary ? "BINARY" : "TEXT");
+        assertThat(nestedMap(websocket, "payload").get("b64"))
+                .isEqualTo(Base64.getEncoder().encodeToString(payload.getBytes(StandardCharsets.UTF_8)));
+        TrafficExportQueue.clearPendingWork();
+    }
+
+    private static InterceptedBinaryMessage binaryMessage(String payload, Direction direction) {
+        var bytes = mock(ByteArray.class);
+        byte[] value = payload.getBytes(StandardCharsets.UTF_8);
+        when(bytes.length()).thenReturn(value.length);
+        when(bytes.getBytes()).thenReturn(value);
+        var message = mock(InterceptedBinaryMessage.class);
+        when(message.payload()).thenReturn(bytes);
+        when(message.direction()).thenReturn(direction);
+        var annotations = mock(Annotations.class);
+        when(message.annotations()).thenReturn(annotations);
+        return message;
+    }
+
+    private static void withFrameActionFactories(Runnable action) {
+        var received = mockStatic(BinaryMessageReceivedAction.class);
+        var sent = mockStatic(BinaryMessageToBeSentAction.class);
+        try (received; sent) {
+            withTextActionFactories(action);
+        }
     }
 
     @Test

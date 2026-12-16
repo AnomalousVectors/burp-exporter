@@ -43,7 +43,12 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
         return INSTANCE;
     }
 
-    /** Clears current received-stage comparisons; runtime transitions own handler detachment. */
+    /**
+     * Releases received payloads while preserving comparison positions for active registrations.
+     *
+     * <p>Runtime transitions own handler detachment. Later final callbacks consume discarded
+     * positions without comparing another frame's payload. Safe to call repeatedly.</p>
+     */
     public static void clearRunState() {
         CONNECTIONS.clearPayloads();
     }
@@ -234,9 +239,11 @@ public final class ProxyWebSocketLiveHandler implements ProxyWebSocketCreationHa
         }
 
         private synchronized void clearPending() {
+            boolean active = binding.isActive();
             for (StageBuffer stage : receivedByStage.values()) {
+                // An active registration can still receive final callbacks for released payloads.
+                stage.unavailable = active ? stage.unavailable + stage.pending.size() : 0L;
                 releaseStage(stage);
-                stage.unavailable = 0L;
             }
             pendingFrames = 0;
             pendingBytes = 0L;
