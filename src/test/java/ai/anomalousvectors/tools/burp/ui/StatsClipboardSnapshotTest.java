@@ -12,6 +12,7 @@ import javax.swing.SwingUtilities;
 
 import tools.jackson.databind.json.JsonMapper;
 
+import org.apache.hc.core5.http.HttpVersion;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,7 @@ import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.ExportAdmissionController;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.concurrent.BulkHttpTiming;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -137,6 +139,28 @@ class StatsClipboardSnapshotTest {
         assertThat(text).contains("Capacity Events: 0");
         assertThat(text).contains("Peak Cooldown Wait (ms):");
         assertThat(text).contains("Peak Flush Slot Wait (ms):");
+    }
+
+    @Test
+    void bulkStatsSurviveStopAndRejectLateResponsesAfterRestart() throws Exception {
+        RuntimeConfig.setExportRunning(true);
+        var first = new BulkHttpTiming();
+        first.recordPermit(7_000_000L);
+        first.recordResponse(HttpVersion.HTTP_2);
+        first.recordHttp(2048, 23_000_000L);
+        var late = new BulkHttpTiming();
+        RuntimeConfig.setExportRunning(false);
+        assertThat(StatsClipboardSnapshot.buildClipboardText()).contains("Bulk Response Protocols: HTTP/2",
+                "Bulk Attempts / Payload: 1 / 2.0 KiB", "Bulk Permit Wait (ms): 7", "Bulk HTTP Time (ms): 23");
+        StatsClipboardSnapshot.logSessionStopSummary();
+        SwingUtilities.invokeAndWait(() -> {});
+        assertThat(infoMessages.get(1)).contains("\"Database Bulk\"", "\"Bulk Response Protocols\":\"HTTP/2\"");
+
+        ExportStats.recordExportStartRequested();
+        RuntimeConfig.setExportRunning(true);
+        assertThat(late.recordResponse(HttpVersion.HTTP_1_1)).isNull();
+        late.recordHttp(100, 99_000_000L);
+        assertThat(BulkHttpTiming.snapshot()).isEqualTo(new BulkHttpTiming.Snapshot("-", 0, 0, 0, 0, 0));
     }
 
     @Test

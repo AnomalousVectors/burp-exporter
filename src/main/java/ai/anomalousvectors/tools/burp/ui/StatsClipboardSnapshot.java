@@ -117,6 +117,7 @@ public final class StatsClipboardSnapshot {
             sections.put("Parameter Integrity", buildParameterIntegritySection());
             sections.put("Database Traffic", buildDatabaseTrafficSection());
             sections.put("Database Retry", buildDatabaseRetrySection());
+            sections.put("Database Bulk", StatsPanelFormatters.databaseBulk());
             sections.put("Database Capacity", buildDatabaseCapacitySection());
             sections.put("Database Run Peaks", buildDatabaseRunPeaksSection());
         }

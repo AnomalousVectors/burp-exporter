@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -12,6 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.swing.SwingUtilities;
 
+import org.apache.hc.core5.http.HttpVersion;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -34,6 +36,7 @@ class StartupSnapshotCoordinatorTest {
         StartupSnapshotCoordinator.cancelRun(token);
         StartupSnapshotCoordinator.awaitIdle(token, 2_000L);
         StartupSnapshotCoordinator.resetForTests();
+        BulkHttpTiming.resetForRun();
         RuntimeConfig.resetExportRunForTests();
         RuntimeConfig.updateState(previousState);
     }
@@ -348,6 +351,51 @@ class StartupSnapshotCoordinatorTest {
         StartupSnapshotCoordinator.recordSliceOutcome(
                 lane, "Findings", 75, 37, 700_000L, 15_000L, true);
         assertThat(StartupSnapshotCoordinator.nextSliceItemCount(lane)).isEqualTo(19);
+    }
+
+    @Test
+    void startupTimingCombinesWorkerTimesAndExcludesLateWorkFromTheNextStep() {
+        configureSources();
+        ExportRunToken token = RuntimeConfig.currentExportRunToken();
+        assertThat(SnapshotFlushExecutor.beginRun(token)).isTrue();
+        var release = new CompletableFuture<Void>();
+        var late = new CompletableFuture<Void>();
+        try {
+            BulkHttpTiming.runStep(token, () -> {
+                SnapshotFlushExecutor.supplyFlushAsync(token, () -> {
+                    var first = new BulkHttpTiming();
+                    first.recordPermit(1_600_000L);
+                    first.recordResponse(HttpVersion.HTTP_2);
+                    first.recordHttp(100, 2_500_000L);
+                    return SnapshotFlushExecutor.supplyDualSinkAsync(token, () -> {
+                        var second = new BulkHttpTiming();
+                        second.recordPermit(1_600_000L);
+                        second.recordResponse(HttpVersion.HTTP_1_1);
+                        second.recordHttp(200, 3_500_000L);
+                        return true;
+                    }).join();
+                }).join();
+                assertThat(BulkHttpTiming.summary())
+                        .contains("permits=2 permitWaitMs=3 httpRequests=2 httpBytes=300 httpMs=6",
+                                "bulkProtocol=HTTP/1.1,HTTP/2");
+                SnapshotFlushExecutor.supplyFlushAsync(token, () -> {
+                    release.join();
+                    new BulkHttpTiming().recordHttp(400, 9_000_000L);
+                    return late.complete(null);
+                });
+            });
+            BulkHttpTiming.runStep(token, () -> {
+                release.complete(null);
+                late.orTimeout(5, TimeUnit.SECONDS).join();
+                new BulkHttpTiming().recordPermit(700_000L);
+                assertThat(BulkHttpTiming.summary())
+                        .contains("permits=1 permitWaitMs=0 httpRequests=0 httpBytes=0 httpMs=0 bulkProtocol=-");
+            });
+            assertThat(BulkHttpTiming.summary()).isEmpty();
+        } finally {
+            release.complete(null);
+            SnapshotFlushExecutor.shutdownRun(token, 2_000L);
+        }
     }
 
     @Test

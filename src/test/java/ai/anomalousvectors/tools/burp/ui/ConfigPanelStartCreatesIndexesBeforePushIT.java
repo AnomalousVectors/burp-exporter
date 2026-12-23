@@ -195,10 +195,12 @@ class ConfigPanelStartCreatesIndexesBeforePushIT {
     }
 
     private void awaitFindingsIndexWithAtLeastOneDoc() {
-        OpenSearchClient client = OpenSearchReachable.getClient();
+        Exception lastFailure = null;
         long deadline = System.currentTimeMillis() + 30_000;
         while (System.currentTimeMillis() < deadline) {
             try {
+                // Asynchronous Start closes preflight clients, including one held by an early poll.
+                OpenSearchClient client = OpenSearchReachable.getClient();
                 client.indices().refresh(new RefreshRequest.Builder().index(findingsIndexName()).build());
                 SearchResponse<?> resp = client.search(
                         new SearchRequest.Builder().index(findingsIndexName()).size(1).build(),
@@ -206,12 +208,13 @@ class ConfigPanelStartCreatesIndexesBeforePushIT {
                 if (resp.hits().hits().size() >= 1) {
                     return;
                 }
-            } catch (IOException | RuntimeException ignored) {
-                // index may not exist yet
+                lastFailure = null;
+            } catch (IOException | RuntimeException e) {
+                lastFailure = e;
             }
             LockSupport.parkNanos(200_000_000L);
         }
-        throw new AssertionError("Findings index did not get at least one document within 30s");
+        throw new AssertionError("Findings index did not get at least one document within 30s", lastFailure);
     }
 
     private static void deleteFindingsIndex() {

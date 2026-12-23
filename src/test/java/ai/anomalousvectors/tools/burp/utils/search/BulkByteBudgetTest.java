@@ -215,6 +215,137 @@ class BulkByteBudgetTest {
     }
 
     @Test
+    void mildPressureAtRateCeiling_requiresFreshEvidenceAndRestoresOneStepPerWindow() {
+        prepare();
+        try {
+            applyOpenSearchRuntime();
+            warmToCeiling();
+            BulkRateLimitBackoff.noteItemCapacityPressure("traffic", "Bulk item", "throttled");
+            spacedSuccesses(OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK - 1);
+            BulkRateLimitBackoff.noteItemCapacityPressure("traffic", "Bulk item", "throttled");
+            spacedSuccesses(OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK - 1);
+            assertThat(OfferedLoadGovernor.isPressureActive()).isTrue();
+            spacedSuccesses(1);
+            assertThat(OfferedLoadGovernor.isPressureActive()).isFalse();
+            long reduced = BulkByteBudget.currentMaxBytes();
+            assertThat(reduced).isLessThan(BulkByteBudget.ADAPTIVE_MAX_BYTES);
+            assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(1);
+
+            nowNanos.addAndGet(OfferedLoadGovernor.STABLE_GROWTH_WINDOW_NANOS - 1L);
+            payloadSuccess();
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(reduced);
+            assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(1);
+            nowNanos.incrementAndGet();
+            payloadSuccess();
+            long firstStep = BulkByteBudget.currentMaxBytes();
+            assertThat(firstStep).isEqualTo(reduced + reduced / 10L);
+            assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(2);
+            payloadSuccess();
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(firstStep);
+            assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(2);
+            stablePayloadWindows(1);
+            assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(3);
+            stablePayloadWindows(10);
+            assertAtCeiling();
+        } finally {
+            restore();
+        }
+    }
+
+    @Test
+    void hardPressure_payloadKeepsRecoveringAfterRateReachesCeiling_andRestartIsCold() {
+        prepare();
+        try {
+            applyAmazonRuntime();
+            warmToCeiling();
+            BulkRateLimitBackoff.noteRateLimited(429, null, "traffic", "Prepared bulk");
+            assertThat(OfferedLoadGovernor.currentBytesPerSecond())
+                    .isEqualTo(OfferedLoadGovernor.MAX_BYTES_PER_SECOND / 2L);
+            assertThat(OfferedLoadGovernor.currentMaxInFlight()).isEqualTo(1);
+            spacedSuccesses(OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK);
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(BulkByteBudget.ADAPTIVE_MIN_BYTES);
+            assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(1);
+            stablePayloadWindows(8);
+            assertThat(OfferedLoadGovernor.currentBytesPerSecond())
+                    .isEqualTo(OfferedLoadGovernor.MAX_BYTES_PER_SECOND);
+            long atRateCeiling = BulkByteBudget.currentMaxBytes();
+            assertThat(atRateCeiling).isLessThan(BulkByteBudget.ADAPTIVE_MAX_BYTES);
+            stablePayloadWindows(1);
+            assertThat(BulkByteBudget.currentMaxBytes()).isGreaterThan(atRateCeiling);
+            stablePayloadWindows(16);
+            assertAtCeiling();
+
+            BulkRateLimitBackoff.clear();
+            BulkRateLimitBackoff.resetForStart();
+            payloadSuccess();
+            assertThat(OfferedLoadGovernor.currentBytesPerSecond())
+                    .isEqualTo(OfferedLoadGovernor.INITIAL_BYTES_PER_SECOND);
+            assertThat(OfferedLoadGovernor.currentMaxInFlight()).isEqualTo(1);
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(BulkByteBudget.AMAZON_INITIAL_BYTES);
+            assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(1);
+            stablePayloadWindows(1);
+            assertThat(BulkByteBudget.currentMaxBytes()).isGreaterThan(BulkByteBudget.AMAZON_INITIAL_BYTES);
+        } finally {
+            restore();
+        }
+    }
+
+    @Test
+    void exporterRetryAtCeiling_leavesEachRecoveryWindowForPayloadAndPreservesHealthyFlushes() {
+        prepare();
+        try {
+            applyOpenSearchRuntime();
+            warmToCeiling();
+            BulkByteBudget.recordFailure();
+            payloadSuccess();
+            for (int window = 0; window < 8; window++) {
+                long before = BulkByteBudget.currentMaxBytes();
+                advanceStableWindow();
+                IndexingRetryCoordinator.getInstance().noteFullPayloadBulkSuccess("exporter", 100L);
+                assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(before);
+                payloadSuccess();
+                long expected = Math.min(BulkByteBudget.ADAPTIVE_MAX_BYTES, before + before / 10L);
+                assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(expected);
+                assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(3);
+                payloadSuccess();
+                assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(expected);
+            }
+            assertAtCeiling();
+        } finally {
+            restore();
+        }
+    }
+
+    @Test
+    void partialFailureAtCeiling_needsHealthyPayloadsAndDoesNotReuseStaleLatencyToShrink() {
+        prepare();
+        try {
+            applySearchDestination(ConfigState.SearchDestination.ELASTICSEARCH);
+            warmToCeiling();
+            BulkByteBudget.recordFailure();
+            long reduced = BulkByteBudget.ADAPTIVE_MAX_BYTES / 2L;
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(reduced);
+            payloadSuccess();
+            advanceStableWindow();
+            IndexingRetryCoordinator.getInstance().noteFullPayloadBulkSuccess("exporter", 100L);
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(reduced);
+            BulkByteBudget.recordBulkLatency(300L);
+            BulkByteBudget.recordBulkLatency(3_000L);
+            assertThat(BulkByteBudget.latencyElevated()).isTrue();
+            stablePayloadWindows(4);
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(reduced);
+            BulkByteBudget.recordBulkLatency(300L);
+            assertThat(BulkByteBudget.latencyElevated()).isFalse();
+            stablePayloadWindows(1);
+            assertThat(BulkByteBudget.currentMaxBytes()).isGreaterThan(reduced);
+            stablePayloadWindows(10);
+            assertAtCeiling();
+        } finally {
+            restore();
+        }
+    }
+
+    @Test
     void hardPressure_floorsImmediatelyFromGrownBudget() {
         prepare();
         try {
@@ -285,6 +416,38 @@ class BulkByteBudgetTest {
 
     private void advanceStableWindow() {
         nowNanos.addAndGet(OfferedLoadGovernor.STABLE_GROWTH_WINDOW_NANOS);
+    }
+
+    private static void payloadSuccess() {
+        IndexingRetryCoordinator.getInstance().noteFullPayloadBulkSuccess("traffic", BulkByteBudget.currentMaxBytes());
+    }
+
+    private void spacedSuccesses(int count) {
+        for (int i = 0; i < count; i++) {
+            nowNanos.addAndGet(OfferedLoadGovernor.MIN_SUCCESS_SPACING_NANOS);
+            payloadSuccess();
+        }
+    }
+
+    private void stablePayloadWindows(int count) {
+        for (int i = 0; i < count; i++) {
+            advanceStableWindow();
+            payloadSuccess();
+        }
+    }
+
+    private void warmToCeiling() {
+        BulkRateLimitBackoff.resetForStart();
+        payloadSuccess();
+        stablePayloadWindows(22);
+        assertAtCeiling();
+    }
+
+    private static void assertAtCeiling() {
+        assertThat(OfferedLoadGovernor.currentBytesPerSecond()).isEqualTo(OfferedLoadGovernor.MAX_BYTES_PER_SECOND);
+        assertThat(OfferedLoadGovernor.currentMaxInFlight()).isEqualTo(2);
+        assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(BulkByteBudget.ADAPTIVE_MAX_BYTES);
+        assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(3);
     }
 
     private static void applyAmazonRuntime() {

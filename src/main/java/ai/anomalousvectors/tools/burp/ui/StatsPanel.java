@@ -144,7 +144,7 @@ public final class StatsPanel extends JPanel {
     /** Misc Stats groups toggled with the database destination section. */
     private static final List<String> MISC_DATABASE_SECTIONS = List.of(
             "Database Session", "Parameter Integrity", "Database Traffic",
-            "Database Retry", "Database Capacity",
+            "Database Retry", "Database Bulk", "Database Capacity",
             "Database Run Peaks");
     /** Misc Stats group for live traffic spill (files and/or database traffic export). */
     private static final String MISC_TRAFFIC_SPILL_SECTION = "Traffic Spill";
@@ -461,6 +461,7 @@ public final class StatsPanel extends JPanel {
     private final JPanel lowerPanel;
     private final JPanel miscStatsCard;
     private final HashMap<String, List<Component>> miscSectionComponents;
+    private final HashMap<String, JLabel> miscValues;
     private final HashMap<String, TimeSeries> docsSeriesByIndex = new HashMap<>();
     private final HashMap<String, TimeSeries> kibSeriesByIndex = new HashMap<>();
     private final HashMap<String, TimeSeries> fileDocsSeriesByIndex = new HashMap<>();
@@ -756,6 +757,7 @@ public final class StatsPanel extends JPanel {
                 new MetricSection("Database Retry", new String[] {
                         "Queue Depth", "Oldest Queued Age"
                 }),
+                new MetricSection("Database Bulk", StatsPanelFormatters.databaseBulk().keySet().toArray(String[]::new)),
                 new MetricSection("Database Capacity", new String[] {
                         "Bulk Byte Budget", "Snapshot Flush Cap", "Snapshot Build-Ahead",
                         "Cooldown Remaining", "Pressure Streak",
@@ -773,7 +775,7 @@ public final class StatsPanel extends JPanel {
         miscStatsCard = miscState.card();
         miscStatsCard.setName("miscStatsCard");
         miscSectionComponents = new HashMap<>(miscState.sections());
-        final Map<String, JLabel> miscValues = miscState.values();
+        miscValues = new HashMap<>(miscState.values());
         exportRunningValue = miscValues.get("Export Running");
         startupBacklogsValue = miscValues.get("Startup Backlogs");
         softOutageValue = miscValues.get("Soft Outage");
@@ -1046,6 +1048,7 @@ public final class StatsPanel extends JPanel {
         streamingRecoveryValue.setText(
                 ai.anomalousvectors.tools.burp.sinks.StreamingProxyRecovery.status());
         bulkInFlightValue.setText(formatWhole(ExportStats.getBulkInFlight()));
+        StatsPanelFormatters.databaseBulk().forEach((key, value) -> miscValues.get(key).setText(value));
         boolean softOutage = IndexingRetryCoordinator.getInstance().isSoftCapacityOutage();
         softOutageValue.setText(StatsPanelFormatters.formatSoftOutage(softOutage));
         authorizationRecoveryValue.setText(StatsPanelFormatters.formatAuthorizationRecovery());
@@ -2371,6 +2374,18 @@ public final class StatsPanel extends JPanel {
         tooltips.put("Bulk In-Flight", Tooltips.htmlRaw(
                 "Search database bulk HTTP requests currently executing.",
                 "Incremented at bulk start and decremented when the request completes."));
+        tooltips.put("Bulk Response Protocols", Tooltips.htmlRaw(
+                "HTTP versions observed on bulk POST responses this run, including error responses.",
+                "Test Connection uses a separate request. A dash means no bulk response observed."));
+        tooltips.put("Bulk Attempts / Payload", Tooltips.htmlRaw(
+                "Completed bulk attempts and total request body size after fitting, including retries",
+                "and failures. These are attempted bytes, not acknowledged data or network usage."));
+        tooltips.put("Bulk Permit Wait (ms)", Tooltips.htmlRaw(
+                "Total worker time acquiring bulk rate and concurrency permits this run,",
+                "including acquisitions followed by a payload refit. Concurrent waits overlap."));
+        tooltips.put("Bulk HTTP Time (ms)", Tooltips.htmlRaw(
+                "Total worker time in bulk HTTP calls and response handling this run, including failures.",
+                "Excludes permit wait. Concurrent calls overlap, so this can exceed elapsed time."));
         tooltips.put("Permanent Drops", Tooltips.htmlRaw(
                 "Documents permanently removed this session and not retried again:",
                 "non-retryable search database errors (mapping/parse/validation), and queued retry",

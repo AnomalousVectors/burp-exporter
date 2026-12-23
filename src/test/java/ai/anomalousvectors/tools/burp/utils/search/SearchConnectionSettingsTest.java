@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mockStatic;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -15,6 +16,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.stream.Stream;
 
+import javax.swing.SwingUtilities;
+
 import com.sun.net.httpserver.HttpServer;
 import org.apache.hc.client5.http.async.methods.SimpleRequestBuilder;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
@@ -22,7 +25,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.concurrent.BulkHttpTiming;
+import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotFlushExecutor;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator.Lane;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -83,6 +92,77 @@ class SearchConnectionSettingsTest {
             assertThat(first.auth().cacheKey())
                     .isEqualTo(SearchAuth.certificate("first-cert.pem", "first-key.pem", "first").cacheKey());
             assertThat(SearchConnectionSettings.current().auth().cacheKey()).isNotEqualTo(first.auth().cacheKey());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"None", "Certificate"})
+    void startupTimingCountsHttpAttemptsSeparatelyFromBudgetRefits(String mode) throws Exception {
+        List<String> summaries = new CopyOnWriteArrayList<>();
+        List<String> protocols = new CopyOnWriteArrayList<>();
+        Logger.LogListener listener = (level, message) -> {
+            if (message.startsWith("[StartupExport] Fixture: slice")) summaries.add(level + ":" + message);
+            if (message.contains("Bulk POST response protocol:")) protocols.add(level + ":" + message);
+        };
+        try (Fixture fixture = new Fixture()) {
+            fixture.publish(ConfigState.SearchDestination.OPEN_SEARCH, fixture.firstUrl(), mode, "first",
+                    ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            BulkHttpTiming.resetForRun();
+            RuntimeConfig.setExportRunning(true);
+            var token = RuntimeConfig.currentExportRunToken();
+            Logger.registerListener(listener);
+            try {
+                assertThat(SnapshotFlushExecutor.beginRun(token)).isTrue();
+                StartupSnapshotCoordinator.submit(Lane.PROXY_HISTORY, token, "Fixture", () -> {
+                    SnapshotFlushExecutor.supplyFlushAsync(token, () -> postAfterRefit(fixture.firstUrl())).join();
+                    StartupSnapshotCoordinator.recordSliceOutcome(
+                            Lane.PROXY_HISTORY, "Fixture", 0, 1, 3L, 1L, true);
+                });
+                StartupSnapshotCoordinator.submit(Lane.PROXY_HISTORY, token, "Fixture", () ->
+                        StartupSnapshotCoordinator.recordSliceOutcome(
+                                Lane.PROXY_HISTORY, "Fixture", 1, 1, 0L, 1L, false));
+                assertThat(StartupSnapshotCoordinator.awaitIdle(token, 10_000L)).isTrue();
+                SwingUtilities.invokeAndWait(() -> {});
+                assertThat(fixture.firstRequests).hasSize(2);
+                // The certificate transport can also receive HTTP/1.1 from this fixture.
+                assertThat(protocols).containsExactly("INFO:[OpenSearch] Bulk POST response protocol: HTTP/1.1");
+                var totals = BulkHttpTiming.snapshot();
+                assertThat(totals.permits()).isEqualTo(3);
+                assertThat(totals.requests()).isEqualTo(2);
+                assertThat(totals.requestBytes()).isEqualTo(6);
+                assertThat(totals.protocols()).isEqualTo("HTTP/1.1");
+                assertThat(summaries).hasSize(2);
+                assertThat(summaries.get(0)).startsWith("DEBUG:")
+                        .containsPattern("permits=3 permitWaitMs=\\d+ httpRequests=2 httpBytes=6 httpMs=\\d+")
+                        .contains("bulkProtocol=HTTP/1.1", "endOfferedBytesPerSec=", "endMaxInFlight=")
+                        .doesNotContain(fixture.firstUrl(), "first-cert.pem");
+                assertThat(summaries.get(1)).doesNotContain("permits=", "httpRequests=");
+            } finally {
+                Logger.unregisterListener(listener);
+                RuntimeConfig.setExportRunning(false);
+                StartupSnapshotCoordinator.resetForTests();
+                SnapshotFlushExecutor.shutdownRun(token, 2_000L);
+                BulkHttpTiming.resetForRun();
+                RuntimeConfig.resetExportRunForTests();
+                Logger.resetState();
+            }
+        }
+    }
+
+    private static int postAfterRefit(String url) {
+        try (var budget = mockStatic(BulkByteBudget.class)) {
+            budget.when(BulkByteBudget::currentMaxBytes).thenReturn(2L, 10L);
+            assertThatThrownBy(() -> SearchBulkHttpExecutor.executeBulkPost(
+                    url, "traffic", new byte[3], 1024, (response, id) -> id))
+                    .isInstanceOf(SearchBulkHttpExecutor.LiveBudgetChangedException.class);
+            assertThatThrownBy(() -> SearchBulkHttpExecutor.executeBulkPost(
+                    url, "traffic", new byte[4], 1024, (response, id) -> {
+                        throw new IOException("fixture response failure");
+                    })).isInstanceOf(IOException.class).hasRootCauseMessage("fixture response failure");
+            return SearchBulkHttpExecutor.executeBulkPost(url, "traffic",
+                    new byte[2], 1024, (response, id) -> response.getCode());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 

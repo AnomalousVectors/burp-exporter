@@ -15,7 +15,8 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
  * Reservations use monotonic time, so wall-clock changes cannot create bursts. Hard destination
  * pressure halves the offered rate down to a bounded floor and immediately serializes requests.
  * Recovery is deliberately slower: full payload successes must be spaced, and capacity grows only
- * after elapsed stable windows rather than once per successful request.</p>
+ * after elapsed stable windows rather than once per successful request. At the rate ceiling,
+ * eligible payload successes can still earn windows for payload and flush recovery.</p>
  *
  * <p>Thread-safe. Waiting is cooperative: interruption, force-stop, or export Stop bypasses any
  * remaining governor delay so the existing Stop drain wall-clock cap remains authoritative.</p>
@@ -297,13 +298,14 @@ public final class OfferedLoadGovernor {
                 long previous = bytesPerSecond;
                 long increase = Math.max(1L, previous / 10L);
                 bytesPerSecond = Math.min(MAX_BYTES_PER_SECOND, previous + increase);
-                if (bytesPerSecond != previous) {
+                // At the rate ceiling, exporter retries must leave the window for a payload.
+                if (bytesPerSecond != previous || (recoveryEligible && BulkByteBudget.needsCeilingRecovery())) {
                     growthGeneration++;
-                    if (maxInFlight < 2) {
-                        maxInFlight = 2;
-                    }
+                    lastGrowthNanos = now;
                 }
-                lastGrowthNanos = now;
+                if (bytesPerSecond != previous && maxInFlight < 2) {
+                    maxInFlight = 2;
+                }
             }
             return new SuccessObservation(recoveryQualified, growthGeneration);
         }

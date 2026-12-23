@@ -84,7 +84,7 @@ public final class SnapshotFlushExecutor {
             if (flushExecutor == null) {
                 flushExecutor = newFixedPool(4, "burp-exporter-snapshot-flush-");
             }
-            return CompletableFuture.supplyAsync(work, flushExecutor);
+            return CompletableFuture.supplyAsync(BulkHttpTiming.wrap(token, work), flushExecutor);
         }
     }
 
@@ -103,7 +103,7 @@ public final class SnapshotFlushExecutor {
             if (dualSinkExecutor == null) {
                 dualSinkExecutor = newFixedPool(2, "burp-exporter-snapshot-dual-sink-");
             }
-            return CompletableFuture.supplyAsync(work, dualSinkExecutor);
+            return CompletableFuture.supplyAsync(BulkHttpTiming.wrap(token, work), dualSinkExecutor);
         }
     }
 

@@ -383,7 +383,9 @@ public final class StartupSnapshotCoordinator {
      * isolated per lane and reset at each Start. A measured severe overrun may shrink directly to
      * the predicted target; ordinary changes remain step-bounded. This method never interrupts or
      * cancels the completed slice's transport work. Null lanes and nonpositive item counts are
-     * ignored; nonpositive byte or elapsed values do not update the throughput profile.</p>
+     * ignored; nonpositive byte or elapsed values do not update the throughput profile.
+     * The DEBUG summary includes cumulative worker times for this slice's bulk permit waits
+     * and HTTP calls when present. These overlapping durations do not affect scheduling.</p>
      *
      * @param lane startup source lane
      * @param source operator-facing source label
@@ -429,7 +431,7 @@ public final class StartupSnapshotCoordinator {
                 + " bytes=" + Math.max(0L, bytes)
                 + " elapsedMs=" + Math.max(0L, elapsedMs)
                 + " nextTarget=" + nextTarget
-                + " reason=" + reason + ".");
+                + " reason=" + reason + BulkHttpTiming.summary() + ".");
     }
 
     /**
@@ -646,7 +648,7 @@ public final class StartupSnapshotCoordinator {
             awaitAuthorizationRecovery(step.token());
             if (canDispatch(step.token())) {
                 try {
-                    step.work().run();
+                    BulkHttpTiming.runStep(step.token(), step.work());
                 } catch (RuntimeException e) {
                     if (canDispatch(step.token())) {
                         String msg = DiagnosticText.exceptionMessage(e);

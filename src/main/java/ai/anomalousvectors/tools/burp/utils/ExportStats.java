@@ -1,5 +1,6 @@
 package ai.anomalousvectors.tools.burp.utils;
 
+import ai.anomalousvectors.tools.burp.utils.concurrent.BulkHttpTiming;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 
 import java.util.Arrays;
@@ -1828,6 +1829,7 @@ public final class ExportStats {
      * transition. Callers must quiesce export producers before invoking it.</p>
      */
     public static void resetForRun() {
+        BulkHttpTiming.resetForRun();
         FileExportStats.resetForRun();
         for (PerIndexStats stats : STATS.values()) {
             stats.exportedCount.set(0);

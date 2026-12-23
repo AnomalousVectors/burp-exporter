@@ -744,6 +744,10 @@ class StatsPanelTest {
             assertThat(labels).doesNotContain("Exported Size", "File Total Size Exported");
             assertThat(labels).contains("Last Success");
             assertThat(labels).contains("Bulk In-Flight");
+            assertThat(labels).contains("Database Bulk", "Bulk Response Protocols", "Bulk Attempts / Payload",
+                    "Bulk Permit Wait (ms)", "Bulk HTTP Time (ms)");
+            assertThat(findByName(miscCard, "miscStats.row.Database Bulk.0", JPanel.class).getToolTipText())
+                    .contains("Test Connection");
             assertThat(labels).contains(
                     "Bulk Byte Budget", "Snapshot Flush Cap", "Snapshot Build-Ahead",
                     "Cooldown Remaining", "Pressure Streak",
@@ -871,6 +875,8 @@ class StatsPanelTest {
             assertThat(findByName(miscCard, "miscStats.section.Database Retry", JLabel.class).isVisible())
                     .isFalse();
             assertThat(findByName(miscCard, "miscStats.section.Database Capacity", JLabel.class).isVisible())
+                    .isFalse();
+            assertThat(findByName(miscCard, "miscStats.section.Database Bulk", JLabel.class).isVisible())
                     .isFalse();
             assertThat(findByName(miscCard, "miscStats.row.Database Session.0", JPanel.class).isVisible())
                     .isFalse();

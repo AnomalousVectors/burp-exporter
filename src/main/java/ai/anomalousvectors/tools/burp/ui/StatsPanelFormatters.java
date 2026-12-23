@@ -1,6 +1,7 @@
 package ai.anomalousvectors.tools.burp.ui;
 
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.concurrent.BulkHttpTiming;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotExportEngine;
 import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -13,6 +14,7 @@ import java.text.FieldPosition;
 import java.text.NumberFormat;
 import java.text.ParsePosition;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -36,6 +38,18 @@ final class StatsPanelFormatters {
     private static final double[] NICE_TICK_STEPS = { 1.0, 2.5, 5.0, 10.0 };
 
     private StatsPanelFormatters() {}
+
+    /** Keeps panel, clipboard and Stop values together on a single session snapshot. */
+    static Map<String, String> databaseBulk() {
+        var timing = BulkHttpTiming.snapshot();
+        Map<String, String> rows = new LinkedHashMap<>();
+        rows.put("Bulk Response Protocols", timing.protocols());
+        rows.put("Bulk Attempts / Payload", formatWhole(timing.requests()) + " / "
+                + formatBytesHuman(timing.requestBytes()));
+        rows.put("Bulk Permit Wait (ms)", formatWhole(timing.permitWaitMs()));
+        rows.put("Bulk HTTP Time (ms)", formatWhole(timing.httpMs()));
+        return rows;
+    }
 
     /** Formats source-processing counts independently of destination delivery queues. */
     static String startupBacklogs(Map<StartupSnapshotCoordinator.Lane, StartupSnapshotCoordinator.Status> states) {

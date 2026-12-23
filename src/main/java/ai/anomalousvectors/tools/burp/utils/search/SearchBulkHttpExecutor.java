@@ -20,6 +20,7 @@ import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
+import ai.anomalousvectors.tools.burp.utils.concurrent.BulkHttpTiming;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 
 /**
@@ -128,8 +129,11 @@ final class SearchBulkHttpExecutor {
             BulkResponseHandler<T> handler) throws IOException {
         String baseUrl = settings.baseUrl();
         byte[] ndjson = body == null ? new byte[0] : body;
+        BulkHttpTiming timing = new BulkHttpTiming();
+        long permitStart = System.nanoTime();
         OfferedLoadGovernor.Permit permit = OfferedLoadGovernor.acquire(ndjson.length);
         try (permit) {
+            timing.recordPermit(System.nanoTime() - permitStart);
             long liveBudget = Math.max(1L, BulkByteBudget.currentMaxBytes());
             if (ndjson.length > liveBudget) {
                 throw new LiveBudgetChangedException(ndjson.length, liveBudget);
@@ -137,7 +141,7 @@ final class SearchBulkHttpExecutor {
             SearchAuth auth = settings.auth();
             String path = SearchClassicHttpSupport.bulkPathForIndex(indexName);
             if (auth.mode() == SearchAuth.Mode.CERTIFICATE) {
-                return executeCertificateBulkPost(settings, indexName, path, ndjson, responseLimit, handler);
+                return executeCertificateBulkPost(settings, indexName, path, ndjson, responseLimit, handler, timing);
             }
             HttpHost host = SearchClassicHttpSupport.hostForBaseUrl(baseUrl);
             HttpPost post = new HttpPost(path);
@@ -157,11 +161,13 @@ final class SearchBulkHttpExecutor {
             try {
                 return client.execute(host, post, response -> {
                     noteResponse(settings.destination(), requestId, indexName, path, ndjson.length,
-                            response.getCode(), startedNanos);
+                            response, startedNanos, timing);
                     return handler.handleResponse(response, requestId);
                 });
             } catch (IOException | RuntimeException e) {
                 throw transportFailure(requestId, indexName, path, ndjson.length, startedNanos, e);
+            } finally {
+                timing.recordHttp(ndjson.length, System.nanoTime() - startedNanos);
             }
         }
     }
@@ -172,7 +178,8 @@ final class SearchBulkHttpExecutor {
             String path,
             byte[] ndjson,
             int responseLimit,
-            BulkResponseHandler<T> handler) throws IOException {
+            BulkResponseHandler<T> handler,
+            BulkHttpTiming timing) throws IOException {
         URI uri = SearchEndpoint.parse(settings.baseUrl()).resolve(path);
         long requestId = beginRequest(indexName, path, ndjson.length, settings, "120000");
         long startedNanos = System.nanoTime();
@@ -182,11 +189,13 @@ final class SearchBulkHttpExecutor {
                     .build();
             return SearchHttpExecutor.executeCertificate(settings, request, responseLimit, response -> {
                 noteResponse(settings.destination(), requestId, indexName, path, ndjson.length,
-                        response.getCode(), startedNanos);
+                        response, startedNanos, timing);
                 return handler.handleResponse(response, requestId);
             });
         } catch (IOException | RuntimeException e) {
             throw transportFailure(requestId, indexName, path, ndjson.length, startedNanos, e);
+        } finally {
+            timing.recordHttp(ndjson.length, System.nanoTime() - startedNanos);
         }
     }
 
@@ -223,11 +232,18 @@ final class SearchBulkHttpExecutor {
             String indexName,
             String path,
             long bytes,
-            int status,
-            long startedNanos) {
+            ClassicHttpResponse response,
+            long startedNanos,
+            BulkHttpTiming timing) {
+        String firstProtocol = timing.recordResponse(response.getVersion());
+        if (firstProtocol != null) {
+            Logger.logInfoPanelOnly("[" + destination.displayName() + "] Bulk POST response protocol: "
+                    + firstProtocol);
+        }
         if (destination != ConfigState.SearchDestination.OPEN_SEARCH_AMAZON || !ExportRunContext.allowsRunMutation()) {
             return;
         }
+        int status = response.getCode();
         long elapsedMs = elapsedMs(startedNanos);
         // Slow Amazon responses are the usual chart-gap cause; keep them panel-visible.
         // Fast responses stay internal so they cannot flood the exporter index.

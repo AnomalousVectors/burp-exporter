@@ -151,6 +151,18 @@ public final class BulkByteBudget {
     }
 
     /**
+     * Checks whether another stable window can restore capacity at the offered-rate ceiling.
+     *
+     * <p>Only live traffic updates the latency samples. An old elevated sample must not trigger
+     * repeated shrink steps as snapshots continue. Called under the governor lock; read only
+     * atomic controller state here.</p>
+     */
+    static boolean needsCeilingRecovery() {
+        return (budgetBytes.get() < ADAPTIVE_MAX_BYTES || maxInFlightFlushes.get() < HEADROOM_IN_FLIGHT_FLUSHES)
+                && !latencyElevated();
+    }
+
+    /**
      * Grows the byte budget after a successful bulk and restores flush concurrency.
      *
      * <p>Growth consumes elapsed stable-window generations from {@link OfferedLoadGovernor}; many
@@ -202,9 +214,12 @@ public final class BulkByteBudget {
             return observation.recoveryQualified();
         }
         int stableWindows = successStreak.incrementAndGet();
-        maxInFlightFlushes.set(stableWindows >= 2
-                ? HEADROOM_IN_FLIGHT_FLUSHES
-                : DEFAULT_IN_FLIGHT_FLUSHES);
+        // A partial failure can reduce only the byte budget. Keep any earned flush capacity.
+        if (stableWindows == 1) {
+            maxInFlightFlushes.compareAndSet(INITIAL_IN_FLIGHT_FLUSHES, DEFAULT_IN_FLIGHT_FLUSHES);
+        } else {
+            maxInFlightFlushes.compareAndSet(DEFAULT_IN_FLIGHT_FLUSHES, HEADROOM_IN_FLIGHT_FLUSHES);
+        }
         long prev = budgetBytes.get();
         if (bulkBytes > 0L) {
             lastKnownGoodBytes.updateAndGet(known -> Math.max(known, Math.min(ADAPTIVE_MAX_BYTES, bulkBytes)));
