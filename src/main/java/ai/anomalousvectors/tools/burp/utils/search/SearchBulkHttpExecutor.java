@@ -19,6 +19,7 @@ import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.concurrent.BulkHttpTiming;
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -127,7 +128,6 @@ final class SearchBulkHttpExecutor {
     private static <T> T executeCapturedBulkPost(
             SearchConnectionSettings settings, String indexName, byte[] body, int responseLimit,
             BulkResponseHandler<T> handler) throws IOException {
-        String baseUrl = settings.baseUrl();
         byte[] ndjson = body == null ? new byte[0] : body;
         BulkHttpTiming timing = new BulkHttpTiming();
         long permitStart = System.nanoTime();
@@ -138,37 +138,55 @@ final class SearchBulkHttpExecutor {
             if (ndjson.length > liveBudget) {
                 throw new LiveBudgetChangedException(ndjson.length, liveBudget);
             }
-            SearchAuth auth = settings.auth();
             String path = SearchClassicHttpSupport.bulkPathForIndex(indexName);
-            if (auth.mode() == SearchAuth.Mode.CERTIFICATE) {
-                return executeCertificateBulkPost(settings, indexName, path, ndjson, responseLimit, handler, timing);
+            T result = settings.auth().mode() == SearchAuth.Mode.CERTIFICATE
+                    ? executeCertificateBulkPost(settings, indexName, path, ndjson, responseLimit, handler, timing)
+                    : executeClassicBulkPost(settings, indexName, path, ndjson, handler, timing);
+            if (fullyAcknowledged(result) && !RuntimeConfig.indexNameForKey("exporter").equals(indexName)) {
+                permit.acknowledge();
             }
-            HttpHost host = SearchClassicHttpSupport.hostForBaseUrl(baseUrl);
-            HttpPost post = new HttpPost(path);
-            post.setEntity(new ByteArrayEntity(ndjson, ContentType.create("application/x-ndjson")));
-            auth.applyTo(post);
-            if (settings.signed()) {
-                AmazonOpenSearchSigV4.sign(post, "POST", settings, path, ndjson);
-            }
-            CloseableHttpClient client = SearchConnector.getClassicHttpClient(settings);
-            long requestId = beginRequest(
-                    indexName,
-                    path,
-                    ndjson.length,
-                    settings,
-                    String.valueOf(SearchConnector.CLASSIC_BULK_RESPONSE_TIMEOUT.toMilliseconds()));
-            long startedNanos = System.nanoTime();
-            try {
-                return client.execute(host, post, response -> {
-                    noteResponse(settings.destination(), requestId, indexName, path, ndjson.length,
-                            response, startedNanos, timing);
-                    return handler.handleResponse(response, requestId);
-                });
-            } catch (IOException | RuntimeException e) {
-                throw transportFailure(requestId, indexName, path, ndjson.length, startedNanos, e);
-            } finally {
-                timing.recordHttp(ndjson.length, System.nanoTime() - startedNanos);
-            }
+            return result;
+        }
+    }
+
+    /** A successful HTTP status alone cannot establish that every bulk item was accepted. */
+    static boolean fullyAcknowledged(Object result) {
+        return switch (result) {
+            case SearchClientWrapper.BulkResult prepared ->
+                    prepared.successCount() > 0 && prepared.breakdown().failed() == 0;
+            case ChunkedBulkSender.Result live -> live.isFullSuccess() && live.breakdown.failed() == 0;
+            case null, default -> false;
+        };
+    }
+
+    private static <T> T executeClassicBulkPost(
+            SearchConnectionSettings settings, String indexName, String path, byte[] ndjson,
+            BulkResponseHandler<T> handler, BulkHttpTiming timing) throws IOException {
+        HttpHost host = SearchClassicHttpSupport.hostForBaseUrl(settings.baseUrl());
+        HttpPost post = new HttpPost(path);
+        post.setEntity(new ByteArrayEntity(ndjson, ContentType.create("application/x-ndjson")));
+        settings.auth().applyTo(post);
+        if (settings.signed()) {
+            AmazonOpenSearchSigV4.sign(post, "POST", settings, path, ndjson);
+        }
+        CloseableHttpClient client = SearchConnector.getClassicHttpClient(settings);
+        long requestId = beginRequest(
+                indexName,
+                path,
+                ndjson.length,
+                settings,
+                String.valueOf(SearchConnector.CLASSIC_BULK_RESPONSE_TIMEOUT.toMilliseconds()));
+        long startedNanos = System.nanoTime();
+        try {
+            return client.execute(host, post, response -> {
+                noteResponse(settings.destination(), requestId, indexName, path, ndjson.length,
+                        response, startedNanos, timing);
+                return handler.handleResponse(response, requestId);
+            });
+        } catch (IOException | RuntimeException e) {
+            throw transportFailure(requestId, indexName, path, ndjson.length, startedNanos, e);
+        } finally {
+            timing.recordHttp(ndjson.length, System.nanoTime() - startedNanos);
         }
     }
 

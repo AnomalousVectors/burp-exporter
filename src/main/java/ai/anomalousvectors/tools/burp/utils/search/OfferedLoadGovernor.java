@@ -15,7 +15,8 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
  * Reservations use monotonic time, so wall-clock changes cannot create bursts. Hard destination
  * pressure halves the offered rate down to a bounded floor and immediately serializes requests.
  * Recovery is deliberately slower: full payload successes must be spaced, and capacity grows only
- * after elapsed stable windows rather than once per successful request. At the rate ceiling,
+ * after elapsed stable windows. Sustained demand and spare request capacity permit faster
+ * growth. Above eight MiB per second each increase requires fresh evidence. At a rate ceiling,
  * eligible payload successes can still earn windows for payload and flush recovery.</p>
  *
  * <p>Thread-safe. Waiting is cooperative: interruption, force-stop, or export Stop bypasses any
@@ -28,7 +29,7 @@ public final class OfferedLoadGovernor {
     /** Lowest offered rate retained after repeated hard pressure. */
     public static final long MIN_BYTES_PER_SECOND = 256L * 1024L;
     /** Upper bound reached only after sustained stable operation. */
-    public static final long MAX_BYTES_PER_SECOND = 8L * 1024L * 1024L;
+    public static final long MAX_BYTES_PER_SECOND = 24L * 1024L * 1024L;
     /** Full payload successes required to recover from pressure or Soft Outage. */
     public static final int RECOVERY_SUCCESS_STREAK = 8;
 
@@ -55,14 +56,24 @@ public final class OfferedLoadGovernor {
      */
     static final class Permit implements AutoCloseable {
         private final OfferedLoadGovernor owner;
-        private final boolean counted;
+        private final long bodyBytes;
         private final long epoch;
+        private final long window;
+        private final long admittedNanos;
         private boolean closed;
+        private boolean acknowledged;
 
-        private Permit(OfferedLoadGovernor owner, boolean counted, long epoch) {
+        private Permit(OfferedLoadGovernor owner, long bodyBytes, long epoch, long window, long admittedNanos) {
             this.owner = owner;
-            this.counted = counted;
+            this.bodyBytes = bodyBytes;
             this.epoch = epoch;
+            this.window = window;
+            this.admittedNanos = admittedNanos;
+        }
+
+        /** Records one fully acknowledged payload, excluding pacing and cooldown waits. */
+        void acknowledge() {
+            acknowledged = ExportRunContext.allowsRunMutation();
         }
 
         /**
@@ -72,7 +83,9 @@ public final class OfferedLoadGovernor {
         public void close() {
             if (!closed) {
                 closed = true;
-                owner.release(counted, epoch);
+                if (bodyBytes >= 0L) {
+                    owner.release(this);
+                }
             }
         }
     }
@@ -111,6 +124,7 @@ public final class OfferedLoadGovernor {
     private long stableSinceNanos;
     private long lastGrowthNanos;
     private long growthGeneration;
+    private BulkGrowthPolicy growth;
     private boolean pressureActive;
     private long epoch;
 
@@ -149,7 +163,7 @@ public final class OfferedLoadGovernor {
 
     static Permit acquire(long bytes) {
         if (!ExportRunContext.allowsRunMutation()) {
-            return new Permit(shared, false, shared.epochValue());
+            return new Permit(shared, -1, 0L, 0L, 0L);
         }
         return shared.acquirePermit(bytes);
     }
@@ -220,7 +234,9 @@ public final class OfferedLoadGovernor {
      * invoke this before new sender work begins.</p>
      */
     public static void resetForStart() {
-        shared.resetState(shared.nanoTime.getAsLong());
+        shared.resetState(shared.nanoTime.getAsLong(), SearchDeployment.isServerless(
+                RuntimeConfig.searchDestinationKind(), RuntimeConfig.searchBaseUrl(),
+                RuntimeConfig.searchDeploymentType()));
     }
 
     /**
@@ -242,22 +258,23 @@ public final class OfferedLoadGovernor {
         long normalizedBytes = Math.max(1L, bytes);
         while (true) {
             if (stopRequested.getAsBoolean() || Thread.currentThread().isInterrupted()) {
-                return new Permit(this, false, epochValue());
+                return new Permit(this, -1, 0L, 0L, 0L);
             }
             long waitNanos;
             synchronized (monitor) {
                 long now = nanoTime.getAsLong();
                 long pacingDelay = Math.max(0L, nextStartNanos - now);
                 long cooldownDelay = Math.max(0L, externalDelayNanos.getAsLong());
-                if (inFlight < maxInFlight && pacingDelay == 0L && cooldownDelay == 0L) {
+                int slots = availableRequestLimit();
+                if (inFlight < slots && pacingDelay == 0L && cooldownDelay == 0L) {
                     inFlight++;
                     long byteSpacing = saturatedMultiplyDivide(
                             normalizedBytes, TimeUnit.SECONDS.toNanos(1L), bytesPerSecond);
                     long spacing = Math.max(MIN_REQUEST_SPACING_NANOS, byteSpacing);
                     nextStartNanos = saturatedAdd(now, spacing);
-                    return new Permit(this, true, epoch);
+                    return new Permit(this, Math.max(0L, bytes), epoch, growth.window(), now);
                 }
-                if (inFlight >= maxInFlight) {
+                if (inFlight >= slots) {
                     waitNanos = MAX_PARK_SLICE_NANOS;
                 } else {
                     waitNanos = Math.max(pacingDelay, cooldownDelay);
@@ -285,27 +302,31 @@ public final class OfferedLoadGovernor {
             boolean recoveryQualified =
                     recoveryEligible && pressureEpoch && recoveryStreak >= RECOVERY_SUCCESS_STREAK;
             if (pressureEpoch) {
+                growth.clearSamples();
                 stableSinceNanos = -1L;
                 lastGrowthNanos = -1L;
                 return new SuccessObservation(recoveryQualified, growthGeneration);
             }
             if (stableSinceNanos < 0L) {
+                growth.clearSamples();
                 stableSinceNanos = now;
                 lastGrowthNanos = now;
                 return new SuccessObservation(recoveryQualified, growthGeneration);
             }
-            if (now - lastGrowthNanos >= STABLE_GROWTH_WINDOW_NANOS) {
-                long previous = bytesPerSecond;
-                long increase = Math.max(1L, previous / 10L);
-                bytesPerSecond = Math.min(MAX_BYTES_PER_SECOND, previous + increase);
-                // At the rate ceiling, exporter retries must leave the window for a payload.
-                if (bytesPerSecond != previous || (recoveryEligible && BulkByteBudget.needsCeilingRecovery())) {
+            long elapsed = now - lastGrowthNanos;
+            long previous = bytesPerSecond;
+            bytesPerSecond = growth.nextRate(now, elapsed, previous, recoveryEligible);
+            // At any ceiling, exporter retries must leave the window for a payload.
+            boolean payloadWindow = recoveryEligible || previous < BulkGrowthPolicy.CONSERVATIVE_CEILING;
+            if (bytesPerSecond != previous || (payloadWindow && elapsed >= STABLE_GROWTH_WINDOW_NANOS)) {
+                if (bytesPerSecond != previous || BulkByteBudget.needsCeilingRecovery()) {
                     growthGeneration++;
-                    lastGrowthNanos = now;
                 }
-                if (bytesPerSecond != previous && maxInFlight < 2) {
+                if (bytesPerSecond != previous) {
                     maxInFlight = 2;
                 }
+                growth.clearSamples();
+                lastGrowthNanos = now;
             }
             return new SuccessObservation(recoveryQualified, growthGeneration);
         }
@@ -313,6 +334,7 @@ public final class OfferedLoadGovernor {
 
     void observePartialOrFailure() {
         synchronized (monitor) {
+            growth.clearSamples();
             recoveryStreak = 0;
             lastRecoverySuccessNanos = -1L;
             stableSinceNanos = -1L;
@@ -322,6 +344,7 @@ public final class OfferedLoadGovernor {
 
     void observeHardPressure() {
         synchronized (monitor) {
+            growth.pressure(nanoTime.getAsLong(), bytesPerSecond, true, pressureActive);
             bytesPerSecond = Math.max(MIN_BYTES_PER_SECOND, bytesPerSecond / 2L);
             maxInFlight = 1;
             pressureActive = true;
@@ -334,6 +357,7 @@ public final class OfferedLoadGovernor {
 
     void observeMildPressure() {
         synchronized (monitor) {
+            growth.pressure(nanoTime.getAsLong(), bytesPerSecond, false, pressureActive);
             pressureActive = true;
             recoveryStreak = 0;
             lastRecoverySuccessNanos = -1L;
@@ -351,6 +375,7 @@ public final class OfferedLoadGovernor {
 
     void completeStableRecovery() {
         synchronized (monitor) {
+            growth.clearSamples();
             pressureActive = false;
             recoveryStreak = 0;
             lastRecoverySuccessNanos = -1L;
@@ -359,16 +384,16 @@ public final class OfferedLoadGovernor {
         }
     }
 
-    private void release(boolean counted, long permitEpoch) {
-        if (!counted) {
-            return;
-        }
+    private void release(Permit permit) {
         synchronized (monitor) {
-            if (permitEpoch != epoch) {
+            if (permit.epoch != epoch) {
                 return;
             }
             if (inFlight > 0) {
                 inFlight--;
+            }
+            if (permit.acknowledged && !pressureActive && !stopRequested.getAsBoolean()) {
+                growth.acknowledge(permit.window, permit.bodyBytes, nanoTime.getAsLong() - permit.admittedNanos);
             }
             monitor.notifyAll();
         }
@@ -382,8 +407,12 @@ public final class OfferedLoadGovernor {
 
     int maxInFlightValue() {
         synchronized (monitor) {
-            return maxInFlight;
+            return availableRequestLimit();
         }
+    }
+
+    private int availableRequestLimit() {
+        return growth.awaitingFirstSuccess() ? 1 : maxInFlight;
     }
 
     int recoveryStreakValue() {
@@ -420,15 +449,14 @@ public final class OfferedLoadGovernor {
         }
     }
 
-    private long epochValue() {
-        synchronized (monitor) {
-            return epoch;
-        }
+    void resetState(long now) {
+        resetState(now, false);
     }
 
-    void resetState(long now) {
+    void resetState(long now, boolean serverless) {
         synchronized (monitor) {
             epoch++;
+            growth = new BulkGrowthPolicy(serverless);
             bytesPerSecond = INITIAL_BYTES_PER_SECOND;
             maxInFlight = 1;
             inFlight = 0;

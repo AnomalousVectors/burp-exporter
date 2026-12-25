@@ -30,6 +30,23 @@ public final class SearchDeployment {
         throw new AssertionError("No instances");
     }
 
+    /** Resolves the configured deployment first, using endpoint hints only in automatic mode. */
+    static boolean isServerless(
+            ConfigState.SearchDestination destination,
+            String baseUrl,
+            String deploymentType) {
+        if (destination == null || destination == ConfigState.SearchDestination.OPEN_SEARCH) {
+            return false;
+        }
+        String deployment = ConfigState.normalizeDeploymentType(deploymentType);
+        if (ConfigState.DEPLOYMENT_AUTO.equals(deployment)) {
+            deployment = destination == ConfigState.SearchDestination.OPEN_SEARCH_AMAZON
+                    ? detectAmazonOpenSearchDeploymentType(baseUrl)
+                    : detectElasticsearchDeploymentType(baseUrl);
+        }
+        return ConfigState.DEPLOYMENT_SERVERLESS.equals(deployment);
+    }
+
     /**
      * Returns the detected Amazon OpenSearch deployment type.
      *

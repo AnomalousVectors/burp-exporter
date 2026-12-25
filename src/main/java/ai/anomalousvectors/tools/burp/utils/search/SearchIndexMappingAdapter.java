@@ -41,7 +41,7 @@ public final class SearchIndexMappingAdapter {
             ConfigState.SearchDestination destination,
             String baseUrl,
             String deploymentType) {
-        if (!isServerless(destination, baseUrl, deploymentType)) {
+        if (!SearchDeployment.isServerless(destination, baseUrl, deploymentType)) {
             return mappingJson;
         }
         try {
@@ -61,21 +61,5 @@ public final class SearchIndexMappingAdapter {
             throw new IllegalArgumentException(
                     "Mapping JSON could not be adapted for Serverless.", e);
         }
-    }
-
-    private static boolean isServerless(
-            ConfigState.SearchDestination destination,
-            String baseUrl,
-            String deploymentType) {
-        if (destination == null || destination == ConfigState.SearchDestination.OPEN_SEARCH) {
-            return false;
-        }
-        String deployment = ConfigState.normalizeDeploymentType(deploymentType);
-        if (ConfigState.DEPLOYMENT_AUTO.equals(deployment)) {
-            deployment = destination == ConfigState.SearchDestination.OPEN_SEARCH_AMAZON
-                    ? SearchDeployment.detectAmazonOpenSearchDeploymentType(baseUrl)
-                    : SearchDeployment.detectElasticsearchDeploymentType(baseUrl);
-        }
-        return ConfigState.DEPLOYMENT_SERVERLESS.equals(deployment);
     }
 }

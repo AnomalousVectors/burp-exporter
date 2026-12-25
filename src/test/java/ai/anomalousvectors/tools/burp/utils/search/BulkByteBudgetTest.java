@@ -260,14 +260,14 @@ class BulkByteBudgetTest {
             warmToCeiling();
             BulkRateLimitBackoff.noteRateLimited(429, null, "traffic", "Prepared bulk");
             assertThat(OfferedLoadGovernor.currentBytesPerSecond())
-                    .isEqualTo(OfferedLoadGovernor.MAX_BYTES_PER_SECOND / 2L);
+                    .isEqualTo(BulkGrowthPolicy.CONSERVATIVE_CEILING / 2L);
             assertThat(OfferedLoadGovernor.currentMaxInFlight()).isEqualTo(1);
             spacedSuccesses(OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK);
             assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(BulkByteBudget.ADAPTIVE_MIN_BYTES);
             assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(1);
-            stablePayloadWindows(8);
+            loadedWindows(8);
             assertThat(OfferedLoadGovernor.currentBytesPerSecond())
-                    .isEqualTo(OfferedLoadGovernor.MAX_BYTES_PER_SECOND);
+                    .isEqualTo(BulkGrowthPolicy.CONSERVATIVE_CEILING);
             long atRateCeiling = BulkByteBudget.currentMaxBytes();
             assertThat(atRateCeiling).isLessThan(BulkByteBudget.ADAPTIVE_MAX_BYTES);
             stablePayloadWindows(1);
@@ -439,12 +439,26 @@ class BulkByteBudgetTest {
     private void warmToCeiling() {
         BulkRateLimitBackoff.resetForStart();
         payloadSuccess();
-        stablePayloadWindows(22);
+        loadedWindows(22);
         assertAtCeiling();
     }
 
+    private void loadedWindows(int count) {
+        for (int window = 0; window < count; window++) {
+            long end = nowNanos.get() + OfferedLoadGovernor.STABLE_GROWTH_WINDOW_NANOS;
+            long bytes = Math.min(BulkByteBudget.currentMaxBytes(), OfferedLoadGovernor.currentBytesPerSecond() / 5);
+            while (nowNanos.get() < end) {
+                try (OfferedLoadGovernor.Permit permit = OfferedLoadGovernor.acquire(bytes)) {
+                    nowNanos.addAndGet(20_000_000L);
+                    permit.acknowledge();
+                }
+            }
+            payloadSuccess();
+        }
+    }
+
     private static void assertAtCeiling() {
-        assertThat(OfferedLoadGovernor.currentBytesPerSecond()).isEqualTo(OfferedLoadGovernor.MAX_BYTES_PER_SECOND);
+        assertThat(OfferedLoadGovernor.currentBytesPerSecond()).isEqualTo(BulkGrowthPolicy.CONSERVATIVE_CEILING);
         assertThat(OfferedLoadGovernor.currentMaxInFlight()).isEqualTo(2);
         assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(BulkByteBudget.ADAPTIVE_MAX_BYTES);
         assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(3);
