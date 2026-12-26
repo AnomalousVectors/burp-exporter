@@ -36,6 +36,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.table.DefaultTableModel;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import org.jfree.chart.ChartPanel;
 import org.jfree.chart.JFreeChart;
 import org.jfree.chart.axis.DateAxis;
@@ -69,27 +70,27 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 class StatsPanelTest {
 
     @Test
-    void smoothRanges_coverActualRendererOvershootAcrossBothSinksAndHeap() {
+    void chartStyles_shareTheMeasuredRangeWithoutClippingSmoothPeaksAcrossBothSinksAndHeap() {
         onEdt(() -> {
             StatsPanel panel = new StatsPanel();
-            Reflect.set(panel, "chartStyleIndex", 1);
             for (String chartField : List.of("docsChart", "kibChart", "fileDocsChart", "fileKibChart", "memoryChart")) {
                 JFreeChart chart = (JFreeChart) get(panel, chartField);
-                seedChart(chart, new long[] { 0, 3, 300, 303 }, new double[] { 0, 10, 0, 0 });
+                seedChart(chart, new long[] { 0, 3, 300, 303 }, new double[] { 0, 9, 0, 0 });
+                NumberAxis axis = (NumberAxis) chart.getXYPlot().getRangeAxis();
+                for (int style : List.of(0, 1, 2, 1)) {
+                    Reflect.set(panel, "chartStyleIndex", style);
+                    call(panel, "applyChartStyles");
+                    chart.createBufferedImage(600, 180);
+                    assertThat(axis.getUpperBound()).as("%s style %d", chartField, style).isEqualTo(10.0);
+                    assertThat(axis.getTickUnit().getSize()).isEqualTo(5.0);
+                }
+                assertThat(chart.getXYPlot().getRenderer()).isInstanceOf(StatsSplineRenderer.class);
                 RecordingSplineRenderer renderer = new RecordingSplineRenderer();
                 chart.getXYPlot().setRenderer(renderer);
-                NumberAxis axis = (NumberAxis) chart.getXYPlot().getRangeAxis();
-
-                // The previous sample-only bound clips the actual library-generated path.
-                axis.setRange(0.0, 15.0);
                 chart.createBufferedImage(600, 180);
-                assertThat(renderer.pathTop).as("old bound clips %s", chartField).isLessThan(renderer.dataTop);
-
-                call(panel, "refreshChartRangeAxes");
-                chart.createBufferedImage(600, 180);
-                assertThat(axis.getUpperBound()).as(chartField).isGreaterThan(152.0);
-                assertThat(renderer.pathTop).as("visible spline fits %s", chartField)
-                        .isGreaterThan(renderer.dataTop + 2.0);
+                assertThat(renderer.pathTop).as("visible peak %s", chartField)
+                        .isCloseTo(renderer.dataTop + renderer.dataHeight * 0.1, within(0.01));
+                assertThat(renderer.pathBottom).isLessThanOrEqualTo(renderer.dataTop + renderer.dataHeight + 0.01);
             }
         });
     }
@@ -104,7 +105,7 @@ class StatsPanelTest {
                     JFreeChart chart = (JFreeChart) get(panel, chartField);
                     boolean docs = chartField.equals("docsChart") || chartField.equals("fileDocsChart");
                     double divisor = docs ? 1.0 : 1024.0;
-                    seedChart(chart, new long[] { 0, 3, 6 }, new double[] { 6 * divisor, 6 * divisor, 6 * divisor });
+                    seedChart(chart, new long[] { 0, 3, 6 }, new double[] { 9 * divisor, 9 * divisor, 9 * divisor });
                     call(panel, "applyChartStyles");
                     NumberAxis axis = (NumberAxis) chart.getXYPlot().getRangeAxis();
                     chart.createBufferedImage(600, 180);
@@ -136,18 +137,12 @@ class StatsPanelTest {
             RecordingSplineRenderer renderer = new RecordingSplineRenderer();
             chart.getXYPlot().setRenderer(renderer);
             long base = 1_700_000_000_000L;
-            for (long[] window : List.of(new long[] { 0, 1 }, new long[] { 80, 120 }, new long[] { 290, 303 })) {
+            for (long[] window : List.of(new long[] { 0, 1, 4 }, new long[] { 80, 120, 10 }, new long[] { 290, 303, 2 })) {
                 chart.getXYPlot().getDomainAxis().setRange(base + window[0] * 1000L, base + window[1] * 1000L);
                 call(panel, "refreshChartRangeAxes");
                 chart.createBufferedImage(600, 180);
-                assertThat(renderer.pathTop).isGreaterThan(renderer.dataTop + 2.0);
-                if (window[0] == 80) {
-                    assertThat(chart.getXYPlot().getRangeAxis().getUpperBound()).isGreaterThan(152.0);
-                } else if (window[0] == 0) {
-                    assertThat(chart.getXYPlot().getRangeAxis().getUpperBound()).isLessThan(20.0);
-                } else {
-                    assertThat(chart.getXYPlot().getRangeAxis().getUpperBound()).isLessThan(50.0);
-                }
+                assertThat(renderer.pathTop).isBetween(renderer.dataTop + 2.0, renderer.dataTop + renderer.dataHeight);
+                assertThat(chart.getXYPlot().getRangeAxis().getUpperBound()).isEqualTo((double) window[2]);
             }
         });
     }
@@ -164,16 +159,18 @@ class StatsPanelTest {
         chart.getXYPlot().getDomainAxis().setRange(baseMs, baseMs + seconds[seconds.length - 1] * 1000L);
     }
 
-    /** Records the real library path before the plot clips it; no spline formula is copied into this oracle. */
-    private static final class RecordingSplineRenderer extends XYSplineRenderer {
+    /** Records the renderer's path before plot clipping, independently of its interpolation. */
+    private static final class RecordingSplineRenderer extends StatsSplineRenderer {
         @Serial private static final long serialVersionUID = 1L;
         private double dataTop;
+        private double dataHeight;
         private double dataLeft;
         private double dataRight;
         private double pathTop;
+        private double pathBottom;
 
         private RecordingSplineRenderer() {
-            super(12, FillType.TO_LOWER_BOUND);
+            super(12);
         }
 
         /** Starts a fresh path observation for each chart paint. */
@@ -181,9 +178,11 @@ class StatsPanelTest {
         public XYItemRendererState initialise(
                 Graphics2D graphics, Rectangle2D area, XYPlot plot, XYDataset data, PlotRenderingInfo info) {
             dataTop = area.getMinY();
+            dataHeight = area.getHeight();
             dataLeft = area.getMinX();
             dataRight = area.getMaxX();
             pathTop = Double.POSITIVE_INFINITY;
+            pathBottom = Double.NEGATIVE_INFINITY;
             return super.initialise(graphics, area, plot, data, info);
         }
 
@@ -209,6 +208,7 @@ class StatsPanelTest {
                 }
                 if (point[0] >= dataLeft && point[0] <= dataRight) {
                     pathTop = Math.min(pathTop, point[1]);
+                    pathBottom = Math.max(pathBottom, point[1]);
                 }
                 lastX = point[0];
                 lastY = point[1];

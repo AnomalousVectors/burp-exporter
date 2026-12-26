@@ -17,37 +17,36 @@ class StatsChartBoundsTest {
     @Test
     void linearBounds_includeCrossingSegmentsButExcludeInvisibleOldPeaks() {
         TimeSeriesCollection dataset = dataset(new long[] { 0, 30, 60 }, new double[] { 400, 55, 0 });
-        assertThat(maximum(dataset, 0, 40, false)).isEqualTo(400.0);
-        assertThat(maximum(dataset, 20, 40, false)).isCloseTo(170.0, within(1e-8));
-        assertThat(maximum(dataset, 35, 40, false)).isCloseTo(55.0 * 25.0 / 30.0, within(1e-8));
-        assertThat(maximum(dataset, 90, 120, false)).isZero();
+        assertThat(maximum(dataset, 0, 40)).isEqualTo(400.0);
+        assertThat(maximum(dataset, 20, 40)).isCloseTo(170.0, within(1e-8));
+        assertThat(maximum(dataset, 35, 40)).isCloseTo(55.0 * 25.0 / 30.0, within(1e-8));
+        assertThat(maximum(dataset, 90, 120)).isZero();
     }
 
     @Test
-    void smoothBounds_coverIrregularGapOvershootAndClipToTheVisibleWindow() {
+    void irregularGaps_keepTheMeasuredPeakAndClipToTheVisibleWindow() {
         TimeSeriesCollection dataset = dataset(new long[] { 0, 3, 300, 303 }, new double[] { 0, 10, 0, 0 });
-        assertThat(maximum(dataset, 0, 303, false)).isEqualTo(10.0);
-        assertThat(maximum(dataset, 0, 303, true)).isBetween(152.0, 153.0);
-        assertThat(maximum(dataset, 0, 1, true)).isBetween(3.0, 4.0);
-        // At the right edge, a sampled chord sits above the underlying cubic.
-        assertThat(maximum(dataset, 290, 303, true)).isCloseTo(2.7808041395, within(1e-6));
+        assertThat(maximum(dataset, 0, 303)).isEqualTo(10.0);
+        assertThat(maximum(dataset, 0, 1)).isCloseTo(10.0 / 3.0, within(1e-8));
+        assertThat(maximum(dataset, 290, 303)).isCloseTo(100.0 / 297.0, within(1e-8));
     }
 
     @Test
-    void smoothBounds_includeAnInteriorPeakEvenWithNoSampleInsideTheWindow() {
+    void bounds_includeCrossingsEvenWithNoSampleInsideTheWindow() {
         TimeSeriesCollection dataset = dataset(new long[] { 0, 3, 300, 303 }, new double[] { 0, 10, 0, 0 });
-        assertThat(maximum(dataset, 80, 120, true)).isCloseTo(maximum(dataset, 0, 303, true), within(1e-8));
+        assertThat(maximum(dataset, 80, 120)).isCloseTo(2200.0 / 297.0, within(1e-8));
+        assertThat(maximum(dataset, 80, 80)).isCloseTo(2200.0 / 297.0, within(1e-8));
     }
 
     @Test
-    void smoothBounds_handleZeroOneTwoAndConstantSamples() {
-        assertThat(maximum(new TimeSeriesCollection(), 0, 30, true)).isZero();
+    void bounds_handleZeroOneTwoAndConstantSamples() {
+        assertThat(maximum(new TimeSeriesCollection(), 0, 30)).isZero();
         TimeSeriesCollection single = dataset(new long[] { 0 }, new double[] { 7 });
-        assertThat(maximum(single, 0, 30, true)).isEqualTo(7.0);
-        assertThat(maximum(single, 1, 30, true)).isZero();
-        assertThat(maximum(dataset(new long[] { 0, 30 }, new double[] { 5, 10 }), 10, 20, true))
+        assertThat(maximum(single, 0, 30)).isEqualTo(7.0);
+        assertThat(maximum(single, 1, 30)).isZero();
+        assertThat(maximum(dataset(new long[] { 0, 30 }, new double[] { 5, 10 }), 10, 20))
                 .isCloseTo(25.0 / 3.0, within(1e-8));
-        assertThat(maximum(dataset(new long[] { 0, 3, 300, 303 }, new double[] { 7, 7, 7, 7 }), 1, 302, true))
+        assertThat(maximum(dataset(new long[] { 0, 3, 300, 303 }, new double[] { 7, 7, 7, 7 }), 1, 302))
                 .isEqualTo(7.0);
     }
 
@@ -61,13 +60,12 @@ class StatsChartBoundsTest {
         larger.add(new Millisecond(new Date(BASE_MS + 25_000L)), Double.POSITIVE_INFINITY);
         larger.add(new Millisecond(new Date(BASE_MS + 30_000L)), 8.0);
         dataset.addSeries(larger);
-        assertThat(maximum(dataset, 0, 30, true)).isEqualTo(8.0);
-        assertThat(maximum(dataset, 0, 30, false)).isEqualTo(8.0);
+        assertThat(maximum(dataset, 0, 30)).isEqualTo(8.0);
     }
 
-    private static double maximum(TimeSeriesCollection dataset, long fromSeconds, long toSeconds, boolean smooth) {
+    private static double maximum(TimeSeriesCollection dataset, long fromSeconds, long toSeconds) {
         return StatsChartBounds.maximum(
-                dataset, BASE_MS + fromSeconds * 1000L, BASE_MS + toSeconds * 1000L, smooth ? 12 : 1);
+                dataset, BASE_MS + fromSeconds * 1000L, BASE_MS + toSeconds * 1000L);
     }
 
     private static TimeSeriesCollection dataset(long[] seconds, double[] values) {

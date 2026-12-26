@@ -58,7 +58,7 @@ class ConfigPanelRepeaterTabsHeadlessTest {
         assertThat(icon.getToolTipText()).contains("temporarily controls Burp's UI to walk the Repeater tabs");
         assertThat(icon.getToolTipText()).contains("restored on a best-effort basis");
         assertThat(icon.getToolTipText()).doesNotContain("frozen", "unresponsive");
-        assertThat(icon.getToolTipText()).contains("10-30 seconds");
+        assertThat(icon.getToolTipText()).contains("five seconds");
         assertThat(icon.getToolTipText()).contains("One startup pass runs normally");
         assertThat(icon.getToolTipText()).contains("at most one retry");
         assertThat(icon.getToolTipText()).doesNotContain("walk runs twice");

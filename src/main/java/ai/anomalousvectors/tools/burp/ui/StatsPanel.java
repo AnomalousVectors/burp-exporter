@@ -117,11 +117,7 @@ public final class StatsPanel extends JPanel {
      * faceted straight segments between 3 s samples.
      */
     private static final int SMOOTH_SPLINE_PRECISION = 12;
-    /**
-     * Visual padding above the visible spline maximum, not an estimate of spline overshoot.
-     */
-    private static final double SPLINE_RANGE_HEADROOM_MULTIPLIER = 1.22;
-    private static final double LINE_RANGE_HEADROOM_MULTIPLIER = 1.08;
+    private static final double RANGE_HEADROOM_MULTIPLIER = 1.08;
     /** Range max is computed explicitly; do not add JFreeChart margin on top. */
     private static final double RANGE_AXIS_UPPER_MARGIN = 0.0;
     /** {@link ExportStats#getIndexKeys()} order: traffic is series 0, sitemap is series 3. */
@@ -2725,10 +2721,6 @@ public final class StatsPanel extends JPanel {
             renderer.setSeriesShapesVisible(i, seriesShapesVisible(styleIndex));
             renderer.setSeriesShapesFilled(i, seriesShapesFilled(styleIndex));
         }
-        if (chartStyleIndex == 1) {
-            XYSplineRenderer slickRenderer = (XYSplineRenderer) renderer;
-            slickRenderer.setFillType(XYSplineRenderer.FillType.TO_LOWER_BOUND);
-        }
         plot.setDataset(1, null);
         plot.setRenderer(1, null);
     }
@@ -2754,10 +2746,6 @@ public final class StatsPanel extends JPanel {
             renderer.setSeriesShapesVisible(i, seriesShapesVisible(i));
             renderer.setSeriesShapesFilled(i, seriesShapesFilled(i));
         }
-        if (chartStyleIndex == 1) {
-            XYSplineRenderer slickRenderer = (XYSplineRenderer) renderer;
-            slickRenderer.setFillType(XYSplineRenderer.FillType.TO_LOWER_BOUND);
-        }
         plot.setDataset(1, null);
         plot.setRenderer(1, null);
     }
@@ -2765,11 +2753,10 @@ public final class StatsPanel extends JPanel {
     private XYLineAndShapeRenderer rendererForStyle(JFreeChart chart) {
         XYPlot plot = chart.getXYPlot();
         if (chartStyleIndex == 1) {
-            if (plot.getRenderer() instanceof XYSplineRenderer splineRenderer) {
-                splineRenderer.setPrecision(SMOOTH_SPLINE_PRECISION);
+            if (plot.getRenderer() instanceof StatsSplineRenderer splineRenderer) {
                 return splineRenderer;
             }
-            XYSplineRenderer splineRenderer = new XYSplineRenderer(SMOOTH_SPLINE_PRECISION);
+            StatsSplineRenderer splineRenderer = new StatsSplineRenderer(SMOOTH_SPLINE_PRECISION);
             plot.setRenderer(splineRenderer);
             return splineRenderer;
         }
@@ -3147,55 +3134,46 @@ public final class StatsPanel extends JPanel {
         applyScaledMemoryRange(memoryChart, memoryDataset);
     }
 
-    private double rangeHeadroomMultiplier() {
-        return chartStyleIndex == 1 ? SPLINE_RANGE_HEADROOM_MULTIPLIER : LINE_RANGE_HEADROOM_MULTIPLIER;
+    private static double visibleMaximum(JFreeChart chart, TimeSeriesCollection dataset) {
+        long[] domainMs = chartDomainMillis(chart);
+        return StatsChartBounds.maximum(dataset, domainMs[0], domainMs[1]);
     }
 
     /**
      * Sets a non-negative Docs/sec range from the visible curve plus headroom and whole-unit ticks.
      */
-    private void applyDocsPerSecondRange(JFreeChart chart, TimeSeriesCollection dataset) {
+    private static void applyDocsPerSecondRange(JFreeChart chart, TimeSeriesCollection dataset) {
         NumberAxis axis = (NumberAxis) chart.getXYPlot().getRangeAxis();
-        long[] domainMs = chartDomainMillis(chart);
-        double max = StatsChartBounds.maximum(
-                dataset, domainMs[0], domainMs[1], chartStyleIndex == 1 ? SMOOTH_SPLINE_PRECISION : 1);
+        double max = visibleMaximum(chart, dataset);
         if (max <= 0.0) {
             resetThroughputAxisToIdleRange(axis, "Docs per second");
             return;
         }
-        double rangeUpper = StatsPanelFormatters.rangeCeiling(max, rangeHeadroomMultiplier());
+        double rangeUpper = StatsPanelFormatters.rangeCeiling(max, RANGE_HEADROOM_MULTIPLIER);
         axis.setAutoRange(false);
         axis.setRange(0.0, rangeUpper);
         axis.setStandardTickUnits(NumberAxis.createIntegerTickUnits());
         axis.setTickUnit(new NumberTickUnit(StatsPanelFormatters.integerDisplayTickStep(rangeUpper)));
     }
 
-    private void applyScaledByteRateRange(JFreeChart chart, TimeSeriesCollection dataset) {
+    private static void applyScaledByteRateRange(JFreeChart chart, TimeSeriesCollection dataset) {
         NumberAxis axis = (NumberAxis) chart.getXYPlot().getRangeAxis();
-        long[] domainMs = chartDomainMillis(chart);
-        double max = StatsChartBounds.maximum(
-                dataset, domainMs[0], domainMs[1], chartStyleIndex == 1 ? SMOOTH_SPLINE_PRECISION : 1);
-        double headroom = rangeHeadroomMultiplier();
+        double max = visibleMaximum(chart, dataset);
         if (max <= 0.0) {
             resetThroughputAxisToIdleRange(axis, "KiB per second");
             return;
         }
-        StatsPanelFormatters.ChartAxisScale scale = StatsPanelFormatters.chooseByteRateAxisScale(max, headroom);
-        applyScaledPositiveRange(axis, max, headroom, scale);
+        applyScaledPositiveRange(axis, max, StatsPanelFormatters.chooseByteRateAxisScale(max, RANGE_HEADROOM_MULTIPLIER));
     }
 
-    private void applyScaledMemoryRange(JFreeChart chart, TimeSeriesCollection dataset) {
+    private static void applyScaledMemoryRange(JFreeChart chart, TimeSeriesCollection dataset) {
         NumberAxis axis = (NumberAxis) chart.getXYPlot().getRangeAxis();
-        long[] domainMs = chartDomainMillis(chart);
-        double max = StatsChartBounds.maximum(
-                dataset, domainMs[0], domainMs[1], chartStyleIndex == 1 ? SMOOTH_SPLINE_PRECISION : 1);
-        double headroom = rangeHeadroomMultiplier();
+        double max = visibleMaximum(chart, dataset);
         if (max <= 0.0) {
             resetThroughputAxisToIdleRange(axis, "MiB");
             return;
         }
-        StatsPanelFormatters.ChartAxisScale scale = StatsPanelFormatters.chooseMemoryAxisScale(max, headroom);
-        applyScaledPositiveRange(axis, max, headroom, scale);
+        applyScaledPositiveRange(axis, max, StatsPanelFormatters.chooseMemoryAxisScale(max, RANGE_HEADROOM_MULTIPLIER));
     }
 
     /**
@@ -3216,9 +3194,8 @@ public final class StatsPanel extends JPanel {
     private static void applyScaledPositiveRange(
             NumberAxis axis,
             double maxInBaseUnits,
-            double headroomMultiplier,
             StatsPanelFormatters.ChartAxisScale scale) {
-        double rangeUpper = StatsPanelFormatters.rangeUpperInBaseUnits(maxInBaseUnits, headroomMultiplier, scale);
+        double rangeUpper = StatsPanelFormatters.rangeUpperInBaseUnits(maxInBaseUnits, RANGE_HEADROOM_MULTIPLIER, scale);
         double niceDisplayUpper = rangeUpper / scale.displayDivisor();
         double tickStepDisplay = StatsPanelFormatters.integerDisplayTickStep(niceDisplayUpper);
         axis.setLabel(scale.label());

@@ -3449,7 +3449,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 "What to expect:",
                 "&nbsp;&nbsp;- The extension temporarily controls Burp's UI to walk the Repeater tabs and capture their traffic",
                 "&nbsp;&nbsp;- Your previous tool, selected tab, and expanded/collapsed groups are restored on a best-effort basis",
-                "&nbsp;&nbsp;- A common duration is about 10-30 seconds; large tab sets can take longer"
+                "&nbsp;&nbsp;- A common duration is about five seconds; large tab sets can take longer"
         );
     }
 
