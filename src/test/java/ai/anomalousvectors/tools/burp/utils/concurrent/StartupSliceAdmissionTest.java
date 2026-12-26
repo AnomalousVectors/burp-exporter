@@ -4,18 +4,22 @@ import static ai.anomalousvectors.tools.burp.testutils.SnapshotExportEngineTestS
 import static ai.anomalousvectors.tools.burp.testutils.SnapshotExportEngineTestSupport.fileOnlyTrafficState;
 import static ai.anomalousvectors.tools.burp.testutils.SnapshotExportEngineTestSupport.preparedTrafficDoc;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -41,6 +45,59 @@ class StartupSliceAdmissionTest {
     void reset() {
         ExportReporterLifecycle.resetForTests();
         DiskSpaceGuard.resetForTests();
+    }
+
+    @Test
+    void completedFlushReleasesExclusiveAdmissionBeforeAnotherEmptyPoll() {
+        configure();
+        var token = RuntimeConfig.currentExportRunToken();
+        String index = IndexNaming.indexNameForShortName("traffic");
+        var observed = new AtomicInteger();
+        try (var flush = mockStatic(SnapshotFlushExecutor.class)) {
+            flush.when(() -> SnapshotFlushExecutor.beginRun(token)).thenReturn(true);
+            flush.when(() -> SnapshotFlushExecutor.supplyFlushAsync(eq(token), any()))
+                    .thenAnswer(call -> {
+                        Supplier<?> work = call.getArgument(1);
+                        return CompletableFuture.completedFuture(work.get());
+                    });
+            BulkHttpTiming.runStep(token, () -> {
+                var slice = SnapshotExportEngine.runStartupSlice(token, List.of(1, 2, 3), 2, 1_048_576L,
+                        10, null, null, "", index, "traffic",
+                        SnapshotExportEngine.ItemPreparer.estimated(item -> Long.MAX_VALUE, item -> {
+                            if (observed.get() != item - 1) throw new IllegalStateException("Early admission");
+                            return preparedTrafficDoc(index, item, 512L);
+                        }), (chunk, outcome, next) -> {
+                            assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isPositive();
+                            observed.incrementAndGet();
+                        });
+                assertThat(slice.result().success()).isEqualTo(3);
+                assertThat(observed).hasValue(3);
+                assertThat(BulkHttpTiming.summary())
+                        .contains("partialPolls=2 readyPolls=0 completedDuringPoll=0 finalChunkDocs=1");
+                assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+            });
+        }
+    }
+
+    @Test
+    void fileOnlySliceReportsEngineTimingWithoutTransportOrCrossRunLeakage() {
+        configure();
+        var token = RuntimeConfig.currentExportRunToken();
+        String index = IndexNaming.indexNameForShortName("traffic");
+        BulkHttpTiming.runStep(token, () -> {
+            var slice = SnapshotExportEngine.runStartupSlice(token, List.of(1), 1, 1_048_576L,
+                    10, null, null, "", index, "traffic", item -> preparedTrafficDoc(index, item, 512L), null);
+            assertThat(slice.result().success()).isOne();
+            assertThat(BulkHttpTiming.summary())
+                    .contains("prepareMs=" + slice.result().buildCpuMs(),
+                            "buildWallMs=" + slice.result().buildWallMs(), "chunks=1 partialPolls=0",
+                            "finalChunkDocs=1 drainMs=")
+                    .doesNotContain("httpRequests=", "permitWaitMs=");
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.setExportRunning(true);
+            assertThat(BulkHttpTiming.sliceTiming(RuntimeConfig.currentExportRunToken())).isNull();
+            assertThat(BulkHttpTiming.summary()).isEmpty();
+        });
     }
 
     @Test

@@ -385,7 +385,10 @@ public final class StartupSnapshotCoordinator {
      * cancels the completed slice's transport work. Null lanes and nonpositive item counts are
      * ignored; nonpositive byte or elapsed values do not update the throughput profile.
      * The DEBUG summary includes cumulative worker times for this slice's bulk permit waits
-     * and HTTP calls when present. These overlapping durations do not affect scheduling.</p>
+     * and HTTP calls when present. Engine turns also report serialized estimation and memory
+     * admission, summed worker preparation and fitting, queue timeouts, final chunk size
+     * and time spent draining outstanding deliveries.
+     * These overlapping durations do not affect scheduling.</p>
      *
      * @param lane startup source lane
      * @param source operator-facing source label

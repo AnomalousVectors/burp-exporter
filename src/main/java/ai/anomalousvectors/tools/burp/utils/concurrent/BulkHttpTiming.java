@@ -35,7 +35,7 @@ public final class BulkHttpTiming {
                 ? RuntimeConfig.lastInvalidatedExportRunToken() : token;
     }
 
-    private record Step(ExportRunToken owner, Counters counters) {}
+    private record Step(ExportRunToken owner, Counters counters, StartupSliceTiming slice) {}
 
     /**
      * Immutable totals for one session or startup step.
@@ -102,11 +102,29 @@ public final class BulkHttpTiming {
     }
 
     static void runStep(ExportRunToken token, Runnable work) {
-        CURRENT.set(new Step(token, new Counters()));
+        CURRENT.set(new Step(token, new Counters(), new StartupSliceTiming()));
         try {
             work.run();
         } finally {
             CURRENT.remove();
+        }
+    }
+
+    static StartupSliceTiming sliceTiming(ExportRunToken token) {
+        Step step = CURRENT.get();
+        return step != null && step.owner.equals(token) ? step.slice : null;
+    }
+
+    /**
+     * Adds prepared document fitting time to the submitting startup step on a flush worker.
+     * Calls outside startup have no effect on the step or session totals.
+     *
+     * @param nanos elapsed fitting time in nanoseconds
+     */
+    public static void recordFit(long nanos) {
+        Step step = CURRENT.get();
+        if (step != null && RuntimeConfig.isExportRunActive(step.owner)) {
+            step.slice.fitted(nanos);
         }
     }
 
@@ -168,8 +186,7 @@ public final class BulkHttpTiming {
         Step step = CURRENT.get();
         if (step == null || !RuntimeConfig.isExportRunActive(step.owner)) return "";
         Snapshot timing = step.counters.snapshot();
-        if (timing.permits == 0) return "";
-        return " permits=" + timing.permits
+        String transport = timing.permits == 0 ? "" : " permits=" + timing.permits
                 + " permitWaitMs=" + timing.permitWaitMs
                 + " httpRequests=" + timing.requests
                 + " httpBytes=" + timing.requestBytes
@@ -177,5 +194,6 @@ public final class BulkHttpTiming {
                 + " bulkProtocol=" + timing.protocols.replace(", ", ",")
                 + " endOfferedBytesPerSec=" + OfferedLoadGovernor.currentBytesPerSecond()
                 + " endMaxInFlight=" + OfferedLoadGovernor.currentMaxInFlight();
+        return transport + step.slice.summary();
     }
 }

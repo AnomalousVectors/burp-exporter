@@ -11,6 +11,7 @@ import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.concurrent.BulkHttpTiming;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.export.BulkOutcomeBreakdown;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedBulkBodies;
@@ -70,7 +71,7 @@ public final class PreparedBulkSender {
             PreparedExportDocument toSend = document;
             if (BulkByteBudget.exceedsLiveBudget(document.resolvedBulkBytes())) {
                 long liveBudget = Math.max(1L, BulkByteBudget.currentMaxBytes());
-                toSend = SearchBodyPrefixFitter.fitToBudget(document, liveBudget);
+                toSend = timedFit(document, liveBudget);
                 if (toSend.resolvedBulkBytes() > liveBudget) {
                     String type = toSend.resolvedBulkBytes() > BulkByteBudget.ADAPTIVE_MAX_BYTES
                             ? BulkErrorClassification.SEARCH_MAX_BUDGET_EXCEEDED_TYPE
@@ -406,10 +407,18 @@ public final class PreparedBulkSender {
         return fitForSearch(document, liveBudget);
     }
 
+    private static PreparedExportDocument timedFit(PreparedExportDocument document, long liveBudget) {
+        long start = System.nanoTime();
+        try {
+            return SearchBodyPrefixFitter.fitToBudget(document, Math.max(1L, liveBudget));
+        } finally {
+            BulkHttpTiming.recordFit(System.nanoTime() - start);
+        }
+    }
+
     private static PreparedExportDocument fitForSearch(
             PreparedExportDocument document, long liveBudget) {
-        PreparedExportDocument fitted =
-                SearchBodyPrefixFitter.fitToBudget(document, Math.max(1L, liveBudget));
+        PreparedExportDocument fitted = timedFit(document, liveBudget);
         if (SearchBodyPrefixFitter.didTruncate(document, fitted)
                 && fitted.resolvedBulkBytes() <= liveBudget
                 && ExportRunContext.allowsRunMutation()) {

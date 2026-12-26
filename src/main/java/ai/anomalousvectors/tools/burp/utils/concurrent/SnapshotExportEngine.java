@@ -54,6 +54,7 @@ public final class SnapshotExportEngine {
     private static final int MAX_BUILD_AHEAD_PERMITS =
             Math.toIntExact(MAX_BUILD_AHEAD_BYTES / BUILD_AHEAD_PERMIT_BYTES);
     private static final Object POISON = new Object();
+    private static final Object FLUSH_READY = new Object();
     private static final long QUEUE_POLL_MS = 100L;
     /** Serializes heavy startup snapshot runs across reporters. */
     private static final Semaphore ENGINE_GATE = new Semaphore(1, true);
@@ -264,7 +265,7 @@ public final class SnapshotExportEngine {
      * @param chunks completed chunk flushes
      * @param totalChunkBytes resolved NDJSON bytes across completed chunks
      * @param buildWallMs wall-clock span from worker start until all workers finish
-     * @param buildCpuMs aggregate worker build CPU time (sum across workers; may exceed {@code buildWallMs})
+     * @param buildCpuMs elapsed preparation time summed across workers; may exceed {@code buildWallMs}
      * @param flushMs sum of per-chunk flush wall durations
      * @param fileFlushMs sum of per-chunk file sink durations when recorded
      * @param openSearchFlushMs sum of per-chunk OpenSearch durations when recorded
@@ -294,7 +295,7 @@ public final class SnapshotExportEngine {
          * @param chunks completed chunk flushes
          * @param totalChunkBytes resolved NDJSON bytes across completed chunks
          * @param buildWallMs wall-clock builder span
-         * @param buildCpuMs aggregate builder CPU time
+         * @param buildCpuMs elapsed preparation time summed across workers
          * @param flushMs aggregate chunk-flush wall time
          * @param finalChunkTarget final adaptive document-count target
          * @param buildWorkers builder threads used by the run
@@ -534,7 +535,8 @@ public final class SnapshotExportEngine {
             ChunkObserver chunkObserver,
             AtomicInteger sliceConsumed) {
         int workers = Math.max(1, buildWorkers);
-        SourceCursor cursor = new SourceCursor(sliceConsumed);
+        StartupSliceTiming timing = sliceConsumed == null ? null : BulkHttpTiming.sliceTiming(token);
+        SourceCursor cursor = new SourceCursor(sliceConsumed, timing);
         BlockingQueue<Object> queue = new ArrayBlockingQueue<>(queueCapacity(workers, initialChunkTarget));
         LongAdder buildNanos = new LongAdder();
         LongAdder preparationFailures = new LongAdder();
@@ -563,6 +565,7 @@ public final class SnapshotExportEngine {
         ChunkFlushCoordinator flushCoordinator = new ChunkFlushCoordinator(
                 token,
                 cancellation,
+                queue,
                 baseUrl,
                 indexName,
                 indexKey,
@@ -573,24 +576,26 @@ public final class SnapshotExportEngine {
         cancellation.flushCoordinator = flushCoordinator;
 
         int processed = 0;
-        int poisonsReceived = 0;
+        int buildersRemaining = workers;
+        long drainNanos = 0L;
         long estBytes = 0L;
         List<PreparedExportDocument> chunk = new ArrayList<>(initialChunkTarget);
         List<SnapshotMemoryBudget.Reservation> chunkReservations = new ArrayList<>();
 
         try {
-            while (true) {
+            // Each builder enqueues its marker after its last document. Once all markers
+            // arrive, only flush wakeups can remain; hand the final chunk directly to drain.
+            while (buildersRemaining > 0) {
                 if (!isLive(token, cancellation)) {
                     chunk.clear();
                     flushCoordinator.cancelAll();
                     break;
                 }
-                if (poisonsReceived >= workers && chunk.isEmpty() && queue.isEmpty()) {
-                    break;
-                }
                 Object taken;
+                boolean readyBeforePoll = timing != null && chunk.isEmpty() && flushCoordinator.oldestDone();
+                long pollStart = System.nanoTime();
                 try {
-                    taken = queue.poll(QUEUE_POLL_MS, TimeUnit.MILLISECONDS);
+                    taken = flushCoordinator.pollNext(pollStart);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
@@ -599,18 +604,21 @@ public final class SnapshotExportEngine {
                     // Builders may be waiting for this partial chunk's reservations. Do not
                     // require a full chunk or worker completion before releasing it to delivery.
                     if (!chunk.isEmpty() && isLive(token, cancellation)) {
+                        if (timing != null) timing.partialPoll();
                         flushCoordinator.submit(chunk, chunkReservations);
                         chunk = new ArrayList<>(flushCoordinator.chunkTarget());
                         chunkReservations = new ArrayList<>();
                         estBytes = 0L;
                     } else {
+                        if (timing != null && flushCoordinator.oldestDone()) {
+                            timing.completedFlushPoll(readyBeforePoll);
+                        }
                         flushCoordinator.awaitPending();
                     }
                     continue;
                 }
                 if (taken == POISON) {
-                    poisonsReceived++;
-                    if (!buildWallEnded && poisonsReceived >= workers) {
+                    if (--buildersRemaining == 0) {
                         buildWallMs = (System.nanoTime() - buildWallStartNs) / 1_000_000L;
                         buildWallEnded = true;
                     }
@@ -645,11 +653,14 @@ public final class SnapshotExportEngine {
                 }
             }
             if (!chunk.isEmpty() && isLive(token, cancellation)) {
+                if (timing != null) timing.finalChunk(chunk.size());
                 flushCoordinator.submit(chunk, chunkReservations);
                 chunkReservations = new ArrayList<>();
             }
             if (isLive(token, cancellation)) {
+                long drainStart = System.nanoTime();
                 flushCoordinator.awaitAll();
+                drainNanos = System.nanoTime() - drainStart;
             } else {
                 flushCoordinator.cancelAll();
             }
@@ -683,7 +694,7 @@ public final class SnapshotExportEngine {
                     + ": skipped " + failedPreparations
                     + " item(s) whose document preparation failed; remaining items continued.");
         }
-        return new Result(
+        Result result = new Result(
                 flushCoordinator.attempted(),
                 flushCoordinator.success(),
                 failedPreparations,
@@ -696,6 +707,8 @@ public final class SnapshotExportEngine {
                 flushCoordinator.openSearchFlushMs(),
                 flushCoordinator.chunkTarget(),
                 workers);
+        if (timing != null) timing.finish(result, drainNanos);
+        return result;
     }
 
     /**
@@ -737,8 +750,10 @@ public final class SnapshotExportEngine {
     private static final class SourceCursor {
         private final AtomicInteger consumed;
         private final StartupSnapshotCoordinator.SliceBudget budget;
+        private final StartupSliceTiming timing;
 
-        private SourceCursor(AtomicInteger sliceConsumed) {
+        private SourceCursor(AtomicInteger sliceConsumed, StartupSliceTiming timing) {
+            this.timing = timing;
             consumed = sliceConsumed == null ? new AtomicInteger() : sliceConsumed;
             budget = sliceConsumed == null ? null : StartupSnapshotCoordinator.startSlice();
         }
@@ -779,14 +794,19 @@ public final class SnapshotExportEngine {
                     if (!cursor.allowsNext(items.size())) break;
                     index = cursor.consumed.get();
                     long estimatedBytes;
+                    long estimateStart = cursor.timing == null ? 0L : System.nanoTime();
                     try {
                         estimatedBytes = preparer.estimatedMemoryBytes(items.get(index));
                     } catch (RuntimeException unavailable) {
                         estimatedBytes = MAX_BUILD_AHEAD_BYTES;
                     }
+                    long admissionStart = cursor.timing == null ? 0L : System.nanoTime();
                     reservation = MEMORY_BUDGET.acquire(estimatedBytes,
                             () -> isLive(token, cancellation) && cursor.allowsNext(items.size()),
                             () -> cursor.admissionBytes(bulkMaxBytes));
+                    if (cursor.timing != null) {
+                        cursor.timing.admission(admissionStart - estimateStart, System.nanoTime() - admissionStart);
+                    }
                     if (reservation == null) break;
                     cursor.consumed.incrementAndGet();
                 }
@@ -797,7 +817,9 @@ public final class SnapshotExportEngine {
                     try {
                         prepared = preparer.prepare(items.get(index));
                     } finally {
-                        buildNanos.add(System.nanoTime() - buildStartNs);
+                        long elapsed = System.nanoTime() - buildStartNs;
+                        buildNanos.add(elapsed);
+                        if (cursor.timing != null) cursor.timing.prepared(elapsed);
                     }
                     if (prepared != null && isLive(token, cancellation)) {
                         long bytes = prepared.resolvedBulkBytes();
@@ -913,6 +935,7 @@ public final class SnapshotExportEngine {
     private static final class ChunkFlushCoordinator {
         private final ExportRunToken token;
         private final RunCancellation cancellation;
+        private final BlockingQueue<Object> queue;
         private final String baseUrl;
         private final String indexName;
         private final String indexKey;
@@ -933,6 +956,7 @@ public final class SnapshotExportEngine {
         ChunkFlushCoordinator(
                 ExportRunToken token,
                 RunCancellation cancellation,
+                BlockingQueue<Object> queue,
                 String baseUrl,
                 String indexName,
                 String indexKey,
@@ -942,6 +966,7 @@ public final class SnapshotExportEngine {
                 int initialChunkTarget) {
             this.token = token;
             this.cancellation = cancellation;
+            this.queue = queue;
             this.baseUrl = baseUrl;
             this.indexName = indexName;
             this.indexKey = indexKey;
@@ -1046,6 +1071,10 @@ public final class SnapshotExportEngine {
                     : null);
             pending.future = future;
             inFlight.add(pending);
+            // Wake assembly only. It owns ordered observation and release, including on Stop.
+            future.whenComplete((outcome, error) -> {
+                if (queue.isEmpty()) queue.offer(FLUSH_READY);
+            });
         }
 
         void awaitAll() {
@@ -1057,6 +1086,30 @@ public final class SnapshotExportEngine {
 
         void awaitPending() {
             if (!inFlight.isEmpty() && isLive(token, cancellation)) awaitOldest();
+        }
+
+        boolean oldestDone() {
+            return !inFlight.isEmpty() && inFlight.get(0).future.isDone();
+        }
+
+        /** Accepts ready outcomes in order without extending the partial chunk's timeout. */
+        Object pollNext(long started) throws InterruptedException {
+            long timeout = TimeUnit.MILLISECONDS.toNanos(QUEUE_POLL_MS);
+            while (isLive(token, cancellation)) {
+                Object next = queue.poll();
+                if (next != null && next != FLUSH_READY) return next;
+                // A busy queue needs no wakeup. Recheck before blocking because builders may
+                // need a completed chunk's reservations to produce the next item.
+                if (oldestDone()) {
+                    awaitOldest();
+                    continue;
+                }
+                long remaining = timeout - (System.nanoTime() - started);
+                if (remaining <= 0L) return null;
+                next = queue.poll(remaining, TimeUnit.NANOSECONDS);
+                if (next != FLUSH_READY) return next;
+            }
+            return null;
         }
 
         void cancelAll() {
