@@ -84,7 +84,7 @@ class SearchClientWrapperRunContextTest {
                     new ConfigState.Sinks(true, TestPathSupport.createDirectory("single-write-stop").toString(),
                             false, true, true, baseUrl, "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
             RuntimeConfig.setExportRunning(true);
             var token = RuntimeConfig.currentExportRunToken();
             work = CompletableFuture.supplyAsync(() -> {
@@ -145,7 +145,7 @@ class SearchClientWrapperRunContextTest {
                     new ConfigState.Sinks(true, TestPathSupport.createDirectory("single-handoff-stop").toString(),
                             false, true, true, baseUrl, "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
             RuntimeConfig.setExportRunning(true);
             try (var files = mockStatic(FileExportService.class, CALLS_REAL_METHODS)) {
                 files.when(() -> FileExportService.emit(any(PreparedExportDocument.class)))
@@ -195,7 +195,7 @@ class SearchClientWrapperRunContextTest {
                     new ConfigState.Sinks(true, TestPathSupport.createDirectory("stale-single-write").toString(),
                             false, true, true, "https://must-not-be-contacted.invalid", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
             RuntimeConfig.setExportRunning(true);
             var stale = RuntimeConfig.currentExportRunToken();
             RuntimeConfig.setExportRunning(false);

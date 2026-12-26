@@ -295,7 +295,7 @@ class WorkerShutdownTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 java.util.List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(true);
         RuntimeConfig.setExportStarting(true);

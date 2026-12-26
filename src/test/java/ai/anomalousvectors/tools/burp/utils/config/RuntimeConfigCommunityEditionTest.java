@@ -35,7 +35,7 @@ class RuntimeConfigCommunityEditionTest {
                     new ConfigState.Sinks(false, "", false, false, false, "", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy", "scanner", "burp_ai", "repeater"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
 
             assertThat(RuntimeConfig.getState().dataSources())
@@ -59,7 +59,7 @@ class RuntimeConfigCommunityEditionTest {
             RuntimeConfig.updateState(null);
 
             assertThat(RuntimeConfig.getState().trafficToolTypes())
-                    .containsExactly("extensions", "intruder", "proxy", "proxy_history", "repeater", "sequencer");
+                .containsExactly("extensions", "intruder", "proxy_history", "proxy", "repeater", "sequencer");
             assertThat(RuntimeConfig.isTrafficToolTypeEnabled("repeater_tabs")).isFalse();
             assertThat(RuntimeConfig.isTrafficToolTypeEnabled("burp_ai")).isFalse();
             assertThat(RuntimeConfig.isTrafficToolTypeEnabled("scanner")).isFalse();
@@ -85,7 +85,7 @@ class RuntimeConfigCommunityEditionTest {
                     new ConfigState.Sinks(false, "", false, false, false, "", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy", "scanner"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             try {
                 SwingUtilities.invokeAndWait(() -> { });
@@ -119,7 +119,7 @@ class RuntimeConfigCommunityEditionTest {
                     new ConfigState.Sinks(false, "", false, false, false, "", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy", "scanner", "burp_ai"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             ConfigState.State professionalState = RuntimeConfig.getState();
             MontoyaApiProvider.set(mockEditionApi(BurpSuiteEdition.COMMUNITY_EDITION));

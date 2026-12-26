@@ -391,7 +391,7 @@ class ProxyWebSocketLiveHandlerTest {
             var state = RuntimeConfig.getState();
             var edited = new ConfigState.State(List.of("traffic", "sitemap"), state.scopeType(),
                     state.customEntries(), state.sinks(), state.settingsSub(), state.trafficToolTypes(),
-                    state.findingsSeverities(), state.exporterSubOptions(), state.exporterStatsIntervalSeconds(),
+                    state.snapshotOptions(), state.exporterSubOptions(), state.exporterStatsIntervalSeconds(),
                     state.indexNameBaseTemplate(), state.enabledExportFieldsByIndex(), state.uiPreferences());
             ProxyMessageHandler handler = registerHandler();
             TrafficExportQueueTestSupport.withDrainWorkerDisabled(() -> withTextActionFactories(() -> {
@@ -487,7 +487,7 @@ class ProxyWebSocketLiveHandlerTest {
                             false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("repeater"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             handler.handleTextMessageToBeSent(textMessage("after", Direction.CLIENT_TO_SERVER));
         });
@@ -501,7 +501,7 @@ class ProxyWebSocketLiveHandlerTest {
         ProxyMessageHandler handler = registerHandler();
         var state = RuntimeConfig.getState();
         RuntimeConfig.updateState(new ConfigState.State(state.dataSources(), "burp", List.of(), state.sinks(),
-                ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"), ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"), ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         when(MontoyaApiProvider.get().scope().isInScope(anyString())).thenReturn(false);
         var message = textMessage("outside", Direction.CLIENT_TO_SERVER);
         try (var received = mockStatic(TextMessageReceivedAction.class);
@@ -599,7 +599,7 @@ class ProxyWebSocketLiveHandlerTest {
                         false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(true);
         MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);

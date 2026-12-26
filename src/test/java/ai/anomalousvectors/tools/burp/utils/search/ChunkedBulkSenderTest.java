@@ -316,7 +316,7 @@ class ChunkedBulkSenderTest {
                 new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", user, pass, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         );
     }

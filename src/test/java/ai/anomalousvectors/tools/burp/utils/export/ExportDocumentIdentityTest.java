@@ -19,7 +19,7 @@ class ExportDocumentIdentityTest {
                             java.util.List.of("traffic"), "all", java.util.List.of(), null,
                             ai.anomalousvectors.tools.burp.utils.config.ConfigState.DEFAULT_SETTINGS_SUB,
                             ai.anomalousvectors.tools.burp.utils.config.ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                            ai.anomalousvectors.tools.burp.utils.config.ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                            ai.anomalousvectors.tools.burp.utils.config.ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                             ai.anomalousvectors.tools.burp.utils.config.ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                             ai.anomalousvectors.tools.burp.utils.config.ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                             Map.of("traffic", java.util.Set.of())));

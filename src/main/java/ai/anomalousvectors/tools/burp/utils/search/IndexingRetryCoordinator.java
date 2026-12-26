@@ -28,6 +28,8 @@ import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.concurrent.Workers;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
+import ai.anomalousvectors.tools.burp.utils.config.TrafficToolCatalog;
+import ai.anomalousvectors.tools.burp.utils.config.TrafficToolCatalog.Tool;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.export.BulkOutcomeBreakdown;
 import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
@@ -1920,13 +1922,17 @@ public final class IndexingRetryCoordinator {
         }
         if (route.kind() == TrafficRouteBucket.Kind.SOURCE) {
             return switch (route.key()) {
-                case TrafficRouteBucket.SOURCE_PROXY_HISTORY_SNAPSHOT -> "Proxy History";
-                case TrafficRouteBucket.SOURCE_PROXY_WEBSOCKET_HISTORY -> "Proxy WebSocket History";
-                case TrafficRouteBucket.SOURCE_PROXY_WEBSOCKET_LIVE -> "Proxy WebSocket";
+                case TrafficRouteBucket.SOURCE_PROXY_HISTORY_SNAPSHOT -> Tool.PROXY_HISTORY.displayLabel() + " (HTTP)";
+                case TrafficRouteBucket.SOURCE_PROXY_WEBSOCKET_HISTORY -> Tool.PROXY_HISTORY.displayLabel() + " (WebSocket)";
+                case TrafficRouteBucket.SOURCE_PROXY_WEBSOCKET_LIVE -> Tool.PROXY.displayLabel() + " (WebSocket)";
                 default -> route.key();
             };
         }
         String key = route.key() == null ? "UNKNOWN" : route.key().trim();
+        var tool = TrafficToolCatalog.findByStatisticsKey(key);
+        if (tool.isPresent()) {
+            return tool.get().displayLabel();
+        }
         if (key.isEmpty()) {
             return "unknown";
         }

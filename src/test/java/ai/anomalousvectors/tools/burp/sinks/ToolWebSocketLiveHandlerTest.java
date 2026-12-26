@@ -53,7 +53,7 @@ class ToolWebSocketLiveHandlerTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(false);
         RuntimeConfig.setExportStarting(false);
@@ -75,7 +75,7 @@ class ToolWebSocketLiveHandlerTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
 
         MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
@@ -120,7 +120,7 @@ class ToolWebSocketLiveHandlerTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
 
         WebSocketCreated creation = mock(WebSocketCreated.class);
@@ -142,7 +142,7 @@ class ToolWebSocketLiveHandlerTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("intruder"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         invokeExportFrame(
                 handlerCaptor.getValue(),
@@ -163,7 +163,7 @@ class ToolWebSocketLiveHandlerTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
 
         WebSocketCreated creation = mock(WebSocketCreated.class);
@@ -190,7 +190,7 @@ class ToolWebSocketLiveHandlerTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
 
         WebSocketCreated creation = mock(WebSocketCreated.class);
@@ -217,7 +217,7 @@ class ToolWebSocketLiveHandlerTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
 
         MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);

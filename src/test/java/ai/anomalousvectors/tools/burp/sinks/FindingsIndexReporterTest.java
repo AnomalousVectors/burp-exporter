@@ -102,7 +102,7 @@ class FindingsIndexReporterTest {
                     ConfigKeys.SCOPE_ALL,
                     List.of(),
                     sinks,
-                    ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null);
             RuntimeConfig.updateState(state);
             RuntimeConfig.setExportRunning(true);
@@ -142,7 +142,7 @@ class FindingsIndexReporterTest {
                     ConfigKeys.SCOPE_ALL,
                     List.of(),
                     sinks,
-                    ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null);
             RuntimeConfig.updateState(state);
             RuntimeConfig.setExportRunning(true);
@@ -170,7 +170,7 @@ class FindingsIndexReporterTest {
                     new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             RuntimeConfig.setExportRunning(true);
 
@@ -565,7 +565,7 @@ class FindingsIndexReporterTest {
                     new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             RuntimeConfig.setExportRunning(true);
 

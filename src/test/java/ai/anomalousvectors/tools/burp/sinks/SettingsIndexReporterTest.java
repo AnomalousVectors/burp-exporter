@@ -91,7 +91,7 @@ class SettingsIndexReporterTest {
                     new ConfigState.Sinks(false, "", false, "", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             RuntimeConfig.setExportRunning(true);
 
@@ -131,7 +131,7 @@ class SettingsIndexReporterTest {
                     new ConfigState.Sinks(false, "", false, "", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null);
 
             String projectJson = (String) Reflect.callStatic(SettingsIndexReporter.class, "safeProjectOptionsJson", api);

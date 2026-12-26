@@ -156,7 +156,7 @@ class SearchPinnedTrustPolicyTest {
                     true, url, "", "", mode, open, destination.configKey(), url, amazon, url, elastic);
             return new ConfigState.State(List.of(ConfigKeys.SRC_TRAFFIC), ConfigKeys.SCOPE_ALL, List.of(), sinks,
                     ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null);
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null);
         }
     }
 }

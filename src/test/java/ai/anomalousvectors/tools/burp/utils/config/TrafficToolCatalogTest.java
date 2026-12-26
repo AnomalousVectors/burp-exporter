@@ -17,20 +17,20 @@ class TrafficToolCatalogTest {
                 "burp_ai",
                 "extensions",
                 "intruder",
-                "proxy",
                 "proxy_history",
-                "repeater",
+                "proxy",
                 "repeater_tabs",
+                "repeater",
                 "scanner",
                 "sequencer");
         assertThat(TrafficToolCatalog.statisticsKeys()).containsExactly(
                 "BURP_AI",
                 "EXTENSIONS",
                 "INTRUDER",
-                "PROXY",
                 "PROXY_HISTORY",
-                "REPEATER",
+                "PROXY",
                 "REPEATER_TABS",
+                "REPEATER",
                 "SCANNER",
                 "SEQUENCER");
         assertThat(ConfigState.ALL_TRAFFIC_TOOL_TYPES)
@@ -48,8 +48,8 @@ class TrafficToolCatalogTest {
                         "burp_ai",
                         "extensions",
                         "intruder",
-                        "proxy",
                         "proxy_history",
+                        "proxy",
                         "repeater",
                         "scanner",
                         "sequencer");
@@ -57,8 +57,8 @@ class TrafficToolCatalogTest {
                 .containsExactly(
                         "extensions",
                         "intruder",
-                        "proxy",
                         "proxy_history",
+                        "proxy",
                         "repeater",
                         "sequencer");
         assertThat(TrafficToolCatalog.isAvailableInEdition("burp_ai", true)).isFalse();
@@ -83,8 +83,10 @@ class TrafficToolCatalogTest {
     @Test
     void displayLabelsRemainExactForSpecialAndMultiwordTools() {
         assertThat(TrafficToolCatalog.Tool.BURP_AI.displayLabel()).isEqualTo("Burp AI");
-        assertThat(TrafficToolCatalog.Tool.PROXY_HISTORY.displayLabel()).isEqualTo("Proxy History");
-        assertThat(TrafficToolCatalog.Tool.REPEATER_TABS.displayLabel()).isEqualTo("Repeater Tabs");
+        assertThat(TrafficToolCatalog.Tool.PROXY_HISTORY.displayLabel()).isEqualTo("Proxy existing");
+        assertThat(TrafficToolCatalog.Tool.PROXY.displayLabel()).isEqualTo("Proxy new");
+        assertThat(TrafficToolCatalog.Tool.REPEATER_TABS.displayLabel()).isEqualTo("Repeater existing");
+        assertThat(TrafficToolCatalog.Tool.REPEATER.displayLabel()).isEqualTo("Repeater new");
     }
 
     @Test

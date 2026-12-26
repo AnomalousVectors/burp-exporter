@@ -41,7 +41,7 @@ class ExporterIndexConfigReporterFileExportTest {
                             false, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -75,7 +75,7 @@ class ExporterIndexConfigReporterFileExportTest {
                             false, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -102,7 +102,7 @@ class ExporterIndexConfigReporterFileExportTest {
                         false, "https://opensearch.url:9200", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                List.of("high"),
+                new ConfigState.SnapshotOptions(List.of("existing"), List.of("new")),
                 List.of(ConfigKeys.SRC_EXPORTER_INFO, ConfigKeys.SRC_EXPORTER_STATS),
                 45,
                 null);
@@ -111,6 +111,9 @@ class ExporterIndexConfigReporterFileExportTest {
         Map<?, ?> event = nestedMap(doc, "event");
         Map<?, ?> data = nestedMap(event, "data");
         Map<?, ?> options = nestedMap(data, "data_source_options");
+        assertThat(options.get("sitemap")).isEqualTo(List.of("existing"));
+        assertThat(options.get("issues")).isEqualTo(List.of("new"));
+        assertThat(options.containsKey("findings")).isFalse();
 
         assertThat(event.get("type")).isEqualTo("config_snapshot");
         assertThat(event.get("level")).isEqualTo("INFO");

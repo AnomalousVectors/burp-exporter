@@ -100,7 +100,7 @@ class ExportFieldFilterTrafficTest {
                 new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 Map.of("traffic", Set.of("request.headers.name"))));
 
         Map<String, Object> request = new LinkedHashMap<>();
@@ -132,7 +132,7 @@ class ExportFieldFilterTrafficTest {
                 new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 Map.of("traffic", Set.of(
                         "request.headers.raw",
                         "request.cookies.value",
@@ -207,7 +207,7 @@ class ExportFieldFilterTrafficTest {
                 new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy_websocket"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 Map.of("traffic", Set.of("response.status.code"))));
 
         Map<String, Object> doc = new LinkedHashMap<>();
@@ -229,7 +229,7 @@ class ExportFieldFilterTrafficTest {
                 new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 Map.of("traffic", Set.of("request.parameters.name"))));
 
         Map<String, Object> request = new LinkedHashMap<>();
@@ -262,7 +262,7 @@ class ExportFieldFilterTrafficTest {
                 new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 Map.of("findings", Set.of("requests_responses.request.url.raw"))));
 
         Map<String, Object> doc = new LinkedHashMap<>();
@@ -291,7 +291,7 @@ class ExportFieldFilterTrafficTest {
                 new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 Map.of("traffic", Set.of("request.parameters.name", "request.parameters.value"))));
 
         Map<String, Object> request = new LinkedHashMap<>();

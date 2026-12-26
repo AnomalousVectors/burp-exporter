@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.testutils.LazySchedulers;
@@ -126,8 +127,8 @@ class ReporterRunBoundaryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void heldStartupReadDoesNotBlockStopOrEnableTheNextRunsPolling(boolean findings) throws Exception {
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void heldStartupReadDoesNotBlockStopOrEnableTheNextRunsPolling(boolean findings, boolean newOnly) throws Exception {
         MontoyaApi api = mock(MontoyaApi.class);
         SiteMap siteMap = mock(SiteMap.class);
         when(api.siteMap()).thenReturn(siteMap);
@@ -140,7 +141,8 @@ class ReporterRunBoundaryTest {
             when(siteMap.requestResponses()).thenAnswer(invocation -> { reading.countDown(); awaitUncooperative(release); return List.of(); });
         }
         Path root = TestPathSupport.createDirectory("startup-read-boundary");
-        start(root);
+        start(root, newOnly ? new ConfigState.SnapshotOptions(List.of("new"), List.of("new"))
+                : ConfigState.DEFAULT_SNAPSHOT_OPTIONS);
         try (var stopWorker = Executors.newSingleThreadExecutor()) {
             if (findings) FindingsIndexReporter.pushSnapshotNow();
             else SitemapIndexReporter.pushSnapshotNow();
@@ -240,12 +242,16 @@ class ReporterRunBoundaryTest {
     }
 
     private static void start(Path root) {
+        start(root, ConfigState.DEFAULT_SNAPSHOT_OPTIONS);
+    }
+
+    private static void start(Path root, ConfigState.SnapshotOptions options) {
         RuntimeConfig.updateState(new ConfigState.State(
                 List.of(ConfigKeys.SRC_SETTINGS, ConfigKeys.SRC_SITEMAP, ConfigKeys.SRC_FINDINGS, ConfigKeys.SRC_EXPORTER),
                 ConfigKeys.SCOPE_ALL, List.of(),
                 new ConfigState.Sinks(true, root.toString(), false, true, false, "", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
+                options, ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, null));
         RuntimeConfig.setExportRunning(true);
         RuntimeConfig.setExportStarting(false);

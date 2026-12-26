@@ -167,7 +167,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     }
 
     private final TriStateCheckBox settingsCheckbox = new TriStateCheckBox("Settings", TriStateCheckBox.State.SELECTED);
-    private final JCheckBox sitemapCheckbox  = new Tooltips.HtmlCheckBox("Sitemap",  true);
+    private final TriStateCheckBox sitemapCheckbox  = new TriStateCheckBox("Sitemap", TriStateCheckBox.State.SELECTED);
     private final TriStateCheckBox issuesCheckbox   = new TriStateCheckBox("Issues",   TriStateCheckBox.State.SELECTED);
     private final TriStateCheckBox trafficCheckbox  = new TriStateCheckBox("Traffic",  TriStateCheckBox.State.SELECTED);
     private final TriStateCheckBox exporterCheckbox = new TriStateCheckBox("Exporter", TriStateCheckBox.State.SELECTED);
@@ -185,11 +185,10 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     private final JCheckBox trafficScannerCheckbox = newTrafficToolCheckbox(TrafficToolCatalog.Tool.SCANNER);
     private final JCheckBox trafficSequencerCheckbox = newTrafficToolCheckbox(TrafficToolCatalog.Tool.SEQUENCER);
 
-    private final JCheckBox issuesCriticalCheckbox      = new Tooltips.HtmlCheckBox("Critical", true);
-    private final JCheckBox issuesHighCheckbox          = new Tooltips.HtmlCheckBox("High", true);
-    private final JCheckBox issuesMediumCheckbox        = new Tooltips.HtmlCheckBox("Medium", true);
-    private final JCheckBox issuesLowCheckbox           = new Tooltips.HtmlCheckBox("Low", true);
-    private final JCheckBox issuesInformationalCheckbox = new Tooltips.HtmlCheckBox("Informational", true);
+    private final JCheckBox sitemapExistingCheckbox = new Tooltips.HtmlCheckBox("Existing", true);
+    private final JCheckBox sitemapNewCheckbox = new Tooltips.HtmlCheckBox("New", true);
+    private final JCheckBox issuesExistingCheckbox = new Tooltips.HtmlCheckBox("Existing", true);
+    private final JCheckBox issuesNewCheckbox = new Tooltips.HtmlCheckBox("New", true);
 
     private final JCheckBox exporterTraceCheckbox  = new Tooltips.HtmlCheckBox("Trace", true);
     private final JCheckBox exporterDebugCheckbox  = new Tooltips.HtmlCheckBox("Debug", true);
@@ -209,6 +208,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
     private static final String EXPAND_COLLAPSED = "+";
     private static final String EXPAND_EXPANDED = "−";
     private final JButton settingsExpandButton = new Tooltips.HtmlButton(EXPAND_COLLAPSED);
+    private final JButton sitemapExpandButton  = new Tooltips.HtmlButton(EXPAND_COLLAPSED);
     private final JButton issuesExpandButton   = new Tooltips.HtmlButton(EXPAND_COLLAPSED);
     private final JButton trafficExpandButton  = new Tooltips.HtmlButton(EXPAND_COLLAPSED);
     private final JButton exporterExpandButton = new Tooltips.HtmlButton(EXPAND_COLLAPSED);
@@ -615,37 +615,31 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         configureIndexNameBaseValidationUi();
 
         ButtonStyles.configureExpandButton(settingsExpandButton);
+        ButtonStyles.configureExpandButton(sitemapExpandButton);
         ButtonStyles.configureExpandButton(issuesExpandButton);
         ButtonStyles.configureExpandButton(trafficExpandButton);
         ButtonStyles.configureExpandButton(exporterExpandButton);
 
         JPanel settingsSubPanel = buildSettingsSubPanel();
-        JPanel issuesSubPanel = buildIssuesSubPanel();
+        JPanel sitemapSubPanel = buildTimingPanel(sitemapExistingCheckbox, sitemapNewCheckbox);
+        JPanel issuesSubPanel = buildTimingPanel(issuesExistingCheckbox, issuesNewCheckbox);
         JPanel trafficSubPanel = buildTrafficSubPanel();
         JPanel exporterSubPanel = buildExporterSubPanel();
         settingsSubPanel.setOpaque(false);
-        issuesSubPanel.setOpaque(false);
         trafficSubPanel.setOpaque(false);
         exporterSubPanel.setOpaque(false);
         settingsSubPanel.setVisible(false);
-        issuesSubPanel.setVisible(false);
         trafficSubPanel.setVisible(false);
         exporterSubPanel.setVisible(false);
         wireSourcesExpandCollapse(settingsExpandButton, settingsSubPanel);
+        wireSourcesExpandCollapse(sitemapExpandButton, sitemapSubPanel);
         wireSourcesExpandCollapse(issuesExpandButton, issuesSubPanel);
         wireSourcesExpandCollapse(trafficExpandButton, trafficSubPanel);
         wireSourcesExpandCollapse(exporterExpandButton, exporterSubPanel);
 
-        FieldSectionSelectionWiring.wireTriStateParentChild(settingsCheckbox, java.util.List.of(settingsProjectCheckbox, settingsUserCheckbox));
-        FieldSectionSelectionWiring.wireTriStateParentChild(issuesCheckbox, java.util.List.of(
-                issuesCriticalCheckbox, issuesHighCheckbox, issuesMediumCheckbox, issuesLowCheckbox, issuesInformationalCheckbox));
-        FieldSectionSelectionWiring.wireTriStateParentChild(trafficCheckbox, trafficToolCheckboxes());
-        FieldSectionSelectionWiring.wireTriStateParentChild(exporterCheckbox, java.util.List.of(
-                exporterTraceCheckbox, exporterDebugCheckbox, exporterInfoCheckbox, exporterWarnCheckbox,
-                exporterErrorCheckbox, exporterStatsCheckbox, exporterConfigCheckbox));
-
         add(new ConfigSourcesPanel(settingsCheckbox, sitemapCheckbox, issuesCheckbox, trafficCheckbox, exporterCheckbox,
-                settingsExpandButton, settingsSubPanel, issuesExpandButton, issuesSubPanel,
+                settingsExpandButton, settingsSubPanel, sitemapExpandButton, sitemapSubPanel,
+                issuesExpandButton, issuesSubPanel,
                 trafficExpandButton, trafficSubPanel, exporterExpandButton, exporterSubPanel,
                 issuesCommunityIndicator, INDENT).build(),
                 "gaptop 5, gapbottom 5, wrap");
@@ -1505,11 +1499,11 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         issuesExpandButton.setEnabled(!communityEdition);
         Tooltips.apply(issuesCheckbox, communityEdition
                 ? Tooltips.html("Unsupported in Community Edition.")
-                : Tooltips.html("All findings (aka issues)."));
+                : Tooltips.html("Export in-scope issues of all severities. Skip false positives and issues without a severity."));
         issuesCommunityIndicator.setVisible(communityEdition);
         if (communityEdition) {
             issuesCheckbox.setSelected(false);
-            for (JCheckBox checkbox : issueSeverityCheckboxes()) {
+            for (JCheckBox checkbox : List.of(issuesExistingCheckbox, issuesNewCheckbox)) {
                 checkbox.setSelected(false);
                 checkbox.setEnabled(false);
             }
@@ -1518,7 +1512,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 checkbox.setEnabled(false);
             }
         } else {
-            for (JCheckBox checkbox : issueSeverityCheckboxes()) {
+            for (JCheckBox checkbox : List.of(issuesExistingCheckbox, issuesNewCheckbox)) {
                 checkbox.setEnabled(true);
             }
             for (JCheckBox checkbox : findingsFieldCheckboxes()) {
@@ -1551,15 +1545,6 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         } catch (RuntimeException e) {
             return false;
         }
-    }
-
-    private List<JCheckBox> issueSeverityCheckboxes() {
-        return List.of(
-                issuesCriticalCheckbox,
-                issuesHighCheckbox,
-                issuesMediumCheckbox,
-                issuesLowCheckbox,
-                issuesInformationalCheckbox);
     }
 
     private List<JCheckBox> findingsFieldCheckboxes() {
@@ -1727,8 +1712,6 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         try {
             controller().cancelCertificateImports();
             settingsCheckbox.setSelected(state.dataSources().contains(ConfigKeys.SRC_SETTINGS));
-            sitemapCheckbox.setSelected(state.dataSources().contains(ConfigKeys.SRC_SITEMAP));
-            issuesCheckbox.setSelected(state.dataSources().contains(ConfigKeys.SRC_FINDINGS));
             trafficCheckbox.setSelected(state.dataSources().contains(ConfigKeys.SRC_TRAFFIC));
             exporterCheckbox.setSelected(state.dataSources().contains(ConfigKeys.SRC_EXPORTER));
 
@@ -1741,12 +1724,12 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 trafficToolCheckbox(tool).setSelected(trafficTools.contains(tool.configurationId()));
             }
 
-            List<String> severities = state.findingsSeverities() != null ? state.findingsSeverities() : List.of();
-            issuesCriticalCheckbox.setSelected(severities.contains("critical"));
-            issuesHighCheckbox.setSelected(severities.contains("high"));
-            issuesMediumCheckbox.setSelected(severities.contains("medium"));
-            issuesLowCheckbox.setSelected(severities.contains("low"));
-            issuesInformationalCheckbox.setSelected(severities.contains("informational"));
+            boolean sitemap = state.dataSources().contains(ConfigKeys.SRC_SITEMAP);
+            boolean issues = state.dataSources().contains(ConfigKeys.SRC_FINDINGS);
+            sitemapExistingCheckbox.setSelected(sitemap && state.snapshotOptions().sitemap().contains("existing"));
+            sitemapNewCheckbox.setSelected(sitemap && state.snapshotOptions().sitemap().contains("new"));
+            issuesExistingCheckbox.setSelected(issues && state.snapshotOptions().issues().contains("existing"));
+            issuesNewCheckbox.setSelected(issues && state.snapshotOptions().issues().contains("new"));
 
             List<String> exporterOptions = state.exporterSubOptions() != null ? state.exporterSubOptions() : List.of();
             exporterTraceCheckbox.setSelected(exporterOptions.contains(ConfigKeys.SRC_EXPORTER_TRACE));
@@ -1919,6 +1902,8 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
             startupExecutor.execute(() -> ExportRunContext.run(token, () -> purgeQueuedTrafficForRun(token)));
         }
         ExporterIndexStatsReporter.refreshScheduleForCurrentState();
+        SitemapIndexReporter.refreshScheduleForCurrentState();
+        FindingsIndexReporter.refreshScheduleForCurrentState();
         if (!java.util.Objects.equals(previousState, RuntimeConfig.getState())) {
             ProxyWebSocketLiveHandler.clearRunState();
             acknowledgeRunningConfigurationChange();
@@ -2047,8 +2032,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         return switch (indexName) {
             case "settings" -> settingsCheckbox.isSelected() || settingsProjectCheckbox.isSelected() || settingsUserCheckbox.isSelected();
             case "sitemap" -> sitemapCheckbox.isSelected();
-            case "findings" -> issuesCheckbox.isSelected() || issuesCriticalCheckbox.isSelected() || issuesHighCheckbox.isSelected()
-                    || issuesMediumCheckbox.isSelected() || issuesLowCheckbox.isSelected() || issuesInformationalCheckbox.isSelected();
+            case "findings" -> issuesCheckbox.isSelected();
             case "traffic" -> trafficCheckbox.isSelected()
                     || trafficToolCheckboxes().stream().anyMatch(checkbox -> checkbox.isSelected());
             case "exporter" -> exporterCheckbox.isSelected() || exporterTraceCheckbox.isSelected() || exporterDebugCheckbox.isSelected()
@@ -2093,16 +2077,22 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
             checkbox.addActionListener(runtimeUpdater);
             checkbox.addActionListener(refreshFieldsSections);
         }
-        issuesCriticalCheckbox.addActionListener(runtimeUpdater);
-        issuesCriticalCheckbox.addActionListener(refreshFieldsSections);
-        issuesHighCheckbox.addActionListener(runtimeUpdater);
-        issuesHighCheckbox.addActionListener(refreshFieldsSections);
-        issuesMediumCheckbox.addActionListener(runtimeUpdater);
-        issuesMediumCheckbox.addActionListener(refreshFieldsSections);
-        issuesLowCheckbox.addActionListener(runtimeUpdater);
-        issuesLowCheckbox.addActionListener(refreshFieldsSections);
-        issuesInformationalCheckbox.addActionListener(runtimeUpdater);
-        issuesInformationalCheckbox.addActionListener(refreshFieldsSections);
+        // Swing invokes action listeners in reverse order. Sync children before publishing the parent.
+        FieldSectionSelectionWiring.wireTriStateParentChild(settingsCheckbox,
+                List.of(settingsProjectCheckbox, settingsUserCheckbox));
+        FieldSectionSelectionWiring.wireTriStateParentChild(sitemapCheckbox,
+                List.of(sitemapExistingCheckbox, sitemapNewCheckbox));
+        FieldSectionSelectionWiring.wireTriStateParentChild(issuesCheckbox,
+                List.of(issuesExistingCheckbox, issuesNewCheckbox));
+        FieldSectionSelectionWiring.wireTriStateParentChild(trafficCheckbox, trafficToolCheckboxes());
+        FieldSectionSelectionWiring.wireTriStateParentChild(exporterCheckbox, List.of(
+                exporterTraceCheckbox, exporterDebugCheckbox, exporterInfoCheckbox, exporterWarnCheckbox,
+                exporterErrorCheckbox, exporterStatsCheckbox, exporterConfigCheckbox));
+        for (JCheckBox child : List.of(sitemapExistingCheckbox, sitemapNewCheckbox,
+                issuesExistingCheckbox, issuesNewCheckbox)) {
+            child.addActionListener(runtimeUpdater);
+            child.addActionListener(refreshFieldsSections);
+        }
         exporterTraceCheckbox.addActionListener(runtimeUpdater);
         exporterTraceCheckbox.addActionListener(refreshFieldsSections);
         exporterDebugCheckbox.addActionListener(runtimeUpdater);
@@ -2336,14 +2326,20 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         return p;
     }
 
-    private JPanel buildIssuesSubPanel() {
+    private static JPanel buildTimingPanel(JCheckBox existing, JCheckBox fresh) {
         JPanel p = new JPanel(new MigLayout("insets 0, wrap 1", "[left]"));
-        p.add(issuesCriticalCheckbox);
-        p.add(issuesHighCheckbox);
-        p.add(issuesMediumCheckbox);
-        p.add(issuesLowCheckbox);
-        p.add(issuesInformationalCheckbox);
+        p.setOpaque(false);
+        p.setVisible(false);
+        p.add(existing);
+        p.add(fresh);
         return p;
+    }
+
+    private static List<String> selectedTimings(JCheckBox existing, JCheckBox fresh) {
+        List<String> selected = new ArrayList<>(2);
+        if (existing.isSelected()) selected.add("existing");
+        if (fresh.isSelected()) selected.add("new");
+        return selected;
     }
 
     private JPanel buildExporterSubPanel() {
@@ -3440,7 +3436,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
 
     private static String repeaterTabsStartupInfoTooltip() {
         return Tooltips.htmlRaw(
-                "<b>Repeater Tabs startup</b>",
+                "<b>Repeater existing: startup capture</b>",
                 "Burp does not expose Repeater tabs through the Montoya API. On Start, the exporter will walk "
                         + "existing Repeater tabs with a synchronous Swing UI pass on the EDT (Event Dispatch "
                         + "Thread). One startup pass runs normally, with at most one retry for unavailable tabs "
@@ -3578,12 +3574,9 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 .map(tool -> tool.configurationId())
                 .toList();
 
-        List<String> findingsSeverities = new ArrayList<>();
-        if (issuesCriticalCheckbox.isSelected()) findingsSeverities.add("critical");
-        if (issuesHighCheckbox.isSelected()) findingsSeverities.add("high");
-        if (issuesMediumCheckbox.isSelected()) findingsSeverities.add("medium");
-        if (issuesLowCheckbox.isSelected()) findingsSeverities.add("low");
-        if (issuesInformationalCheckbox.isSelected()) findingsSeverities.add("informational");
+        var snapshotOptions = new ConfigState.SnapshotOptions(
+                selectedTimings(sitemapExistingCheckbox, sitemapNewCheckbox),
+                selectedTimings(issuesExistingCheckbox, issuesNewCheckbox));
 
         List<String> exporterSubOptions = new ArrayList<>();
         if (exporterTraceCheckbox.isSelected()) exporterSubOptions.add(ConfigKeys.SRC_EXPORTER_TRACE);
@@ -3673,7 +3666,7 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                                 elasticPinnedTlsCertificateBase64)),
                 settingsSub,
                 trafficToolTypes,
-                findingsSeverities,
+                snapshotOptions,
                 exporterSubOptions,
                 currentExporterStatsIntervalSeconds(),
                 nonBlankOr(indexNameBaseTemplateField.getText(), ConfigState.DEFAULT_INDEX_NAME_BASE_TEMPLATE),
@@ -3866,11 +3859,11 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
         settingsProjectCheckbox.setName("src.settings.project");
         settingsUserCheckbox.setName("src.settings.user");
         settingsExpandButton.setName("src.settings.expand");
-        issuesCriticalCheckbox.setName("src.issues.critical");
-        issuesHighCheckbox.setName("src.issues.high");
-        issuesMediumCheckbox.setName("src.issues.medium");
-        issuesLowCheckbox.setName("src.issues.low");
-        issuesInformationalCheckbox.setName("src.issues.informational");
+        sitemapExpandButton.setName("src.sitemap.expand");
+        sitemapExistingCheckbox.setName("src.sitemap.existing");
+        sitemapNewCheckbox.setName("src.sitemap.new");
+        issuesExistingCheckbox.setName("src.issues.existing");
+        issuesNewCheckbox.setName("src.issues.new");
         issuesExpandButton.setName("src.issues.expand");
         for (TrafficToolCatalog.Tool tool : TrafficToolCatalog.tools()) {
             trafficToolCheckbox(tool).setName("src.traffic." + tool.configurationId());
@@ -3941,8 +3934,17 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
      */
     private void assignToolTips() {
         Tooltips.apply(settingsCheckbox, Tooltips.html("All settings."));
-        Tooltips.apply(sitemapCheckbox, Tooltips.html("All in-scope sitemaps."));
-        Tooltips.apply(issuesCheckbox, Tooltips.html("All findings (aka issues)."));
+        Tooltips.apply(sitemapCheckbox, Tooltips.html("In-scope Sitemap entries."));
+        Tooltips.apply(sitemapExpandButton, Tooltips.html("Sitemap sub-options."));
+        for (JCheckBox existing : List.of(sitemapExistingCheckbox, issuesExistingCheckbox)) {
+            Tooltips.apply(existing, Tooltips.html("Export the initial in-scope snapshot at each Start.",
+                    "Select New as well to keep checking for changes."));
+        }
+        for (JCheckBox fresh : List.of(sitemapNewCheckbox, issuesNewCheckbox)) {
+            Tooltips.apply(fresh, Tooltips.html("Check for new or changed in-scope entries every 30 seconds.",
+                    "Without Existing, the first snapshot sets a baseline and exports nothing.",
+                    "New alone skips entries added while stopped."));
+        }
         Tooltips.apply(trafficCheckbox, Tooltips.html("All in-scope traffic."));
         Tooltips.apply(exporterCheckbox, Tooltips.html(
                 "Burp Exporter runtime logs and metrics.",
@@ -3961,25 +3963,24 @@ public final class ConfigPanel extends JPanel implements ConfigController.Ui {
                 "Live traffic from Proxy (HTTP and WebSocket frames).",
                 "HTTP uses native Proxy callbacks; streamed responses may also produce independent History-backed snapshots for up to five minutes.",
                 "Live WebSocket frames use callback observations without History conversation/message ids.",
-                "For historic proxy traffic already in the table when Start is clicked, select Proxy History."));
+                "For traffic already in Proxy history at Start, select Proxy existing."));
         Tooltips.apply(trafficProxyHistoryCheckbox, Tooltips.html(
-                "Historic traffic from Proxy History (HTTP pairs and WebSocket frames).",
-                "This exports a one-time snapshot when Start is clicked.",
-                "The export is performed in smart batches to minimize performance impact to Burp. ",
-                "For ongoing and future proxy traffic, select Proxy."
+                "Exports a one-time snapshot of Burp's HTTP and WebSocket history at Start.",
+                "The exporter processes the snapshot in background batches.",
+                "For ongoing Proxy traffic, select Proxy new."
         ));
         Tooltips.apply(trafficRepeaterCheckbox, Tooltips.html(
-                "Traffic sent from live Repeater requests.",
+                "Requests sent from Repeater while export is running.",
+                "For tabs already open at Start, select Repeater existing.",
                 "Best-effort Repeater tab and group fields are included when Burp exposes a "
                         + "confident match.",
                 "Identical concurrent Repeater tabs can intentionally export null tab/group "
                         + "metadata instead of guessing."
         ));
         Tooltips.apply(trafficRepeaterTabsCheckbox, Tooltips.html(
-                "Historic traffic from Repeater tabs.",
-                "This exports a one-time snapshot when Start is clicked.",
+                "Exports a one-time snapshot of open Repeater tabs at Start.",
                 "Repeater tab and group labels are included when readable in Burp.",
-                "For ongoing and future Repeater traffic, select Repeater."
+                "For requests sent during export, select Repeater new."
         ));
         Tooltips.apply(trafficScannerCheckbox, Tooltips.html("All in-scope traffic sent from Scanner."));
         Tooltips.apply(trafficSequencerCheckbox, Tooltips.html("All in-scope traffic sent from Sequencer."));

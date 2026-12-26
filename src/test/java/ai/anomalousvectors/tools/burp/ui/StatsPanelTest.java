@@ -322,7 +322,7 @@ class StatsPanelTest {
         StatsPanel panel = onEdt(StatsPanel::new);
         JTable openSearchTable = JTable.class.cast(get(panel, "byIndexTable"));
         JTable fileTable = JTable.class.cast(get(panel, "fileByIndexTable"));
-        String subRowLabel = SinkCountTableSnapshot.SUBROW_INDENT + "Repeater Tabs";
+        String subRowLabel = SinkCountTableSnapshot.SUBROW_INDENT + "Repeater existing";
 
         onEdt(() -> call(panel, "refreshDashboard"));
 
@@ -440,7 +440,7 @@ class StatsPanelTest {
                     previous.sinks(),
                     previous.settingsSub(),
                     previous.trafficToolTypes(),
-                    previous.findingsSeverities(),
+                    previous.snapshotOptions(),
                     previous.enabledExportFieldsByIndex(),
                     new ConfigState.UiPreferences(1, ConfigState.defaultLogPanelPreferences())));
             StatsPanel panel = onEdt(StatsPanel::new);
@@ -492,7 +492,7 @@ class StatsPanelTest {
                     previous.sinks(),
                     previous.settingsSub(),
                     previous.trafficToolTypes(),
-                    previous.findingsSeverities(),
+                    previous.snapshotOptions(),
                     previous.enabledExportFieldsByIndex(),
                     ConfigState.defaultUiPreferences()));
             StatsPanel panel = onEdt(StatsPanel::new);
@@ -793,7 +793,7 @@ class StatsPanelTest {
             ConfigState.State state = runtimeState(true, false);
             RuntimeConfig.updateState(new ConfigState.State(
                     List.of(ConfigKeys.SRC_SETTINGS), state.scopeType(), state.customEntries(), state.sinks(),
-                    state.settingsSub(), state.trafficToolTypes(), state.findingsSeverities(),
+                    state.settingsSub(), state.trafficToolTypes(), state.snapshotOptions(),
                     state.enabledExportFieldsByIndex()));
             StatsPanel panel = onEdt(StatsPanel::new);
             JPanel miscCard = JPanel.class.cast(get(panel, "miscStatsCard"));
@@ -1066,7 +1066,7 @@ class StatsPanelTest {
                     previous.sinks(),
                     previous.settingsSub(),
                     previous.trafficToolTypes(),
-                    previous.findingsSeverities(),
+                    previous.snapshotOptions(),
                     previous.enabledExportFieldsByIndex(),
                     new ConfigState.UiPreferences(1, ConfigState.defaultLogPanelPreferences())));
             StatsPanel panel = onEdt(StatsPanel::new);
@@ -1100,7 +1100,7 @@ class StatsPanelTest {
                     previous.sinks(),
                     previous.settingsSub(),
                     previous.trafficToolTypes(),
-                    previous.findingsSeverities(),
+                    previous.snapshotOptions(),
                     previous.enabledExportFieldsByIndex(),
                     ConfigState.defaultUiPreferences()));
             StatsPanel panel = onEdt(StatsPanel::new);
@@ -1271,7 +1271,7 @@ class StatsPanelTest {
         onEdt(() -> call(panel, "refreshDashboard"));
 
         assertThat(sourceTableLong(indexModel, "Traffic", 4)).isEqualTo(3);
-        assertThat(sourceTableLong(indexModel, indent + "Proxy History", 4)).isEqualTo(3);
+        assertThat(sourceTableLong(indexModel, indent + "Proxy existing", 4)).isEqualTo(3);
     }
 
     @Test
@@ -1291,12 +1291,12 @@ class StatsPanelTest {
 
         assertThat(sourceTableLong(indexModel, "Traffic", 5)).isEqualTo(5);
         assertThat(sourceTableLong(indexModel, "Traffic", 6)).isEqualTo(4);
-        assertThat(sourceTableLong(indexModel, indent + "Proxy History", 5)).isEqualTo(2);
-        assertThat(sourceTableLong(indexModel, indent + "Repeater", 5)).isEqualTo(3);
-        assertThat(sourceTableLong(indexModel, indent + "Proxy History", 6)).isEqualTo(1);
+        assertThat(sourceTableLong(indexModel, indent + "Proxy existing", 5)).isEqualTo(2);
+        assertThat(sourceTableLong(indexModel, indent + "Repeater new", 5)).isEqualTo(3);
+        assertThat(sourceTableLong(indexModel, indent + "Proxy existing", 6)).isEqualTo(1);
         assertThat(sourceTableLong(indexModel, indent + "Intruder", 6)).isEqualTo(3);
         // Queued is a live retry-queue snapshot; empty queue shows 0 (not "-").
-        assertThat(sourceTableLong(indexModel, indent + "Proxy History", 3)).isZero();
+        assertThat(sourceTableLong(indexModel, indent + "Proxy existing", 3)).isZero();
     }
 
     @Test
@@ -1307,9 +1307,9 @@ class StatsPanelTest {
 
         onEdt(() -> call(panel, "refreshDashboard"));
 
-        long proxyBefore = sourceTableLong(indexModel, indent + "Proxy", 1);
+        long proxyBefore = sourceTableLong(indexModel, indent + "Proxy new", 1);
         long trafficIndexBefore = sourceTableLong(indexModel, "Traffic", 1);
-        long proxyFailuresBefore = sourceTableLong(indexModel, indent + "Proxy", 2);
+        long proxyFailuresBefore = sourceTableLong(indexModel, indent + "Proxy new", 2);
         long trafficIndexFailuresBefore = sourceTableLong(indexModel, "Traffic", 2);
 
         ExportStats.recordSuccess("traffic", 7);
@@ -1319,11 +1319,11 @@ class StatsPanelTest {
 
         onEdt(() -> call(panel, "refreshDashboard"));
 
-        // Live Proxy WebSocket counts roll up into Proxy while the Traffic row retains the
+        // Live Proxy WebSocket counts roll up into Proxy new while the Traffic row retains the
         // destination-wide total.
-        assertThat(sourceTableLong(indexModel, indent + "Proxy", 1) - proxyBefore).isEqualTo(7);
+        assertThat(sourceTableLong(indexModel, indent + "Proxy new", 1) - proxyBefore).isEqualTo(7);
         assertThat(sourceTableLong(indexModel, "Traffic", 1) - trafficIndexBefore).isEqualTo(7);
-        assertThat(sourceTableLong(indexModel, indent + "Proxy", 2) - proxyFailuresBefore).isEqualTo(2);
+        assertThat(sourceTableLong(indexModel, indent + "Proxy new", 2) - proxyFailuresBefore).isEqualTo(2);
         assertThat(sourceTableLong(indexModel, "Traffic", 2) - trafficIndexFailuresBefore).isEqualTo(2);
     }
 
@@ -1422,7 +1422,7 @@ class StatsPanelTest {
                     previous.sinks(),
                     previous.settingsSub(),
                     previous.trafficToolTypes(),
-                    previous.findingsSeverities(),
+                    previous.snapshotOptions(),
                     previous.enabledExportFieldsByIndex(),
                     ConfigState.defaultUiPreferences()));
             StatsPanel panel = onEdt(StatsPanel::new);
@@ -1455,7 +1455,7 @@ class StatsPanelTest {
                     previous.sinks(),
                     previous.settingsSub(),
                     previous.trafficToolTypes(),
-                    previous.findingsSeverities(),
+                    previous.snapshotOptions(),
                     previous.enabledExportFieldsByIndex(),
                     ConfigState.defaultUiPreferences()));
             StatsPanel panel = onEdt(StatsPanel::new);
@@ -1494,7 +1494,7 @@ class StatsPanelTest {
                     previous.sinks(),
                     previous.settingsSub(),
                     previous.trafficToolTypes(),
-                    previous.findingsSeverities(),
+                    previous.snapshotOptions(),
                     previous.enabledExportFieldsByIndex(),
                     new ConfigState.UiPreferences(3, ConfigState.defaultLogPanelPreferences())));
             StatsPanel panel = onEdt(StatsPanel::new);
@@ -1528,7 +1528,7 @@ class StatsPanelTest {
                     previous.sinks(),
                     previous.settingsSub(),
                     previous.trafficToolTypes(),
-                    previous.findingsSeverities(),
+                    previous.snapshotOptions(),
                     previous.enabledExportFieldsByIndex(),
                     new ConfigState.UiPreferences(2, ConfigState.defaultLogPanelPreferences())));
             StatsPanel panel = onEdt(StatsPanel::new);
@@ -1598,7 +1598,7 @@ class StatsPanelTest {
                     previous.sinks(),
                     previous.settingsSub(),
                     previous.trafficToolTypes(),
-                    previous.findingsSeverities(),
+                    previous.snapshotOptions(),
                     previous.enabledExportFieldsByIndex(),
                     new ConfigState.UiPreferences(3, ConfigState.defaultLogPanelPreferences())));
             StatsPanel panel = onEdt(StatsPanel::new);
@@ -1658,7 +1658,7 @@ class StatsPanelTest {
         String indent = SinkCountTableSnapshot.SUBROW_INDENT;
 
         onEdt(() -> call(panel, "refreshDashboard"));
-        long proxyBefore = sourceTableLong(fileIndexModel, indent + "Proxy", 1);
+        long proxyBefore = sourceTableLong(fileIndexModel, indent + "Proxy new", 1);
         long trafficBefore = sourceTableLong(fileIndexModel, "Traffic", 1);
 
         FileExportStats.recordSuccess("traffic", 5);
@@ -1666,7 +1666,7 @@ class StatsPanelTest {
         FileExportStats.recordTrafficToolTypeSuccess("PROXY", 5);
         onEdt(() -> call(panel, "refreshVisibleStats"));
 
-        assertThat(sourceTableLong(fileIndexModel, indent + "Proxy", 1) - proxyBefore).isEqualTo(5);
+        assertThat(sourceTableLong(fileIndexModel, indent + "Proxy new", 1) - proxyBefore).isEqualTo(5);
         assertThat(sourceTableLong(fileIndexModel, "Traffic", 1) - trafficBefore).isEqualTo(5);
         assertThat(onEdt(() -> {
             TimeSeries traffic = fileDocsSeriesByIndex.get("traffic");
@@ -1978,7 +1978,7 @@ class StatsPanelTest {
                         true),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null);
     }
 }

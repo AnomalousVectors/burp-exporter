@@ -81,7 +81,7 @@ class RuntimeConfigDestinationLockTest {
                 new ConfigState.Sinks(true, "C:/exports/" + identity, true, true,
                         true, 12.5, true, 90, true, "https://" + identity + ".example",
                         identity, identity, ConfigState.OPEN_SEARCH_TLS_VERIFY),
-                ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"), ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"), ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS, 30, identity,
                 Map.of("traffic", Set.of(identity.equals("first") ? "request" : "response")),
                 ConfigState.defaultUiPreferences());

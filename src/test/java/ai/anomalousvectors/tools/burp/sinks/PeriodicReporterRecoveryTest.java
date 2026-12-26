@@ -25,11 +25,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.testutils.LazySchedulers;
 import ai.anomalousvectors.tools.burp.testutils.Reflect;
+import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import ai.anomalousvectors.tools.burp.utils.SystemMetrics;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.concurrent.LazyScheduler;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator.Lane;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator.Status;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -60,6 +64,171 @@ class PeriodicReporterRecoveryTest {
         ExportReporterLifecycle.resetForTests();
         MontoyaApiProvider.set(previousApi);
         RuntimeConfig.updateState(previousState);
+    }
+
+    @Test
+    void mixedSelectionsExportOnlyTheRequestedPhasesAndRestartWithFreshKeys() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var old = issue("old");
+        var added = issue("added");
+        var stopped = issue("while-stopped");
+        var later = issue("later");
+        when(map.issues()).thenReturn(List.of(old));
+        var request = exchange();
+        when(map.requestResponses()).thenReturn(List.of(request));
+        var timing = new ConfigState.SnapshotOptions(List.of("existing"), List.of("new"));
+        configure(api, timing);
+        captureBoth();
+        assertThat(Files.readString(output("sitemap"))).contains("example.invalid/recovered");
+        assertThat(output("findings")).doesNotExist();
+        assertThat(ExportStats.getSuccessCount("findings")).isZero();
+        assertThat(LazySchedulers.peek(SitemapIndexReporter.class, "SCHEDULER")).isNull();
+        assertThat(LazySchedulers.peek(FindingsIndexReporter.class, "SCHEDULER")).isNotNull();
+        when(map.issues()).thenReturn(List.of(old, added));
+        FindingsIndexReporter.pushNewIssuesOnly();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(Files.readString(output("findings"))).containsOnlyOnce("\"added\"").doesNotContain("\"old\"");
+
+        when(map.issues()).thenReturn(List.of(old, added, stopped));
+        configure(api, new ConfigState.SnapshotOptions(List.of(), List.of("new")));
+        captureBoth();
+        when(map.issues()).thenReturn(List.of(old, added, stopped, later));
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(Files.readString(output("findings"))).contains("\"later\"").doesNotContain("while-stopped");
+    }
+
+    @Test
+    void emptyAndMultiSliceBaselinesFinishWithoutRecordingDelivery() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var repeated = issue("repeated");
+        var last = issue("last");
+        var issues = new java.util.ArrayList<>(java.util.Collections.nCopies(301, repeated));
+        issues.add(last);
+        when(map.issues()).thenReturn(issues).thenReturn(List.of(last));
+        var added = exchange("added");
+        when(map.requestResponses()).thenReturn(List.of()).thenReturn(List.of(added));
+        configure(api, new ConfigState.SnapshotOptions(List.of("new"), List.of("new")));
+        List<String> progress = new CopyOnWriteArrayList<>();
+        Logger.LogListener listener = (level, message) -> {
+            if (message.startsWith("[StartupExport] Findings:")) progress.add(message);
+        };
+        Logger.registerListener(listener);
+        try {
+            captureBoth();
+            javax.swing.SwingUtilities.invokeAndWait(() -> { });
+            assertThat(progress).filteredOn(line -> line.contains("slice lane="))
+                    .hasSize(2).satisfiesExactly(
+                            first -> assertThat(first).contains("range=0-49"),
+                            lastSlice -> assertThat(lastSlice).contains("range=300-301", "reason=complete"));
+            assertThat(progress).anyMatch(line -> line.contains("baseline complete; checked=302"));
+        } finally {
+            Logger.unregisterListener(listener);
+        }
+        assertThat(StartupSnapshotCoordinator.startupStatus())
+                .containsEntry(Lane.FINDINGS, Status.FINISHED).containsEntry(Lane.SITEMAP, Status.FINISHED);
+        assertThat(ExportStats.getSnapshotLastRun(ExportStats.SNAPSHOT_FINDINGS)).isNull();
+        assertThat(ExportStats.getSnapshotLastRun(ExportStats.SNAPSHOT_SITEMAP)).isNull();
+        assertThat(ExportStats.getSnapshotBuildAheadReservedBytes()).isZero();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        SitemapIndexReporter.pushNewItemsOnly();
+        assertThat(output("findings")).doesNotExist();
+        assertThat(Files.readString(output("sitemap"))).contains("example.invalid/added");
+    }
+
+    @Test
+    void failedBaselineDoesNotPublishPartialKeysOrStartPolling() {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var broken = issue("broken");
+        when(broken.detail()).thenThrow(new IllegalStateException(FAILURE));
+        var initial = List.of(issue("first"), broken);
+        when(map.issues()).thenReturn(initial);
+        when(map.requestResponses()).thenReturn(failingList());
+        configure(api, new ConfigState.SnapshotOptions(List.of("new"), List.of("new")));
+        captureBoth();
+        assertThat(StartupSnapshotCoordinator.startupStatus())
+                .containsEntry(Lane.FINDINGS, Status.FAILED).containsEntry(Lane.SITEMAP, Status.FAILED);
+        assertThat(LazySchedulers.peek(FindingsIndexReporter.class, "SCHEDULER")).isNull();
+        assertThat(LazySchedulers.peek(SitemapIndexReporter.class, "SCHEDULER")).isNull();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        SitemapIndexReporter.pushNewItemsOnly();
+        assertThat(output("findings")).doesNotExist();
+        assertThat(output("sitemap")).doesNotExist();
+    }
+
+    @Test
+    void newOnlyRetriesListCopyAndCapturesAdditionsAfterTheListWasRead() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var retained = new java.util.ArrayList<HttpRequestResponse>();
+        var first = exchange("first");
+        var next = exchange("next");
+        retained.add(first);
+        when(first.annotations()).thenAnswer(call -> {
+            if (retained.size() == 1) retained.add(next);
+            return null;
+        });
+        when(map.requestResponses()).thenReturn(failingList()).thenReturn(retained);
+        configure(api, new ConfigState.SnapshotOptions(List.of("new"), List.of()));
+        captureBoth();
+        assertThat(output("sitemap")).doesNotExist();
+        assertThat(StartupSnapshotCoordinator.startupStatus()).containsEntry(Lane.SITEMAP, Status.FINISHED);
+        SitemapIndexReporter.pushNewItemsOnly();
+        assertThat(Files.readString(output("sitemap"))).contains("example.invalid/next")
+                .doesNotContain("example.invalid/first");
+    }
+
+    @Test
+    void enablingNewDuringExportBaselinesTheDisabledSourceAndHonorsScope() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var first = exchange("first");
+        var second = exchange("second");
+        var outside = exchange("outside");
+        when(outside.request().url()).thenReturn("https://excluded.invalid/outside");
+        when(map.requestResponses()).thenReturn(List.of(first)).thenReturn(List.of(first, second, outside));
+        configure(api, new ConfigState.SnapshotOptions(List.of(), List.of()));
+        captureBoth();
+        var state = RuntimeConfig.getState();
+        RuntimeConfig.updateState(new ConfigState.State(List.of("sitemap"), "custom",
+                List.of(new ConfigState.ScopeEntry("example.invalid", ConfigState.Kind.STRING)),
+                state.sinks(), state.settingsSub(), state.trafficToolTypes(),
+                new ConfigState.SnapshotOptions(List.of("new"), List.of()), null));
+        SitemapIndexReporter.refreshScheduleForCurrentState();
+        assertThat(StartupSnapshotCoordinator.awaitIdle(RuntimeConfig.currentExportRunToken(), 5000)).isTrue();
+        SitemapIndexReporter.pushNewItemsOnly();
+        assertThat(Files.readString(output("sitemap"))).contains("example.invalid/second")
+                .doesNotContain("example.invalid/first", "example.invalid/outside");
+        RuntimeConfig.updateState(state);
+        SitemapIndexReporter.refreshScheduleForCurrentState();
+        SitemapIndexReporter.pushNewItemsOnly();
+        org.mockito.Mockito.verify(map, org.mockito.Mockito.times(2)).requestResponses();
+    }
+
+    private static AuditIssue issue(String name) {
+        var issue = mock(AuditIssue.class);
+        var service = service();
+        when(issue.name()).thenReturn(name);
+        when(issue.severity()).thenReturn(AuditIssueSeverity.LOW);
+        when(issue.baseUrl()).thenReturn("https://example.invalid/");
+        when(issue.confidence()).thenReturn(AuditIssueConfidence.CERTAIN);
+        when(issue.httpService()).thenReturn(service);
+        return issue;
+    }
+
+    private static void captureBoth() {
+        FindingsIndexReporter.pushSnapshotNow();
+        FindingsIndexReporter.start();
+        SitemapIndexReporter.pushSnapshotNow();
+        SitemapIndexReporter.start();
+        assertThat(StartupSnapshotCoordinator.awaitIdle(RuntimeConfig.currentExportRunToken(), 5000)).isTrue();
     }
 
     @Test
@@ -265,6 +434,10 @@ class PeriodicReporterRecoveryTest {
     }
 
     private void configure(MontoyaApi api) {
+        configure(api, ConfigState.DEFAULT_SNAPSHOT_OPTIONS);
+    }
+
+    private void configure(MontoyaApi api, ConfigState.SnapshotOptions options) {
         ExportReporterLifecycle.resetForTests();
         MontoyaApiProvider.set(api);
         RuntimeConfig.updateState(new ConfigState.State(
@@ -272,7 +445,7 @@ class PeriodicReporterRecoveryTest {
                 ConfigKeys.SCOPE_ALL, List.of(),
                 new ConfigState.Sinks(true, directory.toString(), false, true, false, "", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
+                options, ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, null));
         RuntimeConfig.setExportRunning(true);
         RuntimeConfig.setExportStarting(false);
@@ -303,15 +476,19 @@ class PeriodicReporterRecoveryTest {
     }
 
     private static HttpRequestResponse exchange() {
-        byte[] raw = "GET /recovered HTTP/1.1\r\nHost: example.invalid\r\n\r\n".getBytes(StandardCharsets.UTF_8);
+        return exchange("recovered");
+    }
+
+    private static HttpRequestResponse exchange(String path) {
+        byte[] raw = ("GET /" + path + " HTTP/1.1\r\nHost: example.invalid\r\n\r\n").getBytes(StandardCharsets.UTF_8);
         ByteArray bytes = mock(ByteArray.class);
         when(bytes.getBytes()).thenReturn(raw);
         when(bytes.length()).thenReturn(raw.length);
         HttpRequest request = mock(HttpRequest.class);
-        when(request.url()).thenReturn("https://example.invalid/recovered");
+        when(request.url()).thenReturn("https://example.invalid/" + path);
         when(request.method()).thenReturn("GET");
-        when(request.path()).thenReturn("/recovered");
-        when(request.pathWithoutQuery()).thenReturn("/recovered");
+        when(request.path()).thenReturn("/" + path);
+        when(request.pathWithoutQuery()).thenReturn("/" + path);
         when(request.query()).thenReturn("");
         when(request.httpVersion()).thenReturn("HTTP/1.1");
         when(request.toByteArray()).thenReturn(bytes);

@@ -140,34 +140,28 @@ class ConfigPanelFieldsSectionsEnablementHeadlessTest {
     @Test
     void unselecting_findings_data_source_disables_findings_fields_section() throws Exception {
         JCheckBox issuesCheckbox = Reflect.get(panel, "issuesCheckbox", TriStateCheckBox.class);
-        JCheckBox issuesCriticalCheckbox = Reflect.get(panel, "issuesCriticalCheckbox", JCheckBox.class);
+        JCheckBox issuesExistingCheckbox = Reflect.get(panel, "issuesExistingCheckbox", JCheckBox.class);
         Map<String, JPanel> headerRows = Reflect.stringKeyedMap(panel, "fieldsSectionHeaderRows", JPanel.class);
         Map<String, JPanel> subPanels = Reflect.stringKeyedMap(panel, "fieldsSubPanels", JPanel.class);
         Map<String, Map<String, JCheckBox>> fieldCheckboxesByIndex = Reflect.stringKeyedNestedMap(panel, "fieldCheckboxesByIndex", JCheckBox.class);
 
         SwingUtilities.invokeAndWait(() -> {
-            issuesCriticalCheckbox.setSelected(true);
+            issuesExistingCheckbox.setSelected(true);
             runRefresh(panel);
         });
         assertThat(sectionEnabled("findings", headerRows, subPanels, fieldCheckboxesByIndex)).isTrue();
 
-        JCheckBox issuesHighCheckbox = Reflect.get(panel, "issuesHighCheckbox", JCheckBox.class);
-        JCheckBox issuesMediumCheckbox = Reflect.get(panel, "issuesMediumCheckbox", JCheckBox.class);
-        JCheckBox issuesLowCheckbox = Reflect.get(panel, "issuesLowCheckbox", JCheckBox.class);
-        JCheckBox issuesInformationalCheckbox = Reflect.get(panel, "issuesInformationalCheckbox", JCheckBox.class);
+        JCheckBox issuesNewCheckbox = Reflect.get(panel, "issuesNewCheckbox", JCheckBox.class);
         SwingUtilities.invokeAndWait(() -> {
             issuesCheckbox.setSelected(false);
-            issuesCriticalCheckbox.setSelected(false);
-            issuesHighCheckbox.setSelected(false);
-            issuesMediumCheckbox.setSelected(false);
-            issuesLowCheckbox.setSelected(false);
-            issuesInformationalCheckbox.setSelected(false);
+            issuesExistingCheckbox.setSelected(false);
+            issuesNewCheckbox.setSelected(false);
             runRefresh(panel);
         });
         assertThat(sectionEnabled("findings", headerRows, subPanels, fieldCheckboxesByIndex)).isFalse();
 
         SwingUtilities.invokeAndWait(() -> {
-            issuesCriticalCheckbox.setSelected(true);
+            issuesExistingCheckbox.setSelected(true);
             runRefresh(panel);
         });
         assertThat(sectionEnabled("findings", headerRows, subPanels, fieldCheckboxesByIndex)).isTrue();

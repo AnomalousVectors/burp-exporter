@@ -11,6 +11,35 @@ import org.junit.jupiter.api.Test;
 class ConfigImportResilienceTest {
 
     @Test
+    void legacySeverityRestrictionWarnsOnlyWhenItBroadensEnabledIssues() throws IOException {
+        String profile = """
+                {"dataSources":["findings"],"dataSourceOptions":{"findings":["HIGH","low"]}}
+                """;
+        var result = ConfigJsonMapper.parse(profile);
+        assertThat(result.state().snapshotOptions()).isEqualTo(ConfigState.DEFAULT_SNAPSHOT_OPTIONS);
+        assertThat(result.report().formatControlStatusSummary(null)).contains("all eligible severities");
+        assertThat(result.report().formatLogLines(1)).anyMatch(line -> line.contains("all eligible severities"));
+        assertThat(ConfigJsonMapper.build(result.state())).doesNotContain("\"high\"", "\"low\"");
+        for (String unchanged : new String[] {
+                profile.replace("[\"findings\"]", "[]"),
+                profile.replace("\"HIGH\",\"low\"", ""),
+                profile.replace("\"HIGH\"", "\"critical\",\"high\",\"medium\",\"informational\"")}) {
+            assertThat(ConfigJsonMapper.parse(unchanged).report().isEmpty()).isTrue();
+        }
+    }
+
+    @Test
+    void emptyOrUnknownTimingsCannotEnableBacklogDelivery() throws IOException {
+        var result = ConfigJsonMapper.parse("""
+                {"dataSourceOptions":{"sitemap":[],"issues":["unsupported"]}}
+                """);
+        assertThat(result.state().dataSources()).doesNotContain("findings", "sitemap");
+        assertThat(result.report().warnings()).anyMatch(w -> w.jsonPath().equals("dataSourceOptions.issues"));
+        var roundTrip = ConfigJsonMapper.parseState(ConfigJsonMapper.build(result.state()));
+        assertThat(roundTrip.dataSources()).doesNotContain("findings", "sitemap");
+    }
+
+    @Test
     void parse_reportsUnknownValues_butAppliesRecognizedSettings() throws IOException {
         String json = """
                 {
@@ -43,7 +72,7 @@ class ConfigImportResilienceTest {
         assertThat(result.state().dataSources()).contains("traffic");
         assertThat(result.state().dataSources()).doesNotContain("legacy_source");
         assertThat(result.state().trafficToolTypes()).containsExactly("proxy");
-        assertThat(result.state().findingsSeverities()).containsExactly("high");
+        assertThat(result.state().snapshotOptions()).isEqualTo(ConfigState.DEFAULT_SNAPSHOT_OPTIONS);
         assertThat(result.state().enabledExportFieldsByIndex())
                 .containsKey("traffic")
                 .satisfies(map -> assertThat(map.get("traffic")).isEqualTo(Set.of("request.url.raw")));

@@ -112,7 +112,7 @@ class DiskSpaceGuardTest {
                 List.of(ConfigKeys.SRC_TRAFFIC), ConfigKeys.SCOPE_ALL, List.of(),
                 new ConfigState.Sinks(true, root.toString(), true, false, false, "", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         RuntimeConfig.setExportRunning(true);
     }
 }

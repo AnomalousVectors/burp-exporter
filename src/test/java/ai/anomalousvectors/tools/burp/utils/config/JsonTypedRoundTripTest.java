@@ -26,7 +26,7 @@ class JsonTypedRoundTripTest {
                         true, 7d,
                         true, 91,
                         true, "https://opensearch.url:9200", "", "", false),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS, ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null
         );
@@ -55,7 +55,7 @@ class JsonTypedRoundTripTest {
         var state = new ConfigState.State(
                 List.of("settings"), "all", null,
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         );
 
@@ -71,7 +71,7 @@ class JsonTypedRoundTripTest {
         var state = new ConfigState.State(
                 List.of("traffic"), "burp", null,
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         );
 
@@ -89,7 +89,7 @@ class JsonTypedRoundTripTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 List.of(ConfigKeys.SRC_SETTINGS_PROJECT),
                 List.of("proxy", "repeater"),
-                List.of("high", "critical"),
+                new ConfigState.SnapshotOptions(List.of("existing"), List.of("new")),
                 List.of(ConfigKeys.SRC_EXPORTER_INFO, ConfigKeys.SRC_EXPORTER_STATS),
                 45,
                 null
@@ -102,13 +102,13 @@ class JsonTypedRoundTripTest {
         assertThat(json).contains("\"proxy\"");
         assertThat(json).contains("\"repeater\"");
         assertThat(json).contains("\"findings\"");
-        assertThat(json).contains("\"high\"");
-        assertThat(json).contains("\"critical\"");
+        assertThat(json).contains("\"existing\"");
+        assertThat(json).contains("\"new\"");
         assertThat(json).contains("\"exporter\"");
         assertThat(json).contains("\"exporterStatsIntervalSeconds\" : 45");
         assertThat(parsed.settingsSub()).containsExactly(ConfigKeys.SRC_SETTINGS_PROJECT);
         assertThat(parsed.trafficToolTypes()).containsExactly("proxy", "repeater");
-        assertThat(parsed.findingsSeverities()).containsExactlyInAnyOrder("high", "critical");
+        assertThat(parsed.snapshotOptions()).isEqualTo(state.snapshotOptions());
         assertThat(parsed.exporterSubOptions()).containsExactly(ConfigKeys.SRC_EXPORTER_INFO, ConfigKeys.SRC_EXPORTER_STATS);
         assertThat(parsed.exporterStatsIntervalSeconds()).isEqualTo(45);
     }
@@ -120,7 +120,7 @@ class JsonTypedRoundTripTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy", "proxy_history", "repeater", "repeater_tabs"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null
@@ -139,7 +139,7 @@ class JsonTypedRoundTripTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 "${now:yyyyMMdd}-tool-burp",
@@ -184,7 +184,7 @@ class JsonTypedRoundTripTest {
                         openSearchOptions),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);
@@ -280,7 +280,7 @@ class JsonTypedRoundTripTest {
                                 "")),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);
@@ -334,7 +334,7 @@ class JsonTypedRoundTripTest {
                         ConfigState.defaultElasticsearchOptions()),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);
@@ -401,7 +401,7 @@ class JsonTypedRoundTripTest {
                         elasticsearchOptions),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);
@@ -424,10 +424,10 @@ class JsonTypedRoundTripTest {
         ConfigState.State parsed = ConfigJsonMapper.parseState(legacy);
         assertThat(parsed.dataSources()).contains("traffic", ConfigKeys.SRC_EXPORTER);
         assertThat(parsed.trafficToolTypes()).containsExactly(
-                "burp_ai", "extensions", "intruder", "proxy",
-                "proxy_history", "repeater", "scanner", "sequencer");
+                "burp_ai", "extensions", "intruder", "proxy_history",
+                "proxy", "repeater", "scanner", "sequencer");
         assertThat(parsed.settingsSub()).containsExactlyInAnyOrder(ConfigKeys.SRC_SETTINGS_PROJECT, ConfigKeys.SRC_SETTINGS_USER);
-        assertThat(parsed.findingsSeverities()).containsExactlyInAnyOrder("critical", "high", "medium", "low", "informational");
+        assertThat(parsed.snapshotOptions()).isEqualTo(ConfigState.DEFAULT_SNAPSHOT_OPTIONS);
         assertThat(parsed.exporterSubOptions()).containsExactlyElementsOf(ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS);
         assertThat(parsed.exporterStatsIntervalSeconds()).isEqualTo(ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS);
     }
@@ -489,7 +489,7 @@ class JsonTypedRoundTripTest {
                         "https://opensearch.url:9200", "", "", ConfigState.OPEN_SEARCH_TLS_VERIFY),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 trafficWithoutIntruder,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 Map.of("settings", Set.of("project", "user", "burp.version")),
@@ -518,7 +518,7 @@ class JsonTypedRoundTripTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);
@@ -560,7 +560,7 @@ class JsonTypedRoundTripTest {
                 List.of("settings", "traffic"), "all", List.of(),
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS, ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 enabledByIndex);
 
@@ -580,7 +580,7 @@ class JsonTypedRoundTripTest {
         var state = new ConfigState.State(
                 List.of("settings", "traffic"), "all", List.of(),
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS, ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 enabledByIndex
         );
@@ -599,7 +599,7 @@ class JsonTypedRoundTripTest {
         var state = new ConfigState.State(
                 List.of("traffic"), "all", List.of(),
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS, ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 enabledByIndex
         );
@@ -683,7 +683,7 @@ class JsonTypedRoundTripTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null,
@@ -716,7 +716,7 @@ class JsonTypedRoundTripTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null,
                 new ConfigState.UiPreferences(
                         ConfigState.DEFAULT_STATS_CHART_STYLE,

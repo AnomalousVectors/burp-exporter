@@ -73,7 +73,8 @@ public final class ExporterIndexConfigReporter {
         Map<String, Object> opts = new LinkedHashMap<>();
         opts.put("settings", state.settingsSub() != null ? new ArrayList<>(state.settingsSub()) : List.of());
         opts.put("traffic", state.trafficToolTypes() != null ? new ArrayList<>(state.trafficToolTypes()) : List.of());
-        opts.put("findings", state.findingsSeverities() != null ? new ArrayList<>(state.findingsSeverities()) : List.of());
+        opts.put("sitemap", state.snapshotOptions().sitemap());
+        opts.put("issues", state.snapshotOptions().issues());
         opts.put("exporter", state.exporterSubOptions() != null ? new ArrayList<>(state.exporterSubOptions()) : List.of());
         opts.put("exporter_stats_interval_seconds", state.exporterStatsIntervalSeconds());
         message.put("data_source_options", opts);

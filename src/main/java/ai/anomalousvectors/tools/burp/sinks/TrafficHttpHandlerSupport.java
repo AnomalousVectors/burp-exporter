@@ -144,7 +144,7 @@ class TrafficHttpHandlerSupport implements HttpHandler {
      * Whether null/unknown tool-source traffic should be exported.
      *
      * <p>Some Burp flows do not provide tool source on response/request callbacks. We allow these
-     * events when Proxy export is enabled so normal browser-driven Proxy traffic is not dropped.</p>
+     * events when "Proxy new" is enabled so normal browser-driven Proxy traffic is not dropped.</p>
      */
     private static boolean shouldExportNullToolSourceTraffic() {
         return RuntimeConfig.trafficExportGate().includesToolType("proxy");

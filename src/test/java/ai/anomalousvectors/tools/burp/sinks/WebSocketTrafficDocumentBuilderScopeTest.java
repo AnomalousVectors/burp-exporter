@@ -44,7 +44,7 @@ class WebSocketTrafficDocumentBuilderScopeTest {
                 null,
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
 
         MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
@@ -83,7 +83,7 @@ class WebSocketTrafficDocumentBuilderScopeTest {
                 null,
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
 
         MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
@@ -105,7 +105,7 @@ class WebSocketTrafficDocumentBuilderScopeTest {
                 null,
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
 
         MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);

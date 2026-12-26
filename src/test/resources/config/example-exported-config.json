@@ -4,7 +4,7 @@
   "dataSourceOptions" : {
     "settings" : [ "project" ],
     "traffic" : [ "extensions", "proxy" ],
-    "findings" : [ "high", "low" ],
+    "issues" : [ "new" ],
     "exporter" : [ "info", "warn", "stats", "config" ],
     "exporterStatsIntervalSeconds" : 45
   },

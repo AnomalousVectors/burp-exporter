@@ -23,11 +23,10 @@ import net.miginfocom.swing.MigLayout;
  * <p>{@link ConfigPanel} owns the checkbox instances, names, and listeners. This builder receives
  * those components so the UI layout stays centralized without duplicating state.</p>
  *
- * <p>Settings, Findings, Traffic, and Exporter expose collapsible sub-options. Sitemap remains a
- * single row.</p>
+ * <p>Each source exposes collapsible sub-options.</p>
  */
 public final class ConfigSourcesPanel {
-    /** Display size for Sources notice icons (CE + Repeater Tabs). */
+    /** Display size for Sources notice icons (CE and Repeater existing). */
     private static final int NOTICE_ICON_SIZE = 16;
 
     private static final String COMMUNITY_ICON_TOOLTIP = Tooltips.html("Unsupported in Community Edition.");
@@ -47,6 +46,8 @@ public final class ConfigSourcesPanel {
     private final JCheckBox exporterCheckbox;
     private final JButton settingsExpandButton;
     private final JPanel settingsSubPanel;
+    private final JButton sitemapExpandButton;
+    private final JPanel sitemapSubPanel;
     private final JButton issuesExpandButton;
     private final JPanel issuesSubPanel;
     private final JButton trafficExpandButton;
@@ -67,6 +68,8 @@ public final class ConfigSourcesPanel {
      * @param exporterCheckbox Exporter source selection
      * @param settingsExpandButton Settings sub-option toggle
      * @param settingsSubPanel Settings sub-options
+     * @param sitemapExpandButton Sitemap sub-option toggle
+     * @param sitemapSubPanel Sitemap sub-options
      * @param issuesExpandButton Issues sub-option toggle
      * @param issuesSubPanel Issues sub-options
      * @param trafficExpandButton Traffic sub-option toggle
@@ -84,6 +87,8 @@ public final class ConfigSourcesPanel {
                               JCheckBox exporterCheckbox,
                               JButton settingsExpandButton,
                               JPanel settingsSubPanel,
+                              JButton sitemapExpandButton,
+                              JPanel sitemapSubPanel,
                               JButton issuesExpandButton,
                               JPanel issuesSubPanel,
                               JButton trafficExpandButton,
@@ -99,6 +104,8 @@ public final class ConfigSourcesPanel {
         this.exporterCheckbox = Objects.requireNonNull(exporterCheckbox, "exporterCheckbox");
         this.settingsExpandButton = Objects.requireNonNull(settingsExpandButton, "settingsExpandButton");
         this.settingsSubPanel = Objects.requireNonNull(settingsSubPanel, "settingsSubPanel");
+        this.sitemapExpandButton = Objects.requireNonNull(sitemapExpandButton, "sitemapExpandButton");
+        this.sitemapSubPanel = Objects.requireNonNull(sitemapSubPanel, "sitemapSubPanel");
         this.issuesExpandButton = Objects.requireNonNull(issuesExpandButton, "issuesExpandButton");
         this.issuesSubPanel = Objects.requireNonNull(issuesSubPanel, "issuesSubPanel");
         this.trafficExpandButton = Objects.requireNonNull(trafficExpandButton, "trafficExpandButton");
@@ -180,7 +187,8 @@ public final class ConfigSourcesPanel {
         panel.add(parentRow(settingsCheckbox, settingsExpandButton, null, indentPx), "wrap");
         panel.add(settingsSubPanel, GAPLEFT + subIndent + ", wrap");
 
-        panel.add(sitemapCheckbox, GAPLEFT + indentPx);
+        panel.add(parentRow(sitemapCheckbox, sitemapExpandButton, null, indentPx), "wrap");
+        panel.add(sitemapSubPanel, GAPLEFT + subIndent + ", wrap");
 
         // Findings: main checkbox + inline +/-; then sub-panel
         panel.add(parentRow(issuesCheckbox, issuesExpandButton, issuesCommunityIndicator, indentPx), "wrap");

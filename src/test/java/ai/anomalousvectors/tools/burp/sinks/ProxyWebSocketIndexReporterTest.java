@@ -97,7 +97,7 @@ class ProxyWebSocketIndexReporterTest {
                         false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 tools,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
     }
 

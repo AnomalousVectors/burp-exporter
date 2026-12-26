@@ -27,10 +27,10 @@ public final class TrafficToolCatalog {
         BURP_AI("burp_ai", "BURP_AI", "Burp AI", true, false, 1),
         EXTENSIONS("extensions", "EXTENSIONS", "Extensions", true, true, 1 << 1),
         INTRUDER("intruder", "INTRUDER", "Intruder", true, true, 1 << 2),
-        PROXY("proxy", "PROXY", "Proxy", true, true, 1 << 3),
-        PROXY_HISTORY("proxy_history", "PROXY_HISTORY", "Proxy History", true, true, 1 << 4),
-        REPEATER("repeater", "REPEATER", "Repeater", true, true, 1 << 5),
-        REPEATER_TABS("repeater_tabs", "REPEATER_TABS", "Repeater Tabs", false, true, 1 << 6),
+        PROXY_HISTORY("proxy_history", "PROXY_HISTORY", "Proxy existing", true, true, 1 << 4),
+        PROXY("proxy", "PROXY", "Proxy new", true, true, 1 << 3),
+        REPEATER_TABS("repeater_tabs", "REPEATER_TABS", "Repeater existing", false, true, 1 << 6),
+        REPEATER("repeater", "REPEATER", "Repeater new", true, true, 1 << 5),
         SCANNER("scanner", "SCANNER", "Scanner", true, false, 1 << 7),
         SEQUENCER("sequencer", "SEQUENCER", "Sequencer", true, true, 1 << 8);
 

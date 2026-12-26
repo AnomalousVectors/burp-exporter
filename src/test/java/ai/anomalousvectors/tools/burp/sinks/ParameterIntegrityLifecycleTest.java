@@ -228,7 +228,7 @@ class ParameterIntegrityLifecycleTest {
                 ConfigKeys.SCOPE_ALL, List.of(),
                 new ConfigState.Sinks(true, root.toString(), false, true, false, "", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, List.of(),
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, List.of(),
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, null));
         RuntimeConfig.setExportRunning(true);
         RuntimeConfig.setExportStarting(false);

@@ -29,7 +29,7 @@ class JsonFormattingTest {
                 ),
                 List.of(ConfigKeys.SRC_SETTINGS_PROJECT),
                 List.of("proxy", "repeater"),
-                List.of("high", "critical"),
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         );
 

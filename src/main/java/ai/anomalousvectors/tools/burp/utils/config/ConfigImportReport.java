@@ -30,7 +30,9 @@ public final class ConfigImportReport {
         /** Scope shorthand array value other than {@code all} or {@code burp}. */
         UNRECOGNIZED_SCOPE,
         /** Value removed because it is unavailable in the current Burp edition. */
-        EDITION_STRIPPED
+        EDITION_STRIPPED,
+        /** A saved severity restriction no longer limits Issues export. */
+        LEGACY_SEVERITY
     }
 
     /**
@@ -58,7 +60,12 @@ public final class ConfigImportReport {
         String value = rejectedValue == null || rejectedValue.isBlank()
                 ? "<unspecified>"
                 : rejectedValue.trim();
-        warnings.add(new Warning(kind, jsonPath.trim(), value));
+        Warning warning = new Warning(kind, jsonPath.trim(), value);
+        if (kind == Kind.LEGACY_SEVERITY) {
+            warnings.addFirst(warning);
+        } else {
+            warnings.add(warning);
+        }
     }
 
     /** Returns whether no skipped settings have been recorded. */
@@ -145,6 +152,7 @@ public final class ConfigImportReport {
         String path = DiagnosticText.value(warning.jsonPath());
         String value = DiagnosticText.value(warning.rejectedValue());
         return switch (warning.kind()) {
+            case LEGACY_SEVERITY -> formatWarningBrief(warning);
             case UNKNOWN_KEY -> path + " (unknown key)";
             case UNKNOWN_VALUE, UNSUPPORTED_FORMAT, UNRECOGNIZED_SCOPE -> path + " = \"" + value + "\"";
             case EDITION_STRIPPED -> path + " = \"" + value
@@ -156,6 +164,7 @@ public final class ConfigImportReport {
         String path = DiagnosticText.value(warning.jsonPath());
         String value = DiagnosticText.value(warning.rejectedValue());
         return switch (warning.kind()) {
+            case LEGACY_SEVERITY -> path + " severity filter. Issues now includes all eligible severities.";
             case UNKNOWN_KEY -> path;
             case EDITION_STRIPPED -> path + " \"" + value + "\" (edition)";
             default -> path + " \"" + value + "\"";

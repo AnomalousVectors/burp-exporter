@@ -7,6 +7,7 @@ import java.util.List;
 import ai.anomalousvectors.tools.burp.sinks.TrafficRouteBucket;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.FileExportStats;
+import ai.anomalousvectors.tools.burp.utils.config.TrafficToolCatalog;
 
 /** Immutable database/file count-table values shared by Swing and clipboard rendering. */
 record SinkCountTableSnapshot(List<String> columns, List<Row> rows) {
@@ -196,37 +197,29 @@ record SinkCountTableSnapshot(List<String> columns, List<Row> rows) {
     }
 
     private static void appendFileTrafficRows(List<Row> rows) {
-        for (String sourceKey : FileExportStats.getTrafficToolTypeKeys()) {
-            if (!"UNKNOWN".equals(sourceKey)) {
-                rows.add(row(
-                        SUBROW_INDENT + StatsPanelFormatters.formatKeyLabel(sourceKey),
-                        TrafficRouteBucket.resolveFileSourceSuccess(sourceKey),
-                        TrafficRouteBucket.resolveFileSourceFailure(sourceKey),
-                        "-",
-                        "-",
-                        "-",
-                        "-",
-                        "-",
-                        "-",
-                        "-"));
-            }
+        for (TrafficToolCatalog.Tool tool : TrafficToolCatalog.tools()) {
+            String sourceKey = tool.statisticsKey();
+            rows.add(row(
+                    SUBROW_INDENT + tool.displayLabel(),
+                    TrafficRouteBucket.resolveFileSourceSuccess(sourceKey),
+                    TrafficRouteBucket.resolveFileSourceFailure(sourceKey),
+                    "-", "-", "-", "-", "-", "-", "-"));
         }
     }
 
     private static void appendDatabaseTrafficRows(List<Row> rows) {
-        for (String sourceKey : ExportStats.getTrafficToolTypeKeys()) {
-            if (!"UNKNOWN".equals(sourceKey)) {
-                rows.add(row(
-                        SUBROW_INDENT + StatsPanelFormatters.formatKeyLabel(sourceKey),
-                        TrafficRouteBucket.resolveOpenSearchSourceSuccess(sourceKey),
-                        TrafficRouteBucket.resolveOpenSearchSourceFailure(sourceKey),
-                        ExportStats.getTrafficDisplaySourceQueueSize(sourceKey),
-                        TrafficRouteBucket.resolveOpenSearchSourceRecovery(sourceKey),
-                        TrafficRouteBucket.resolveOpenSearchSourceRetryQueueDrops(sourceKey),
-                        TrafficRouteBucket.resolveOpenSearchSourcePermanentDrops(sourceKey),
-                        "-",
-                        "-"));
-            }
+        for (TrafficToolCatalog.Tool tool : TrafficToolCatalog.tools()) {
+            String sourceKey = tool.statisticsKey();
+            rows.add(row(
+                    SUBROW_INDENT + tool.displayLabel(),
+                    TrafficRouteBucket.resolveOpenSearchSourceSuccess(sourceKey),
+                    TrafficRouteBucket.resolveOpenSearchSourceFailure(sourceKey),
+                    ExportStats.getTrafficDisplaySourceQueueSize(sourceKey),
+                    TrafficRouteBucket.resolveOpenSearchSourceRecovery(sourceKey),
+                    TrafficRouteBucket.resolveOpenSearchSourceRetryQueueDrops(sourceKey),
+                    TrafficRouteBucket.resolveOpenSearchSourcePermanentDrops(sourceKey),
+                    "-",
+                    "-"));
         }
     }
 

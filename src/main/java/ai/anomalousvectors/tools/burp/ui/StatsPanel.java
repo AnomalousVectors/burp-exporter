@@ -2058,7 +2058,7 @@ public final class StatsPanel extends JPanel {
 
     /**
      * Sizes every column to fit its widest visible cell or header text. Column 0 (the label
-     * column) gets a comfortable minimum so source/index names like {@code Repeater Tabs}
+     * column) gets a comfortable minimum so source/index names like {@code Repeater existing}
      * always fit, and every column has a generous max cap so a single long {@code Last Error}
      * cannot blow the table beyond what the panel can render. When a cell still overflows the
      * cap the default {@link DefaultTableCellRenderer} truncates the visible text with an
@@ -2183,20 +2183,20 @@ public final class StatsPanel extends JPanel {
                 "<b>Yes</b> after Start until Stop; controls whether reporters enqueue new work."));
         tooltips.put("Startup Backlogs", Tooltips.htmlRaw(
                 "Selected startup sources waiting, active, finished, failed or canceled.",
-                "Covers Findings, Sitemap, Proxy HTTP/WebSocket history and Repeater tab capture.",
+                "Covers Findings, Sitemap, Proxy existing (HTTP and WebSocket) and Repeater existing.",
                 "Finished means source processing ended; destination delivery may still be pending.",
                 "Unavailable initial API lists receive one retry. Hover the value for source details."));
         tooltips.put("Shared Batch Size", Tooltips.htmlRaw(
                 "Doc-count target for the <b>shared</b> batch controller:",
                 "live traffic drain, sitemap/findings bulks, and retry drain.",
-                "Proxy history uses a <b>separate</b> chunk target (see Proxy History Chunk Target)."));
+                "Proxy existing uses a <b>separate</b> HTTP chunk target (see Proxy History Chunk Target)."));
         tooltips.put("Proxy History Chunk Target", Tooltips.htmlRaw(
-                "Proxy-history snapshot chunk doc-count target while a backlog export runs.",
+                "Target documents per chunk for the HTTP history portion of Proxy existing.",
                 "After completion, shows the final chunk target from the last run;",
                 "full wall-clock duration is under Efficiency / proxy_history_last_run."));
         tooltips.put("Traffic Queue Size", Tooltips.htmlRaw(
                 "Live traffic documents waiting in the in-memory drain queue.",
-                "Covers Proxy live HTTP and live WebSocket paths; snapshot backlogs do not use this queue."));
+                "Includes HTTP and WebSocket traffic from Proxy new; snapshot backlogs do not use this queue."));
         tooltips.put("Traffic Queue Bytes (est.)", Tooltips.htmlRaw(
                 "Estimated serialized bulk bytes for documents currently in the in-memory traffic queue.",
                 "Computed on refresh; excludes spill-file backlog (see Spill / Queue)."));

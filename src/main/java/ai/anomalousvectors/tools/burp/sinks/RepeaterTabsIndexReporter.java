@@ -1499,7 +1499,7 @@ public final class RepeaterTabsIndexReporter {
             if (!isRepeaterContextMenuEvent(event)) {
                 return List.of();
             }
-            JMenuItem item = new JMenuItem("Capture current Repeater tab for history export");
+            JMenuItem item = new JMenuItem("Capture current Repeater tab for export");
             item.addActionListener(ignored -> {
                 boolean captured = captureCurrentRepeaterTab(event);
                 if (captured) {

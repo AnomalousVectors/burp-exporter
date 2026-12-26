@@ -57,7 +57,7 @@ class BackgroundSnapshotMemoryTest {
         RuntimeConfig.updateState(new ConfigState.State(List.of(findings ? "findings" : "sitemap"), "all", List.of(),
                 new ConfigState.Sinks(true, directory.toString(), false, true, false, "", "", "", "verify"),
                 ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         RuntimeConfig.setExportRunning(true);
         CountDownLatch estimated = new CountDownLatch(1);
         AuditIssue issue = mock(AuditIssue.class);

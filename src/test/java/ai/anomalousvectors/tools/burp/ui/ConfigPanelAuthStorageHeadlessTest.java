@@ -268,7 +268,7 @@ class ConfigPanelAuthStorageHeadlessTest {
                                     TlsPinTestSupport.base64())),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null);
 
             JComboBox<?> authType = getComboBox(panel, "openSearchAuthTypeCombo");
@@ -361,7 +361,7 @@ class ConfigPanelAuthStorageHeadlessTest {
                         destination.configKey(), "https://changed.example", amazon, "https://changed.example", elastic);
                 var invalid = new ConfigState.State(List.of(), "all", List.of(), sinks,
                         ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                        ConfigState.DEFAULT_FINDINGS_SEVERITIES, null);
+                        ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null);
                 runEdt(() -> panel.onImportResult(invalid));
                 assertThat(call(panel, "buildCurrentState")).isEqualTo(previous);
                 assertThat(RuntimeConfig.getState()).isSameAs(runtime);
@@ -435,7 +435,7 @@ class ConfigPanelAuthStorageHeadlessTest {
 
             runEdt(() -> {
                 assertThat(settings.getToolTipText()).isEqualTo("<html>All settings.</html>");
-                assertThat(issues.getToolTipText()).isEqualTo("<html>All findings (aka issues).</html>");
+                assertThat(issues.getToolTipText()).contains("all severities", "false positives", "without a severity");
                 assertThat(traffic.getToolTipText()).isEqualTo("<html>All in-scope traffic.</html>");
                 assertThat(Arrays.stream(traffic.getMouseListeners()).anyMatch(ToolTipManager.class::isInstance)).isTrue();
                 assertThat(filePathField.getToolTipText()).contains("File root directory");

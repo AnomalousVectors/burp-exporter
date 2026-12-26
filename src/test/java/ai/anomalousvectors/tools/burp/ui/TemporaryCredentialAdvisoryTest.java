@@ -82,7 +82,7 @@ class TemporaryCredentialAdvisoryTest {
                             ConfigState.defaultElasticsearchOptions()),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
 
             SecureCredentialStore.saveAwsStaticCredentials(

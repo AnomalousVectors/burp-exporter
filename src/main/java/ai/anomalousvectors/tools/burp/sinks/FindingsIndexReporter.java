@@ -8,8 +8,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -53,20 +51,14 @@ import burp.api.montoya.scanner.audit.issues.AuditIssueSeverity;
  * Pushes Burp Scanner audit issues to the {@code findings} index when export is running and
  * {@code findings} is selected.
  *
- * <p>Initial push on Start exports the backlog in cooperative slices so Sitemap / Proxy History /
- * WebSocket startup steps can interleave on {@link StartupSnapshotCoordinator} while
- * {@link SnapshotExportEngine} still runs one heavy prepare/flush at a time. Every 30 seconds
- * exports only issues whose {@link SnapshotExportFingerprints#findingItemKey} was not yet seen this
- * run. Severity filtering uses {@link FindingsSeverityFilter}: {@code FALSE_POSITIVE} and
- * {@code null} severities never export and are reported as backlog {@code skipped_non_exportable};
- * configured tokens (for example {@code informational}) gate the rest and increment
- * {@code skipped_severity} when excluded by operator selection.</p>
+ * <p>Existing exports the initial snapshot. New polls every 30 seconds for unseen issue keys.
+ * With New alone the initial snapshot only establishes those keys. Null and false-positive
+ * severities never export and count as {@code skipped_non_exportable} during backlog export.</p>
  *
  * <p>Does not start a new run while the previous push is still in progress.</p>
  */
 public final class FindingsIndexReporter {
 
-    private static final int INTERVAL_SECONDS = 30;
     private static final String SCHEMA_VERSION = "1";
     private static final String REPORTING_TOOL = "Scanner";
 
@@ -85,8 +77,11 @@ public final class FindingsIndexReporter {
     private static final Object STARTUP_BACKLOG_LOCK = new Object();
     private static volatile StartupBacklogState startupBacklog;
     private static final ReporterRunActivity RUN_ACTIVITY = new ReporterRunActivity();
-    private static volatile ExportRunToken periodicPollingRequested = new ExportRunToken(0L);
-    private static volatile ExportRunToken startupSnapshotFinished = new ExportRunToken(0L);
+    private static final PeriodicSnapshotPolling<AuditIssue> POLLING = new PeriodicSnapshotPolling<>(
+            StartupSnapshotCoordinator.Lane.FINDINGS, "Findings", SCHEDULER, FindingsIndexReporter::pushNewIssuesOnly,
+            siteMap -> siteMap.issues(), SnapshotMemoryEstimate::finding,
+            issue -> eligible(issue) ? SnapshotExportFingerprints.findingItemKey(issue, true) : null,
+            PERIODIC_EXPORT_SEEN_KEYS);
 
     private FindingsIndexReporter() {}
 
@@ -95,12 +90,10 @@ public final class FindingsIndexReporter {
     }
 
     /**
-     * Queues startup export of current Burp Scanner audit issues (for example on Start).
+     * Queues startup export or baseline capture of current Burp Scanner audit issues.
      *
      * <p>Safe to call from any thread. No-op when export is stopped, no sink is enabled, or
-     * findings is not selected. Applies {@link FindingsSeverityFilter}, records
-     * {@code skipped_non_exportable} for issues Burp will not export, and records
-     * {@code skipped_severity} when operator severity selection excludes an issue.</p>
+     * Issues is not selected.</p>
      *
      * <p>Captures the issue list once, then uses the shared adaptive
      * {@link StartupSnapshotCoordinator} item allowance so Sitemap, Proxy History, and WebSocket
@@ -119,7 +112,7 @@ public final class FindingsIndexReporter {
             }
             MontoyaApi api = MontoyaApiProvider.get();
             ExportRunToken token = ExportRunContext.captureToken();
-            if (!RuntimeConfig.isExportRunActive(token)) return;
+            if (!POLLING.begin(token)) return;
             // Ordered with other startup snapshots; slices re-submit so Sitemap/Proxy can interleave.
             StartupSnapshotCoordinator.submit(
                     StartupSnapshotCoordinator.Lane.FINDINGS,
@@ -133,30 +126,18 @@ public final class FindingsIndexReporter {
     }
 
     /**
-     * Requests 30-second periodic polling after the startup snapshot finishes.
+     * Requests 30-second periodic polling after initial capture if New is selected.
      *
      * <p>Does not perform an initial push; callers must call {@link #pushSnapshotNow()} once on
      * Start. Safe to call from any thread.</p>
      */
     public static void start() {
-        ExportRunToken token = ExportRunContext.captureToken();
-        synchronized (STARTUP_BACKLOG_LOCK) {
-            if (!RuntimeConfig.isExportRunActive(token)) return;
-            periodicPollingRequested = token;
-            startPeriodicIfReady();
-        }
+        POLLING.start(ExportRunContext.captureToken());
     }
 
-    private static void startPeriodicIfReady() {
-        ExportRunToken token = periodicPollingRequested;
-        if (!RuntimeConfig.isExportRunActive(token) || !token.equals(startupSnapshotFinished)) {
-            return;
-        }
-        SCHEDULER.startRecurringForRun(
-                token, FindingsIndexReporter::pushNewIssuesOnly,
-                INTERVAL_SECONDS,
-                INTERVAL_SECONDS,
-                TimeUnit.SECONDS);
+    /** Applies New selection changes without replaying the startup backlog. Safe on the EDT. */
+    public static void refreshScheduleForCurrentState() {
+        POLLING.refresh();
     }
 
     /**
@@ -169,10 +150,7 @@ public final class FindingsIndexReporter {
         SCHEDULER.stopAfterAcceptedWork();
         issuesAccessFailureLogged.set(false);
         RUN_ACTIVITY.clear();
-        synchronized (STARTUP_BACKLOG_LOCK) {
-            periodicPollingRequested = new ExportRunToken(0L);
-            startupSnapshotFinished = new ExportRunToken(0L);
-        }
+        POLLING.clear();
         clearStartupBacklog();
         PERIODIC_EXPORT_SEEN_KEYS.clear();
     }
@@ -189,7 +167,7 @@ public final class FindingsIndexReporter {
             if (!RuntimeConfig.isAnySinkEnabled()) {
                 return;
             }
-            if (!RuntimeConfig.isDataSourceEnabled(ConfigKeys.SRC_FINDINGS)) {
+            if (!RuntimeConfig.isDataSourceEnabled(ConfigKeys.SRC_FINDINGS) || !POLLING.canPoll()) {
                 return;
             }
             MontoyaApi api = MontoyaApiProvider.get();
@@ -214,14 +192,11 @@ public final class FindingsIndexReporter {
                 return;
             }
             var state = RuntimeConfig.getState();
-            var severities = state.findingsSeverities();
-            boolean filterBySeverity = severities != null && !severities.isEmpty();
-            Set<String> selectedSeverities = filterBySeverity ? Set.copyOf(severities) : Set.of();
             if (pushAll) {
                 // Legacy full-list path kept for direct tests; Start uses sliced coordinator path.
-                pushAllIssuesParallel(api, issues, state, filterBySeverity, selectedSeverities);
+                pushAllIssuesParallel(api, issues, state);
             } else {
-                pushIncrementalIssues(api, issues, state, filterBySeverity, selectedSeverities);
+                pushIncrementalIssues(api, issues, state);
             }
         } finally {
             RUN_ACTIVITY.exit();
@@ -257,12 +232,9 @@ public final class FindingsIndexReporter {
                     () -> api == null || api.siteMap() == null ? null : api.siteMap().issues(),
                     () -> runStartupBacklogSlice(api, token));
             if (issues == null || !RuntimeConfig.isExportRunActive(token)) return;
-            var severities = config.findingsSeverities();
-            boolean filterBySeverity = severities != null && !severities.isEmpty();
             // Preserve null issue slots for skipped_non_exportable accounting.
             StartupBacklogState initial = new StartupBacklogState(
-                    Collections.unmodifiableList(new ArrayList<>(issues)), config, filterBySeverity,
-                    filterBySeverity ? Set.copyOf(severities) : Set.of(), new SnapshotScopeCache(api),
+                    Collections.unmodifiableList(new ArrayList<>(issues)), config, new SnapshotScopeCache(api),
                     SnapshotSummary.forIndexKey("findings"), token);
             synchronized (STARTUP_BACKLOG_LOCK) {
                 if (!RuntimeConfig.isExportRunActive(token)) return;
@@ -367,11 +339,8 @@ public final class FindingsIndexReporter {
                             issue,
                             state.config,
                             state.scopeCache,
-                            state.filterBySeverity,
-                            state.selectedSeverities,
                             state.processed,
                             state.skippedNonExportable,
-                            state.skippedSeverity,
                             state.skippedScope);
                     if (work == null) {
                         return null;
@@ -432,13 +401,11 @@ public final class FindingsIndexReporter {
             Logger.logInfoPanelOnly("[SnapshotExport] Findings: backlog filters: seen=" + state.issues.size()
                     + " exported=" + state.attempted
                     + " skipped_scope=" + state.skippedScope.get()
-                    + " skipped_severity=" + state.skippedSeverity.get()
                     + " skipped_non_exportable=" + state.skippedNonExportable.get()
                     + " in " + durationMs + "ms.");
         }
         if (state != null && RuntimeConfig.isExportRunActive(state.token)) {
-            startupSnapshotFinished = state.token;
-            startPeriodicIfReady();
+            POLLING.complete(state.token);
         }
     }
 
@@ -457,14 +424,11 @@ public final class FindingsIndexReporter {
     private static final class StartupBacklogState {
         private final List<AuditIssue> issues;
         private final ConfigState.State config;
-        private final boolean filterBySeverity;
-        private final Set<String> selectedSeverities;
         private final SnapshotScopeCache scopeCache;
         private final SnapshotSummary.Baseline baseline;
         private final ExportRunToken token;
         private final AtomicInteger processed = new AtomicInteger();
         private final AtomicInteger skippedNonExportable = new AtomicInteger();
-        private final AtomicInteger skippedSeverity = new AtomicInteger();
         private final AtomicInteger skippedScope = new AtomicInteger();
         private final long startNs = System.nanoTime();
         private int offset;
@@ -483,15 +447,11 @@ public final class FindingsIndexReporter {
         private StartupBacklogState(
                 List<AuditIssue> issues,
                 ConfigState.State config,
-                boolean filterBySeverity,
-                Set<String> selectedSeverities,
                 SnapshotScopeCache scopeCache,
                 SnapshotSummary.Baseline baseline,
                 ExportRunToken token) {
             this.issues = issues;
             this.config = config;
-            this.filterBySeverity = filterBySeverity;
-            this.selectedSeverities = selectedSeverities;
             this.scopeCache = scopeCache;
             this.baseline = baseline;
             this.token = token;
@@ -515,13 +475,10 @@ public final class FindingsIndexReporter {
     private static void pushAllIssuesParallel(
             MontoyaApi api,
             List<AuditIssue> issues,
-            ConfigState.State state,
-            boolean filterBySeverity,
-            Set<String> selectedSeverities) {
+            ConfigState.State state) {
         SnapshotScopeCache scopeCache = new SnapshotScopeCache(api);
         AtomicInteger processed = new AtomicInteger();
         AtomicInteger skippedNonExportable = new AtomicInteger();
-        AtomicInteger skippedSeverity = new AtomicInteger();
         AtomicInteger skippedScope = new AtomicInteger();
         SnapshotSummary.Baseline baseline = SnapshotSummary.forIndexKey("findings");
         boolean openSearchActive = RuntimeConfig.isSearchActive();
@@ -549,11 +506,8 @@ public final class FindingsIndexReporter {
                             issue,
                             state,
                             scopeCache,
-                            filterBySeverity,
-                            selectedSeverities,
                             processed,
                             skippedNonExportable,
-                            skippedSeverity,
                             skippedScope);
                     if (work == null) {
                         return null;
@@ -592,36 +546,25 @@ public final class FindingsIndexReporter {
         Logger.logInfoPanelOnly("[SnapshotExport] Findings: backlog filters: seen=" + issues.size()
                 + " exported=" + exportResult.attempted()
                 + " skipped_scope=" + skippedScope.get()
-                + " skipped_severity=" + skippedSeverity.get()
                 + " skipped_non_exportable=" + skippedNonExportable.get()
                 + " in " + durationMs + "ms.");
+    }
+
+    private static boolean eligible(AuditIssue issue) {
+        AuditIssueSeverity severity = issue == null ? null : issue.severity();
+        return severity != null && severity != AuditIssueSeverity.FALSE_POSITIVE;
     }
 
     private static FindingWorkItem toStartupWorkItem(
             AuditIssue issue,
             ConfigState.State state,
             SnapshotScopeCache scopeCache,
-            boolean filterBySeverity,
-            Set<String> selectedSeverities,
             AtomicInteger processed,
             AtomicInteger skippedNonExportable,
-            AtomicInteger skippedSeverity,
             AtomicInteger skippedScope) {
         SnapshotPacing.paceItem(processed.getAndIncrement());
-        if (issue == null) {
+        if (!eligible(issue)) {
             skippedNonExportable.incrementAndGet();
-            return null;
-        }
-        AuditIssueSeverity sev = issue.severity();
-        if (FindingsSeverityFilter.isOperatorExcluded(sev)) {
-            skippedNonExportable.incrementAndGet();
-            return null;
-        }
-        if (FindingsSeverityFilter.countsTowardSkippedSeverity(sev, filterBySeverity, selectedSeverities)) {
-            skippedSeverity.incrementAndGet();
-            return null;
-        }
-        if (!FindingsSeverityFilter.shouldExport(sev, filterBySeverity, selectedSeverities)) {
             return null;
         }
         String issueUrl = issue.baseUrl() != null ? issue.baseUrl() : "";
@@ -637,9 +580,7 @@ public final class FindingsIndexReporter {
     private static void pushIncrementalIssues(
             MontoyaApi api,
             List<AuditIssue> issues,
-            ConfigState.State state,
-            boolean filterBySeverity,
-            Set<String> selectedSeverities) {
+            ConfigState.State state) {
         int batchSize = BatchSizeController.getInstance().getCurrentBatchSize();
         int checked = 0;
         int exported = 0;
@@ -649,11 +590,10 @@ public final class FindingsIndexReporter {
                 FindingsIndexReporter::flushPreparedBatch)) {
             for (AuditIssue issue : issues) {
                 if (!RuntimeConfig.isExportRunning() || RuntimeConfig.isExportStopping()
-                        || ExportRunContext.isStale()) {
+                        || ExportRunContext.isStale() || !POLLING.canPoll()) {
                     break;
                 }
-                AuditIssueSeverity sev = issue.severity();
-                if (!FindingsSeverityFilter.shouldExport(sev, filterBySeverity, selectedSeverities)) {
+                if (!eligible(issue)) {
                     continue;
                 }
                 String issueUrl = issue.baseUrl() != null ? issue.baseUrl() : "";
@@ -664,7 +604,8 @@ public final class FindingsIndexReporter {
                 checked++;
                 boolean added = batch.prepare(
                         SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.finding(issue)), () -> {
-                            String itemKey = SnapshotExportFingerprints.findingItemKey(issue);
+                            String itemKey = SnapshotExportFingerprints.findingItemKey(issue,
+                                    !state.snapshotOptions().issues().contains("existing"));
                             if (!PERIODIC_EXPORT_SEEN_KEYS.isNew(itemKey)) return null;
                             Map<String, Object> doc = buildFindingDoc(issue, burpInScope);
                             if (doc == null) return null;

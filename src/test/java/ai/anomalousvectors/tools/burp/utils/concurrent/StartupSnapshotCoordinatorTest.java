@@ -116,7 +116,7 @@ class StartupSnapshotCoordinatorTest {
             var state = RuntimeConfig.getState();
             RuntimeConfig.updateState(new ConfigState.State(List.of("sitemap"), state.scopeType(),
                     state.customEntries(), state.sinks(), state.settingsSub(), state.trafficToolTypes(),
-                    state.findingsSeverities(), null));
+                    state.snapshotOptions(), null));
         });
         StartupSnapshotCoordinator.activateRun(token);
         assertThat(StartupSnapshotCoordinator.awaitIdle(token, 5_000L)).isTrue();
@@ -165,7 +165,7 @@ class StartupSnapshotCoordinatorTest {
         RuntimeConfig.updateState(new ConfigState.State(List.of("findings", "sitemap", "traffic"),
                 "all", List.of(), new ConfigState.Sinks(true, "path/to/directory", false, "", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy_history", "repeater_tabs"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         RuntimeConfig.setExportRunning(true);
     }
 
@@ -331,6 +331,13 @@ class StartupSnapshotCoordinatorTest {
 
         assertThat(exited.await(2, TimeUnit.SECONDS)).isTrue();
         assertThat(StartupSnapshotCoordinator.awaitIdle(token, 2_000L)).isTrue();
+    }
+
+    @Test
+    void slowIntermediateBaselineTurnStillShrinksTheNextAllowance() {
+        var lane = StartupSnapshotCoordinator.Lane.SITEMAP;
+        StartupSnapshotCoordinator.recordBaselineSliceOutcome(lane, "Sitemap", 50, 50, 60_000L, true);
+        assertThat(StartupSnapshotCoordinator.nextSliceItemCount(lane)).isEqualTo(25);
     }
 
     @Test

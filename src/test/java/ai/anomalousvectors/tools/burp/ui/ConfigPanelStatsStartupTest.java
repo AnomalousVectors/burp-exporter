@@ -58,7 +58,7 @@ class ConfigPanelStatsStartupTest {
                     List.of(), new ConfigState.Sinks(true, root.toString(), true, false,
                             false, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, List.of(ConfigKeys.SRC_EXPORTER_STATS),
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, List.of(ConfigKeys.SRC_EXPORTER_STATS),
                     30, null);
             SwingUtilities.invokeAndWait(() -> {
                 owner.set(new ConfigPanel());

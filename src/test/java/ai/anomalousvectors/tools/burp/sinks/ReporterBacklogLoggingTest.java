@@ -146,7 +146,7 @@ class ReporterBacklogLoggingTest {
     }
 
     @Test
-    void findings_pushSnapshotNow_excludesFalsePositiveFromSkippedSeverity() throws Exception {
+    void findings_pushSnapshotNow_countsFalsePositiveAsNonExportable() throws Exception {
         Logger.registerListener(listener);
         try {
             MontoyaApi api = mock(MontoyaApi.class);
@@ -170,7 +170,7 @@ class ReporterBacklogLoggingTest {
 
             awaitInfoLine("[StartupExport] Findings: exporting backlog: 3 issue(s) with adaptive startup slices.");
             awaitInfoLineStartingWith(
-                    "[SnapshotExport] Findings: backlog filters: seen=3 exported=2 skipped_scope=0 skipped_severity=0 skipped_non_exportable=1");
+                    "[SnapshotExport] Findings: backlog filters: seen=3 exported=2 skipped_scope=0 skipped_non_exportable=1");
         } finally {
             Logger.unregisterListener(listener);
         }
@@ -197,14 +197,14 @@ class ReporterBacklogLoggingTest {
 
             awaitInfoLine("[StartupExport] Findings: exporting backlog: 2 issue(s) with adaptive startup slices.");
             awaitInfoLineStartingWith(
-                    "[SnapshotExport] Findings: backlog filters: seen=2 exported=1 skipped_scope=0 skipped_severity=0 skipped_non_exportable=1");
+                    "[SnapshotExport] Findings: backlog filters: seen=2 exported=1 skipped_scope=0 skipped_non_exportable=1");
         } finally {
             Logger.unregisterListener(listener);
         }
     }
 
     @Test
-    void findings_pushSnapshotNow_countsOperatorFilteredSeverityInSkippedSeverity() throws Exception {
+    void findings_pushSnapshotNow_includesHighAndInformationalIssues() throws Exception {
         Logger.registerListener(listener);
         try {
             MontoyaApi api = mock(MontoyaApi.class);
@@ -220,13 +220,13 @@ class ReporterBacklogLoggingTest {
             stubMinimalIssue(informational, "https://b.example/", AuditIssueSeverity.INFORMATION);
             MontoyaApiProvider.set(api);
 
-            configureFindingsExport(List.of("high"));
+            configureFindingsExport();
             FindingsIndexReporter.start();
             FindingsIndexReporter.pushSnapshotNow();
 
             awaitInfoLine("[StartupExport] Findings: exporting backlog: 2 issue(s) with adaptive startup slices.");
             awaitInfoLineStartingWith(
-                    "[SnapshotExport] Findings: backlog filters: seen=2 exported=1 skipped_scope=0 skipped_severity=1 skipped_non_exportable=0");
+                    "[SnapshotExport] Findings: backlog filters: seen=2 exported=2 skipped_scope=0 skipped_non_exportable=0");
         } finally {
             Logger.unregisterListener(listener);
         }
@@ -326,10 +326,6 @@ class ReporterBacklogLoggingTest {
     }
 
     private static void configureFindingsExport() {
-        configureFindingsExport(ConfigState.DEFAULT_FINDINGS_SEVERITIES);
-    }
-
-    private static void configureFindingsExport(List<String> findingsSeverities) {
         RuntimeConfig.updateState(new ConfigState.State(
                 List.of(ConfigKeys.SRC_FINDINGS),
                 ConfigKeys.SCOPE_ALL,
@@ -337,7 +333,7 @@ class ReporterBacklogLoggingTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                findingsSeverities,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(true);
     }
@@ -350,7 +346,7 @@ class ReporterBacklogLoggingTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(true);
     }
@@ -363,7 +359,7 @@ class ReporterBacklogLoggingTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy_history"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(true);
     }
@@ -376,7 +372,7 @@ class ReporterBacklogLoggingTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy_history"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(true);
     }

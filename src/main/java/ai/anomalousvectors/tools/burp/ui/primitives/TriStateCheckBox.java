@@ -231,6 +231,19 @@ public final class TriStateCheckBox extends JCheckBox {
         return (TriStateButtonModel) super.getModel();
     }
 
+    /**
+     * Activates this checkbox through the same logical toggle as mouse and keyboard input.
+     *
+     * <p>Caller must invoke on the EDT. Swing's default press simulation disarms this model
+     * during selection, before the action listeners can synchronize the children.</p>
+     *
+     * @param pressTime ignored because the pressed flag represents a mixed selection
+     */
+    @Override
+    public void doClick(int pressTime) {
+        toggle();
+    }
+
     private void toggle() {
         if (!getModel().isEnabled()) {
             return;

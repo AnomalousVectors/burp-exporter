@@ -6,7 +6,7 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 
 /**
- * Per-export-run set of stable item keys already exported during backlog or periodic polls.
+ * Per-export-run set of keys observed during baseline capture, backlog export or periodic polls.
  *
  * <p>Periodic sitemap/findings polls skip known keys without building documents. Cleared on
  * reporter {@code stop()}.</p>

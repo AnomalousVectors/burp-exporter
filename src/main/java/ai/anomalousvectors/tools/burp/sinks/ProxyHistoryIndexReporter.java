@@ -31,9 +31,10 @@ import burp.api.montoya.http.message.responses.HttpResponse;
 import burp.api.montoya.proxy.ProxyHttpRequestResponse;
 
 /**
- * Pushes Proxy History items to the traffic index once when Start is clicked and
- * "Proxy History" is selected. Runs in the background in batches; no recurring push.
- * For ongoing traffic after that, use Proxy. Respects scope (All / Burp / Custom).
+ * Exports in-scope Proxy HTTP history once at Start when "Proxy existing" is selected.
+ *
+ * <p>Background batches respect All, Burp or Custom scope. "Proxy new" independently
+ * enables capture of ongoing traffic.</p>
  */
 public final class ProxyHistoryIndexReporter {
 

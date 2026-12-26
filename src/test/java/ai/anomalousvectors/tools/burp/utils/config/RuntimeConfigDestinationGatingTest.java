@@ -30,7 +30,7 @@ class RuntimeConfigDestinationGatingTest {
                             false, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
 
@@ -54,7 +54,7 @@ class RuntimeConfigDestinationGatingTest {
                             false, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
 
@@ -76,7 +76,7 @@ class RuntimeConfigDestinationGatingTest {
                             false, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("repeater"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
 
@@ -103,7 +103,7 @@ class RuntimeConfigDestinationGatingTest {
                             false, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("intruder"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
             RuntimeConfig.TrafficExportGate updatedGate = RuntimeConfig.trafficExportGate();
@@ -124,7 +124,7 @@ class RuntimeConfigDestinationGatingTest {
                     new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
 
@@ -155,7 +155,7 @@ class RuntimeConfigDestinationGatingTest {
                             ConfigState.defaultElasticsearchOptions()),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
 
@@ -190,7 +190,7 @@ class RuntimeConfigDestinationGatingTest {
                             ConfigState.defaultElasticsearchOptions()),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
 
@@ -216,7 +216,7 @@ class RuntimeConfigDestinationGatingTest {
                             true, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
             assertThat(RuntimeConfig.activeSinkSummary()).isEqualTo("Files and OpenSearch");
@@ -229,7 +229,7 @@ class RuntimeConfigDestinationGatingTest {
                             false, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
             assertThat(RuntimeConfig.activeSinkSummary()).isEqualTo("Files");
@@ -241,7 +241,7 @@ class RuntimeConfigDestinationGatingTest {
                     new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
             assertThat(RuntimeConfig.activeSinkSummary()).isEqualTo("OpenSearch");
@@ -261,7 +261,7 @@ class RuntimeConfigDestinationGatingTest {
                             true, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
             RuntimeConfig.setExportRunning(true);
@@ -281,7 +281,7 @@ class RuntimeConfigDestinationGatingTest {
                             true, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
 
@@ -297,7 +297,7 @@ class RuntimeConfigDestinationGatingTest {
                             true, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
 
@@ -324,7 +324,7 @@ class RuntimeConfigDestinationGatingTest {
                     new ConfigState.Sinks(false, "", false, false, false, "", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     "${now:yyyyMMdd}-tool-burp",
@@ -344,7 +344,7 @@ class RuntimeConfigDestinationGatingTest {
                     new ConfigState.Sinks(false, "", false, false, false, "", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     "changed-base",
@@ -368,7 +368,7 @@ class RuntimeConfigDestinationGatingTest {
             ConfigState.State stopped = RuntimeConfig.getState();
             RuntimeConfig.updateState(new ConfigState.State(stopped.dataSources(), stopped.scopeType(),
                     stopped.customEntries(), stopped.sinks(), stopped.settingsSub(), stopped.trafficToolTypes(),
-                    stopped.findingsSeverities(), stopped.exporterSubOptions(), stopped.exporterStatsIntervalSeconds(),
+                    stopped.snapshotOptions(), stopped.exporterSubOptions(), stopped.exporterStatsIntervalSeconds(),
                     "changed-base", stopped.enabledExportFieldsByIndex(), stopped.uiPreferences()));
             assertThat(RuntimeConfig.indexNameForKey("exporter")).isEqualTo("changed-base-exporter");
             assertThat(RuntimeConfig.indexNameForKey("traffic")).isEqualTo("changed-base-traffic");

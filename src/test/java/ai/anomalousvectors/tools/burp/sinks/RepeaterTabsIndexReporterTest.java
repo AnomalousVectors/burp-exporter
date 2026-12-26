@@ -684,7 +684,7 @@ class RepeaterTabsIndexReporterTest {
                     null,
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
             when(api.scope().isInScope(anyString())).thenReturn(false);
@@ -716,7 +716,7 @@ class RepeaterTabsIndexReporterTest {
                     null,
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
             when(api.scope().isInScope(anyString())).thenReturn(true);
@@ -748,7 +748,7 @@ class RepeaterTabsIndexReporterTest {
                     null,
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
             when(api.scope().isInScope(anyString())).thenReturn(false);
@@ -797,7 +797,7 @@ class RepeaterTabsIndexReporterTest {
                             null),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -877,7 +877,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -962,7 +962,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1009,7 +1009,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1129,7 +1129,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1175,7 +1175,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1223,7 +1223,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1283,7 +1283,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1346,7 +1346,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1392,7 +1392,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1444,7 +1444,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1563,7 +1563,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1638,7 +1638,7 @@ class RepeaterTabsIndexReporterTest {
                     new ConfigState.Sinks(false, null, false, null, null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("repeater_tabs"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     null));
@@ -1850,7 +1850,7 @@ class RepeaterTabsIndexReporterTest {
                 null,
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater_tabs"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null);
     }
 
@@ -2292,7 +2292,7 @@ class RepeaterTabsIndexReporterTest {
                     null,
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     java.util.List.of("proxy"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             RuntimeConfig.setExportRunning(true);
             RepeaterTabsIndexReporter.clearRunState();

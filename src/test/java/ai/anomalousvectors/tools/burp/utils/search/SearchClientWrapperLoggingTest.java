@@ -151,7 +151,7 @@ class SearchClientWrapperLoggingTest {
                 new ConfigState.Sinks(false, null, true, OpenSearchTestConfig.get().baseUrl(), null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(true);
         try {
@@ -200,7 +200,7 @@ class SearchClientWrapperLoggingTest {
                         true, OpenSearchTestConfig.get().baseUrl(), "", "", ConfigState.OPEN_SEARCH_TLS_PINNED),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         ));
         System.clearProperty("OPENSEARCH_INSECURE");

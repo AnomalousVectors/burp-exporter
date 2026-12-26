@@ -68,7 +68,7 @@ class TrafficHttpHandlerLiveProxyTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200",
                         null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         RuntimeConfig.setExportRunning(true);
         MontoyaApiProvider.set(api);
     }
@@ -313,7 +313,7 @@ class TrafficHttpHandlerLiveProxyTest {
         RuntimeConfig.updateState(new ConfigState.State(
                 List.of("traffic"), "all", List.of(), RuntimeConfig.getState().sinks(),
                 ConfigState.DEFAULT_SETTINGS_SUB, List.of(RuntimeConfig.normalizedToolTypeKey(tool)),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         AtomicLong clock = new AtomicLong();
         TrafficHttpHandlerSupport.setReceiptCacheForTest(new LiveRequestReceipts(1, 120_000, clock::get));
         TrafficHttpHandlerSupport.registerPendingOrphanForTest(1, Map.of("burp", Map.of()),
@@ -404,7 +404,7 @@ class TrafficHttpHandlerLiveProxyTest {
                 List.of("traffic"), "custom",
                 List.of(new ConfigState.ScopeEntry("other.test", ConfigState.Kind.STRING)),
                 RuntimeConfig.getState().sinks(), ConfigState.DEFAULT_SETTINGS_SUB,
-                List.of("proxy"), ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                List.of("proxy"), ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         InterceptedRequest first = requestToBeSent("GET / HTTP/1.1\r\n\r\n", 1);
         InterceptedRequest next = requestToBeSent("GET / HTTP/1.1\r\n\r\n", 2);
         try (var action = mockStatic(ProxyRequestToBeSentAction.class)) {
@@ -451,7 +451,7 @@ class TrafficHttpHandlerLiveProxyTest {
                 List.of("traffic"), "custom",
                 List.of(new ConfigState.ScopeEntry("edited.example.test", ConfigState.Kind.STRING)),
                 RuntimeConfig.getState().sinks(), ConfigState.DEFAULT_SETTINGS_SUB,
-                List.of("proxy"), ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                List.of("proxy"), ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         InterceptedRequest initial = requestToBeSent("GET / HTTP/1.1\r\n\r\n", 56);
         InterceptedRequest sent = requestToBeSent("GET /edited HTTP/1.1\r\n\r\n", 56);
         when(sent.url()).thenReturn("https://edited.example.test/edited");
@@ -607,7 +607,7 @@ class TrafficHttpHandlerLiveProxyTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200",
                         null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB, tools,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
     }
 
     private static InterceptedRequest requestToBeSent(String rawRequest, int messageId) {

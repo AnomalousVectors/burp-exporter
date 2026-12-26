@@ -41,7 +41,7 @@ class StreamingReplacementIT {
             RuntimeConfig.updateState(new ConfigState.State(List.of("traffic"), "all", List.of(),
                     PartialFieldOpenSearchTestSupport.openSearchSinks(),
                     ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
             RuntimeConfig.setExportRunning(true);
             try (OpenSearchTestIndex scope = OpenSearchTestIndex.open("traffic")) {
                 var client = OpenSearchReachable.getClient();

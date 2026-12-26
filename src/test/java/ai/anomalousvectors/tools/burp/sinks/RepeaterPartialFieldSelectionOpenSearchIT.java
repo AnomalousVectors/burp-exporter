@@ -55,7 +55,7 @@ class RepeaterPartialFieldSelectionOpenSearchIT {
                 openSearchSinks(),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater_tabs"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 Map.of("traffic", Set.of("burp.repeater.tab_name", "burp.repeater.tab_group", "meta.schema_version")));

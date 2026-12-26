@@ -32,16 +32,38 @@ public final class ConfigState {
     public static final List<String> ALL_TRAFFIC_TOOL_TYPES = TrafficToolCatalog.configurationIds();
 
     /**
-     * Default traffic tool types: all known sources except Repeater Tabs.
+     * Default traffic tool types: all known sources except {@code repeater_tabs}.
      *
-     * <p>Repeater Tabs stays available in the UI and in imported configs, but is off by default
-     * because its Start-time capture can freeze Burp.</p>
+     * <p>Repeater existing is opt-in because capturing open tabs temporarily controls Burp's UI.</p>
      */
     public static final List<String> DEFAULT_TRAFFIC_TOOL_TYPES = TrafficToolCatalog.defaultConfigurationIds();
 
-    /** Default findings severities: all five. */
-    public static final List<String> DEFAULT_FINDINGS_SEVERITIES =
-            List.of("critical", "high", "medium", "low", "informational");
+    /** Canonical timing choices for each periodically refreshed source. */
+    public static final List<String> SNAPSHOT_TIMINGS = List.of("existing", "new");
+
+    /** Profiles without timing choices export the initial snapshot and poll for changes. */
+    public static final SnapshotOptions DEFAULT_SNAPSHOT_OPTIONS =
+            new SnapshotOptions(SNAPSHOT_TIMINGS, SNAPSHOT_TIMINGS);
+
+    /**
+     * Independent timing selections for the two sources that read Burp's site map.
+     *
+     * @param sitemap selected Site map timings
+     * @param issues selected audit issue timings
+     */
+    public record SnapshotOptions(List<String> sitemap, List<String> issues) {
+        /** Orders the enabled timings and treats a missing list as both timings. */
+        public SnapshotOptions {
+            sitemap = timings(sitemap);
+            issues = timings(issues);
+        }
+
+        private static List<String> timings(List<String> values) {
+            if (values == null) return SNAPSHOT_TIMINGS;
+            List<String> selected = normalizeLowercaseList(values);
+            return SNAPSHOT_TIMINGS.stream().filter(selected::contains).toList();
+        }
+    }
 
     /** Default exporter sub-options: all log levels plus stats and config snapshots. */
     public static final List<String> DEFAULT_EXPORTER_SUB_OPTIONS = List.of(
@@ -520,7 +542,7 @@ public final class ConfigState {
      * @param sinks destination configuration for Files and Database
      * @param settingsSub selected Settings source sub-options
      * @param trafficToolTypes selected traffic-producing Burp tool types
-     * @param findingsSeverities selected finding severities
+     * @param snapshotOptions Sitemap and Issues timing selections
      * @param exporterSubOptions selected exporter log/config/stats sub-options
      * @param exporterStatsIntervalSeconds stats snapshot interval in seconds
      * @param indexNameBaseTemplate base template used to derive default index names
@@ -534,7 +556,7 @@ public final class ConfigState {
                         Sinks sinks,
                         List<String> settingsSub,       // "project", "user"; default both
                         List<String> trafficToolTypes,  // normalized traffic tool configuration IDs
-                        List<String> findingsSeverities, // lowercase configured severity IDs
+                        SnapshotOptions snapshotOptions, // Sitemap and Issues timings
                         List<String> exporterSubOptions, // trace/debug/info/warn/error/stats/config
                         int exporterStatsIntervalSeconds, // seconds; default 30
                         String indexNameBaseTemplate, // global base template used for default index names
@@ -548,7 +570,13 @@ public final class ConfigState {
             customEntries     = customEntries == null ? List.of() : List.copyOf(customEntries);
             settingsSub       = normalizeSettingsSub(settingsSub);
             trafficToolTypes  = normalizeTrafficToolTypes(trafficToolTypes);
-            findingsSeverities = normalizeFindingsSeverities(findingsSeverities);
+            if (snapshotOptions == null) snapshotOptions = DEFAULT_SNAPSHOT_OPTIONS;
+            if (snapshotOptions.sitemap().isEmpty()) {
+                dataSources = dataSources.stream().filter(key -> !ConfigKeys.SRC_SITEMAP.equals(key)).toList();
+            }
+            if (snapshotOptions.issues().isEmpty()) {
+                dataSources = dataSources.stream().filter(key -> !ConfigKeys.SRC_FINDINGS.equals(key)).toList();
+            }
             exporterSubOptions = normalizeExporterSubOptions(exporterSubOptions);
             exporterStatsIntervalSeconds = normalizeExporterStatsIntervalSeconds(exporterStatsIntervalSeconds);
             indexNameBaseTemplate = normalizeIndexNameBaseTemplate(indexNameBaseTemplate);
@@ -563,13 +591,13 @@ public final class ConfigState {
                      Sinks sinks,
                      List<String> settingsSub,
                      List<String> trafficToolTypes,
-                     List<String> findingsSeverities,
+                     SnapshotOptions snapshotOptions,
                      List<String> exporterSubOptions,
                      int exporterStatsIntervalSeconds,
                      String indexNameBaseTemplate,
                      Map<String, Set<String>> enabledExportFieldsByIndex) {
             this(dataSources, scopeType, customEntries, sinks, settingsSub, trafficToolTypes,
-                    findingsSeverities, exporterSubOptions, exporterStatsIntervalSeconds,
+                    snapshotOptions, exporterSubOptions, exporterStatsIntervalSeconds,
                     indexNameBaseTemplate, enabledExportFieldsByIndex,
                     defaultUiPreferences());
         }
@@ -581,12 +609,12 @@ public final class ConfigState {
                      Sinks sinks,
                      List<String> settingsSub,
                      List<String> trafficToolTypes,
-                     List<String> findingsSeverities,
+                     SnapshotOptions snapshotOptions,
                      List<String> exporterSubOptions,
                      int exporterStatsIntervalSeconds,
                      Map<String, Set<String>> enabledExportFieldsByIndex) {
             this(dataSources, scopeType, customEntries, sinks, settingsSub, trafficToolTypes,
-                    findingsSeverities, exporterSubOptions, exporterStatsIntervalSeconds,
+                    snapshotOptions, exporterSubOptions, exporterStatsIntervalSeconds,
                     DEFAULT_INDEX_NAME_BASE_TEMPLATE, enabledExportFieldsByIndex,
                     defaultUiPreferences());
         }
@@ -598,13 +626,13 @@ public final class ConfigState {
                      Sinks sinks,
                      List<String> settingsSub,
                      List<String> trafficToolTypes,
-                     List<String> findingsSeverities,
+                     SnapshotOptions snapshotOptions,
                      List<String> exporterSubOptions,
                      int exporterStatsIntervalSeconds,
                      Map<String, Set<String>> enabledExportFieldsByIndex,
                      UiPreferences uiPreferences) {
             this(dataSources, scopeType, customEntries, sinks, settingsSub, trafficToolTypes,
-                    findingsSeverities, exporterSubOptions, exporterStatsIntervalSeconds,
+                    snapshotOptions, exporterSubOptions, exporterStatsIntervalSeconds,
                     DEFAULT_INDEX_NAME_BASE_TEMPLATE, enabledExportFieldsByIndex, uiPreferences);
         }
 
@@ -615,11 +643,11 @@ public final class ConfigState {
                      Sinks sinks,
                      List<String> settingsSub,
                      List<String> trafficToolTypes,
-                     List<String> findingsSeverities,
+                     SnapshotOptions snapshotOptions,
                      Map<String, Set<String>> enabledExportFieldsByIndex,
                      UiPreferences uiPreferences) {
             this(dataSources, scopeType, customEntries, sinks, settingsSub, trafficToolTypes,
-                    findingsSeverities, DEFAULT_EXPORTER_SUB_OPTIONS, DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
+                    snapshotOptions, DEFAULT_EXPORTER_SUB_OPTIONS, DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     DEFAULT_INDEX_NAME_BASE_TEMPLATE, enabledExportFieldsByIndex, uiPreferences);
         }
 
@@ -630,10 +658,10 @@ public final class ConfigState {
                      Sinks sinks,
                      List<String> settingsSub,
                      List<String> trafficToolTypes,
-                     List<String> findingsSeverities,
+                     SnapshotOptions snapshotOptions,
                      Map<String, Set<String>> enabledExportFieldsByIndex) {
             this(dataSources, scopeType, customEntries, sinks, settingsSub, trafficToolTypes,
-                    findingsSeverities, DEFAULT_EXPORTER_SUB_OPTIONS, DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
+                    snapshotOptions, DEFAULT_EXPORTER_SUB_OPTIONS, DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     DEFAULT_INDEX_NAME_BASE_TEMPLATE, enabledExportFieldsByIndex,
                     defaultUiPreferences());
         }
@@ -926,11 +954,6 @@ public final class ConfigState {
         return normalizeLowercaseList(values).stream()
                 .filter(TrafficToolCatalog::isKnownConfigurationId)
                 .toList();
-    }
-
-    /** Normalizes finding severity ids to lowercase. */
-    public static List<String> normalizeFindingsSeverities(List<String> values) {
-        return normalizeLowercaseList(values);
     }
 
     /** Normalizes exporter sub-option ids to lowercase. */

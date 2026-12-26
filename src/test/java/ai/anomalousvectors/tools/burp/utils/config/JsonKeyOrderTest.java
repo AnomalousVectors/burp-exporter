@@ -25,7 +25,7 @@ class JsonKeyOrderTest {
                         new ConfigState.ScopeEntry("bar.*", ConfigState.Kind.REGEX)
                 ),
                 new ConfigState.Sinks(true, "/path/to/directory", true, "https://opensearch.url:9200", "", "", false),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         );
 
@@ -49,7 +49,7 @@ class JsonKeyOrderTest {
                         new ConfigState.ScopeEntry("bar.*", ConfigState.Kind.REGEX)
                 ),
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         );
 

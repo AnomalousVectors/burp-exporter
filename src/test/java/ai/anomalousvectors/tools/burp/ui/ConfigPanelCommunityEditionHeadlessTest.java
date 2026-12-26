@@ -52,11 +52,8 @@ class ConfigPanelCommunityEditionHeadlessTest {
 
             TriStateCheckBox issuesCheckbox = Reflect.get(panel, "issuesCheckbox", TriStateCheckBox.class);
             JButton issuesExpandButton = Reflect.get(panel, "issuesExpandButton", JButton.class);
-            JCheckBox issuesCriticalCheckbox = Reflect.get(panel, "issuesCriticalCheckbox", JCheckBox.class);
-            JCheckBox issuesHighCheckbox = Reflect.get(panel, "issuesHighCheckbox", JCheckBox.class);
-            JCheckBox issuesMediumCheckbox = Reflect.get(panel, "issuesMediumCheckbox", JCheckBox.class);
-            JCheckBox issuesLowCheckbox = Reflect.get(panel, "issuesLowCheckbox", JCheckBox.class);
-            JCheckBox issuesInformationalCheckbox = Reflect.get(panel, "issuesInformationalCheckbox", JCheckBox.class);
+            JCheckBox issuesExistingCheckbox = Reflect.get(panel, "issuesExistingCheckbox", JCheckBox.class);
+            JCheckBox issuesNewCheckbox = Reflect.get(panel, "issuesNewCheckbox", JCheckBox.class);
             JCheckBox trafficBurpAiCheckbox = Reflect.get(panel, "trafficBurpAiCheckbox", JCheckBox.class);
             JCheckBox trafficExtensionsCheckbox = Reflect.get(panel, "trafficExtensionsCheckbox", JCheckBox.class);
             JCheckBox trafficIntruderCheckbox = Reflect.get(panel, "trafficIntruderCheckbox", JCheckBox.class);
@@ -92,11 +89,8 @@ class ConfigPanelCommunityEditionHeadlessTest {
                 assertThat(issuesCheckbox.getToolTipText()).isEqualTo("<html>Unsupported in Community Edition.</html>");
 
                 for (JCheckBox checkbox : List.of(
-                        issuesCriticalCheckbox,
-                        issuesHighCheckbox,
-                        issuesMediumCheckbox,
-                        issuesLowCheckbox,
-                        issuesInformationalCheckbox)) {
+                        issuesExistingCheckbox,
+                        issuesNewCheckbox)) {
                     assertThat(checkbox.isEnabled()).isFalse();
                     assertThat(checkbox.isSelected()).isFalse();
                 }
@@ -160,7 +154,7 @@ class ConfigPanelCommunityEditionHeadlessTest {
             runEdt(() -> {
                 assertThat(issuesCheckbox.isEnabled()).isTrue();
                 assertThat(issuesExpandButton.isEnabled()).isTrue();
-                assertThat(issuesCheckbox.getToolTipText()).isEqualTo("<html>All findings (aka issues).</html>");
+                assertThat(issuesCheckbox.getToolTipText()).contains("all severities", "false positives", "without a severity");
                 assertThat(trafficCheckbox.getState()).isEqualTo(TriStateCheckBox.State.INDETERMINATE);
                 assertThat(trafficBurpAiCheckbox.isEnabled()).isTrue();
                 assertThat(trafficBurpAiCheckbox.isSelected()).isTrue();
@@ -188,7 +182,7 @@ class ConfigPanelCommunityEditionHeadlessTest {
             ConfigPanel panel = createPanel(BurpSuiteEdition.COMMUNITY_EDITION);
             TriStateCheckBox issuesCheckbox = Reflect.get(panel, "issuesCheckbox", TriStateCheckBox.class);
             TriStateCheckBox trafficCheckbox = Reflect.get(panel, "trafficCheckbox", TriStateCheckBox.class);
-            JCheckBox issuesCriticalCheckbox = Reflect.get(panel, "issuesCriticalCheckbox", JCheckBox.class);
+            JCheckBox issuesExistingCheckbox = Reflect.get(panel, "issuesExistingCheckbox", JCheckBox.class);
             JCheckBox trafficBurpAiCheckbox = Reflect.get(panel, "trafficBurpAiCheckbox", JCheckBox.class);
             JCheckBox trafficScannerCheckbox = Reflect.get(panel, "trafficScannerCheckbox", JCheckBox.class);
             JCheckBox trafficProxyCheckbox = Reflect.get(panel, "trafficProxyCheckbox", JCheckBox.class);
@@ -207,7 +201,7 @@ class ConfigPanelCommunityEditionHeadlessTest {
                     new ConfigState.Sinks(false, "", false, false, false, "", "", "", ConfigState.OPEN_SEARCH_TLS_VERIFY),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("burp_ai", "scanner", "proxy"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null,
                     null
             );
@@ -217,8 +211,8 @@ class ConfigPanelCommunityEditionHeadlessTest {
             runEdt(() -> {
                 assertThat(issuesCheckbox.isEnabled()).isFalse();
                 assertThat(issuesCheckbox.isSelected()).isFalse();
-                assertThat(issuesCriticalCheckbox.isEnabled()).isFalse();
-                assertThat(issuesCriticalCheckbox.isSelected()).isFalse();
+                assertThat(issuesExistingCheckbox.isEnabled()).isFalse();
+                assertThat(issuesExistingCheckbox.isSelected()).isFalse();
                 JButton findingsExpandButtonRef = java.util.Objects.requireNonNull(findingsExpandButton);
                 assertThat(findingsExpandButtonRef.isEnabled()).isFalse();
                 JCheckBox findingsSeverityFieldRef = java.util.Objects.requireNonNull(findingsSeverityField);
@@ -235,7 +229,14 @@ class ConfigPanelCommunityEditionHeadlessTest {
             });
 
             runEdt(() -> {
+                assertThat(trafficCheckbox.isIndeterminate()).isTrue();
                 trafficCheckbox.doClick();
+                assertThat(trafficCheckbox.getState()).isEqualTo(TriStateCheckBox.State.SELECTED);
+                assertThat(RuntimeConfig.getState().trafficToolTypes()).contains("repeater_tabs", "proxy")
+                        .doesNotContain("scanner", "burp_ai");
+                trafficCheckbox.doClick();
+                assertThat(trafficCheckbox.getState()).isEqualTo(TriStateCheckBox.State.DESELECTED);
+                assertThat(RuntimeConfig.getState().dataSources()).doesNotContain("traffic");
                 trafficCheckbox.doClick();
             });
 
@@ -273,7 +274,7 @@ class ConfigPanelCommunityEditionHeadlessTest {
                             ConfigState.OPEN_SEARCH_TLS_VERIFY),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("burp_ai", "scanner", "proxy"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null,
                     null
             );

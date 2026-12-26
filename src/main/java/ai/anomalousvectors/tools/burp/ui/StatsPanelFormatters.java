@@ -5,6 +5,7 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.BulkHttpTiming;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotExportEngine;
 import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
+import ai.anomalousvectors.tools.burp.utils.config.TrafficToolCatalog.Tool;
 import ai.anomalousvectors.tools.burp.utils.search.BulkByteBudget;
 import ai.anomalousvectors.tools.burp.utils.search.IndexingRetryCoordinator;
 
@@ -72,9 +73,9 @@ final class StatsPanelFormatters {
             String source = switch (lane) {
                 case FINDINGS -> "Findings";
                 case SITEMAP -> "Sitemap";
-                case PROXY_HISTORY -> "Proxy HTTP history";
-                case PROXY_WEBSOCKET -> "Proxy WebSocket history";
-                case REPEATER_TABS -> "Repeater tabs";
+                case PROXY_HISTORY -> Tool.PROXY_HISTORY.displayLabel() + " (HTTP)";
+                case PROXY_WEBSOCKET -> Tool.PROXY_HISTORY.displayLabel() + " (WebSocket)";
+                case REPEATER_TABS -> Tool.REPEATER_TABS.displayLabel();
             };
             parts.add(source + ": " + statusLabel(status));
         }

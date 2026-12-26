@@ -796,7 +796,7 @@ class IndexingRetryCoordinatorRunOwnershipTest {
             RuntimeConfig.updateState(new ConfigState.State(List.of("traffic"), "all", List.of(),
                     new ConfigState.Sinks(false, "", true, URL, "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
             RuntimeConfig.setExportRunning(true);
             token = RuntimeConfig.currentExportRunToken();
             ExportStats.resetForTests();
@@ -814,7 +814,7 @@ class IndexingRetryCoordinatorRunOwnershipTest {
         private void selectSources(String... sources) {
             RuntimeConfig.updateState(new ConfigState.State(List.of("traffic"), "all", List.of(),
                     RuntimeConfig.getState().sinks(), ConfigState.DEFAULT_SETTINGS_SUB, List.of(sources),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         }
 
         private void discardWithin(boolean restart) throws Exception {

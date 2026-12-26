@@ -348,7 +348,7 @@ class TrafficRouteBucketTest {
                         false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 selectedTools,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(true);
         RuntimeConfig.TrafficExportGate gate = RuntimeConfig.trafficExportGate();

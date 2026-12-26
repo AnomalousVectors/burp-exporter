@@ -74,7 +74,7 @@ class ExportFieldFilterDocumentRoundTripTest {
                 null,
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 Map.of("traffic", Set.of("request.url.raw", "websocket.is_websocket"))));
@@ -99,7 +99,7 @@ class ExportFieldFilterDocumentRoundTripTest {
                 null,
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 Map.of("traffic", Set.of(
@@ -160,7 +160,7 @@ class ExportFieldFilterDocumentRoundTripTest {
                 null,
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 Map.of("traffic", Set.of(
@@ -212,7 +212,7 @@ class ExportFieldFilterDocumentRoundTripTest {
                 null,
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 Map.of("traffic", Set.of("websocket.payload.text", "burp.reporting_tool"))));
@@ -241,7 +241,7 @@ class ExportFieldFilterDocumentRoundTripTest {
                 null,
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 Map.of("traffic", Set.of("websocket.direction", "meta.schema_version"))));
@@ -264,7 +264,7 @@ class ExportFieldFilterDocumentRoundTripTest {
                 null,
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null));

@@ -117,7 +117,7 @@ class TrafficStartupBacklogSummaryTest {
                             true, "C:\\temp", true, false, false, "", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy_history"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             RuntimeConfig.setExportRunning(true);
             ExportRunToken firstRun = RuntimeConfig.currentExportRunToken();

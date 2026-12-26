@@ -251,7 +251,7 @@ class ProxyHistoryScopeTest {
                 List.of("traffic"), scope,
                 List.of(new ConfigState.ScopeEntry("^in[.]example$", ConfigState.Kind.REGEX)),
                 null, ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy_history"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null);
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null);
     }
 
     private static MontoyaApi apiInScope(boolean inScope) {

@@ -71,7 +71,7 @@ class ConfigControllerImportExportIT {
                 ConfigKeys.SCOPE_ALL,
                 List.of(),
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null);
 
         String json = ConfigJsonMapper.build(state);
@@ -196,7 +196,7 @@ class ConfigControllerImportExportIT {
                 ConfigKeys.SCOPE_ALL,
                 List.of(),
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null);
         String json = ConfigJsonMapper.build(state);
         Path tmp = TestPathSupport.createFile("cc-export-low-disk", ".json");

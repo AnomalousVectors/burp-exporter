@@ -386,7 +386,7 @@ public final class RuntimeConfig {
     /** Preserves destination identity without freezing live source, scope or field selection. */
     private static ConfigState.State withCurrentDestinations(ConfigState.State incoming) {
         return new ConfigState.State(incoming.dataSources(), incoming.scopeType(), incoming.customEntries(),
-                state.sinks(), incoming.settingsSub(), incoming.trafficToolTypes(), incoming.findingsSeverities(),
+                state.sinks(), incoming.settingsSub(), incoming.trafficToolTypes(), incoming.snapshotOptions(),
                 incoming.exporterSubOptions(), incoming.exporterStatsIntervalSeconds(), state.indexNameBaseTemplate(),
                 incoming.enabledExportFieldsByIndex(), incoming.uiPreferences());
     }
@@ -1054,7 +1054,7 @@ public final class RuntimeConfig {
                 current.sinks(),
                 current.settingsSub(),
                 current.trafficToolTypes(),
-                current.findingsSeverities(),
+                current.snapshotOptions(),
                 current.exporterSubOptions(),
                 current.exporterStatsIntervalSeconds(),
                 current.indexNameBaseTemplate(),
@@ -1112,9 +1112,6 @@ public final class RuntimeConfig {
                 ? ConfigState.normalizeTrafficToolTypes(incoming.trafficToolTypes())
                 : ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES;
         List<String> normalizedTrafficToolTypes = normalizeTrafficToolTypesForEdition(trafficToolTypes);
-        List<String> findingsSeverities = incoming.findingsSeverities() != null && !incoming.findingsSeverities().isEmpty()
-                ? ConfigState.normalizeFindingsSeverities(incoming.findingsSeverities())
-                : ConfigState.DEFAULT_FINDINGS_SEVERITIES;
         List<String> exporterSubOptions = incoming.exporterSubOptions() != null && !incoming.exporterSubOptions().isEmpty()
                 ? ConfigState.normalizeExporterSubOptions(incoming.exporterSubOptions())
                 : ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS;
@@ -1125,7 +1122,7 @@ public final class RuntimeConfig {
 
         Map<String, java.util.Set<String>> enabledFields = incoming.enabledExportFieldsByIndex();
         return new ConfigState.State(normalizedSources, scopeType, custom, normalizedSinks,
-                settingsSub, normalizedTrafficToolTypes, findingsSeverities,
+                settingsSub, normalizedTrafficToolTypes, incoming.snapshotOptions(),
                 exporterSubOptions, exporterStatsIntervalSeconds,
                 incoming.indexNameBaseTemplate(), enabledFields,
                 incoming.uiPreferences());
@@ -1172,7 +1169,7 @@ public final class RuntimeConfig {
                         false, "", "", "", ConfigState.OPEN_SEARCH_TLS_VERIFY),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 normalizeTrafficToolTypesForEdition(ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 ConfigState.DEFAULT_INDEX_NAME_BASE_TEMPLATE,
@@ -1331,7 +1328,7 @@ public final class RuntimeConfig {
                         sinks.elasticSearchOptions()),
                 current.settingsSub(),
                 current.trafficToolTypes(),
-                current.findingsSeverities(),
+                current.snapshotOptions(),
                 current.exporterSubOptions(),
                 current.exporterStatsIntervalSeconds(),
                 current.indexNameBaseTemplate(),
@@ -1370,7 +1367,7 @@ public final class RuntimeConfig {
                         sinks.elasticSearchOptions()),
                 current.settingsSub(),
                 current.trafficToolTypes(),
-                current.findingsSeverities(),
+                current.snapshotOptions(),
                 current.exporterSubOptions(),
                 current.exporterStatsIntervalSeconds(),
                 current.indexNameBaseTemplate(),

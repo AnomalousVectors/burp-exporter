@@ -80,19 +80,19 @@ class ConfigPanelStartCreatesIndexesBeforePushIT {
 
         MontoyaApiProvider.set(mockMontoyaApiWithOneIssue());
         OpenSearchTestConfig config = OpenSearchTestConfig.get();
-        RuntimeConfig.updateState(new ConfigState.State(
+        var profile = new ConfigState.State(
                 List.of(ConfigKeys.SRC_FINDINGS),
                 ConfigKeys.SCOPE_ALL,
                 List.of(),
                 new ConfigState.Sinks(false, "", true, BASE_URL, config.username(), config.password(), false),
-                ConfigState.DEFAULT_SETTINGS_SUB,
-                ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
-                null));
+                List.of(), List.of(),
+                new ConfigState.SnapshotOptions(List.of(), List.of("existing")),
+                List.of(), ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, null);
 
         AtomicReference<ConfigPanel> ref = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> {
             ConfigPanel p = new ConfigPanel(new ConfigController(new TestUi()));
+            p.onImportResult(profile);
             if (p.getWidth() <= 0 || p.getHeight() <= 0) {
                 p.setSize(1000, 700);
             }
@@ -101,9 +101,9 @@ class ConfigPanelStartCreatesIndexesBeforePushIT {
             urlField.setText(BASE_URL);
             javax.swing.AbstractButton osCheckbox = javax.swing.AbstractButton.class.cast(get(p, "openSearchSinkCheckbox"));
             if (!osCheckbox.isSelected()) osCheckbox.doClick();
-            JCheckBox issuesCheckbox = JCheckBox.class.cast(get(p, "issuesCheckbox"));
-            issuesCheckbox.setEnabled(true);
-            if (!issuesCheckbox.isSelected()) issuesCheckbox.doClick();
+            assertThat(JCheckBox.class.cast(get(p, "issuesExistingCheckbox")).isSelected()).isTrue();
+            assertThat(JCheckBox.class.cast(get(p, "issuesNewCheckbox")).isSelected()).isFalse();
+            assertThat(RuntimeConfig.getState().dataSources()).containsExactly(ConfigKeys.SRC_FINDINGS);
             javax.swing.JComboBox<?> authCombo = getComboBox(p, "openSearchAuthTypeCombo");
             if (authCombo != null && config.username() != null && !config.username().isBlank()) {
                 authCombo.setSelectedItem("Basic");
@@ -150,7 +150,11 @@ class ConfigPanelStartCreatesIndexesBeforePushIT {
             Property reqRespProp = properties.get("requests_responses");
             assertThat(reqRespProp).isNotNull();
         } finally {
-            tearDown();
+            try {
+                SwingUtilities.invokeAndWait(panel::closeForUnload);
+            } finally {
+                tearDown();
+            }
         }
     }
 

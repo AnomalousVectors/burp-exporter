@@ -66,7 +66,7 @@ class SearchResponseBodiesTransportTest {
         RuntimeConfig.updateState(new ConfigState.State(List.of("traffic"), "all", List.of(),
                 new ConfigState.Sinks(false, null, true, baseUrl, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         RuntimeConfig.setExportRunning(true);
         BulkByteBudget.resetForStart();
         SearchConnector.closeAll();

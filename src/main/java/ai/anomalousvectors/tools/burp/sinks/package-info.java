@@ -29,7 +29,9 @@
  * historic) run in cooperative slices through
  * {@link ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator} and use
  * {@link ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotExportEngine} with
- * prepared bulk delivery. Live traffic uses {@link TrafficExportQueue}; incremental reporters
+ * prepared bulk delivery. For New-only Sitemap or Issues, {@link PeriodicSnapshotPolling}
+ * fingerprints the initial list under the shared memory budget without preparing documents.
+ * Live traffic uses {@link TrafficExportQueue}; incremental reporters
  * prepare batches through {@link PreparedSnapshotBatch}, sharing startup memory admission before
  * fingerprinting and construction. Streaming uses nonblocking admission and transfers prepared
  * retention to the bounded traffic queue/spill owner. {@link FileExportService} protects file
@@ -43,7 +45,7 @@
  * <p>Repeater editor callbacks retain stable captures during the opt-in tab walk. Post-walk and
  * manual-capture document preparation runs in coalesced coordinator slices under shared snapshot
  * admission, then transfers to the bounded traffic queue. Live tab metadata is observed only when
- * live Repeater export is selected; editor callbacks never wait for snapshot capacity.</p>
+ * "Repeater new" is selected; editor callbacks never wait for snapshot capacity.</p>
  *
  * <p>Live WebSocket creation notifications retain weak connection references for Start/restart.
  * Shared registration ownership attaches message handlers only for ready, selected sources and

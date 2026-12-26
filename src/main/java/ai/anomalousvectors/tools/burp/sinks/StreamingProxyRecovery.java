@@ -87,7 +87,7 @@ public final class StreamingProxyRecovery {
     }
 
     /**
-     * Starts one run-owned observer when live Proxy export is selected.
+     * Starts one run-owned observer when "Proxy new" is selected.
      *
      * <p>Called from the background Start owner. Repeated calls for the same run are harmless;
      * Stop/unload owns teardown. No History payload is acquired by this method.</p>

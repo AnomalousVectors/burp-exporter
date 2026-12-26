@@ -60,7 +60,7 @@ class ConfigPanelStopLifecycleHeadlessTest {
                     List.of(ConfigKeys.SRC_EXPORTER), ConfigKeys.SCOPE_ALL, List.of(),
                     new ConfigState.Sinks(false, "", false, true, true, baseUrl, "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
             RuntimeConfig.setExportRunning(true);
             var token = RuntimeConfig.currentExportRunToken();
             ConfigPanel panel = newPanelOnEdt();

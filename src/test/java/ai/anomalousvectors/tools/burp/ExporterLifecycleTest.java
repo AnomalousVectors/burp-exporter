@@ -358,7 +358,7 @@ class ExporterLifecycleTest {
                         new ConfigState.Sinks(true, root.toString(), true, false,
                                 true, destination.baseUrl(), "", "", false),
                         ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                        ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                        ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                         List.of(ConfigKeys.SRC_EXPORTER_ERROR, ConfigKeys.SRC_EXPORTER_STATS),
                         ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, null));
                 RuntimeConfig.setExportRunning(true);

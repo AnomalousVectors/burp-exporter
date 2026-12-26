@@ -72,7 +72,7 @@ public final class ConfigJsonMapper {
         );
 
         return new State(dataSources, cfg.scopeType(), entries, sinks,
-                cfg.settingsSub(), cfg.trafficToolTypes(), cfg.findingsSeverities(),
+                cfg.settingsSub(), cfg.trafficToolTypes(), cfg.snapshotOptions(),
                 cfg.exporterSubOptions(), cfg.exporterStatsIntervalSeconds(),
                 cfg.indexNameBaseTemplate(), cfg.enabledExportFieldsByIndex(), cfg.uiPreferences());
     }

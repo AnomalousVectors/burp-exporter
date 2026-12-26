@@ -41,7 +41,7 @@ class SinkCountTableSnapshotTest {
         assertThat(traffic.values().get(1)).isInstanceOf(Number.class);
         assertThat(traffic.values().get(4)).isInstanceOf(Number.class).hasToString("1.0 KiB");
         assertThat(traffic.values().get(5)).isInstanceOf(Number.class).hasToString("2.0 KiB");
-        assertThat(rowNamed(snapshot, "    Proxy").values()).hasSize(10);
+        assertThat(rowNamed(snapshot, "    Proxy new").values()).hasSize(10);
         assertThat(traffic.toTextValues())
                 .containsExactly("Traffic", "1,234", "0", "0", "1.0 KiB", "2.0 KiB", "3.0 KiB", "OK", "-", "-");
         assertThat(rowNamed(snapshot, "Exporter").values().get(7)).isEqualTo("-");
@@ -103,7 +103,7 @@ class SinkCountTableSnapshotTest {
         SinkCountTableSnapshot.Row traffic = rowNamed(snapshot, "Traffic");
         assertThat(traffic.values().get(1)).isEqualTo(1_234L);
         assertThat(traffic.toTextValues()[1]).isEqualTo("1,234");
-        assertThat(rowNamed(snapshot, "    Proxy").values().get(1)).isEqualTo(1_234L);
+        assertThat(rowNamed(snapshot, "    Proxy new").values().get(1)).isEqualTo(1_234L);
         assertThat(snapshot.rows().getLast().values().getFirst()).isEqualTo("Total");
     }
 

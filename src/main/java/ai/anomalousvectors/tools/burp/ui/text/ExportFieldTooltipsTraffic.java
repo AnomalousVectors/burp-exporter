@@ -50,8 +50,8 @@ final class ExportFieldTooltipsTraffic {
         String tooltip = trafficFieldTooltip(fieldKey);
         if (tooltip != null && (fieldKey.startsWith("request.") || fieldKey.startsWith("response."))) {
             String source = fieldKey.startsWith("request.")
-                    ? "Live Proxy uses InterceptedResponse.initiatingRequest(); other live HTTP tools use HttpResponseReceived.initiatingRequest(), the request sent to the target. Request-only timeouts use the native Proxy request-to-be-sent view or HttpRequestToBeSent respectively. Explicit Proxy History and History-backed live stream snapshots use finalRequest(), including edits before sending. meta.capture.source distinguishes independent observations."
-                    : "Live Proxy uses InterceptedResponse in handleResponseReceived; other live HTTP tools use HttpResponseReceived. Both capture the original server response before client-bound edits. Explicit Proxy History and History-backed live stream snapshots use the original server response. Stream snapshots may still be partial; meta.capture records their source, revision and observation deadline.";
+                    ? "Live Proxy uses InterceptedResponse.initiatingRequest(); other live HTTP tools use HttpResponseReceived.initiatingRequest(), the request sent to the target. Request-only timeouts use the native Proxy request-to-be-sent view or HttpRequestToBeSent respectively. HTTP snapshots from Proxy existing and History-backed live stream snapshots use finalRequest(), including edits before sending. meta.capture.source distinguishes independent observations."
+                    : "Live Proxy uses InterceptedResponse in handleResponseReceived; other live HTTP tools use HttpResponseReceived. Both capture the original server response before client-bound edits. HTTP snapshots from Proxy existing and History-backed live stream snapshots use the original server response. Stream snapshots may still be partial; meta.capture records their source, revision and observation deadline.";
             return tooltip.replace("</html>", "<br><br>" + Tooltips.escapeHtml(source) + "</html>");
         }
         return tooltip;
@@ -94,19 +94,19 @@ final class ExportFieldTooltipsTraffic {
                     "RequestResponseDocBuilder.buildTrafficResponseDoc() uses only HttpResponse.httpVersion(); it does not copy request protocol data into response.protocol.http_version.");
             case "burp.reporting_tool" -> Tooltips.textWithSource(
                     "Burp tool display name.",
-                    "Live HTTP uses ToolType.toolName() with request fallback; live stream recovery writes \"Proxy\" with meta.capture.source=proxy_history_stream. Explicit Proxy History writes \"Proxy History\"; Repeater Tabs and WebSocket producers retain their own labels.");
+                    "Live HTTP uses ToolType.toolName() with request fallback. Proxy new stream recovery writes \"Proxy\" with meta.capture.source=proxy_history_stream. Proxy existing HTTP snapshots write \"Proxy History\". Repeater existing writes \"Repeater Tabs\". WebSocket producers retain their own labels.");
             case "burp.is_in_scope" -> Tooltips.textWithSource(
                     "Raw Burp Suite scope flag, not the extension's export-scope decision.",
                     "ProxyHistoryIndexReporter uses MontoyaApi.scope().isInScope(finalRequest URL); live HTTP uses the initiating sent request.isInScope(); ProxyWebSocketIndexReporter uses MontoyaApi.scope().isInScope(url) via safeBurpInScope().");
             case "burp.message_id" -> Tooltips.textWithSource(
                     "Source-specific Burp message identifier used for correlation.",
-                    "Live Proxy uses native Proxy messageId(); other live HTTP tools use general HTTP messageId(). Neither is a UI History number, and equal numbers across these callback families do not identify the same exchange. Explicit Proxy History and History-backed live stream snapshots use their exact History row ID. meta.capture.source identifies the source. Live WebSocket handlers write null.");
+                    "Live Proxy uses native Proxy messageId(); other live HTTP tools use general HTTP messageId(). Neither is a UI History number, and equal numbers across these callback families do not identify the same exchange. HTTP snapshots from Proxy existing and History-backed live stream snapshots use their exact History row ID. meta.capture.source identifies the source. Live WebSocket handlers write null.");
             case "burp.timing.end" -> Tooltips.textWithSource(
                     "Absolute end timestamp for this traffic event.",
-                    "History-backed observations and Repeater Tabs derive this from valid TimingData. Live HTTP callback observations use their source's response-received callback timestamp. For WebSocket messages, this is the frame/message time.");
+                    "History-backed observations and snapshots from Repeater existing derive this from valid TimingData. Live HTTP callback observations use their source's response-received callback timestamp. For WebSocket messages, this is the frame/message time.");
             case "burp.timing.req_sent_to_res_end" -> Tooltips.textWithSource(
                     "Total observed exchange duration in milliseconds: request sent to end of response.",
-                    "History-backed observations and Repeater Tabs use TimingData.timeBetweenRequestSentAndEndOfResponse(). Live HTTP callback observations subtract their source's callback timestamps; Proxy WebSocket writes 0 for individual frames.");
+                    "History-backed observations and snapshots from Repeater existing use TimingData.timeBetweenRequestSentAndEndOfResponse(). Live HTTP callback observations subtract their source's callback timestamps; Proxy WebSocket writes 0 for individual frames.");
             case "burp.notes" -> Tooltips.textWithSource(
                     "User notes attached in Burp.",
                     "HTTP docs read their source annotations.notes() verbatim. Live HTTP prefers response annotations, falling back to request annotations only when the response exposes no annotations object. Historic WebSocket docs read ProxyWebSocketMessage.annotations(); live WebSocket handlers read final callback annotations. Notes are never modified or used for correlation.");
@@ -208,10 +208,10 @@ final class ExportFieldTooltipsTraffic {
                     "ProxyWebSocketIndexReporter uses ProxyWebSocketMessage.time(); live WebSocket handlers use an exporter timestamp at final callback time.");
             case "burp.proxy.history_id" -> Tooltips.textWithSource(
                     "Proxy History row identifier.",
-                    "Explicit Proxy History and History-backed live stream snapshots use ProxyHttpRequestResponse.id(), the UI row id. Live HTTP callback observations write null: no History join, Notes marker or guessed ID.");
+                    "HTTP snapshots from Proxy existing and History-backed live stream snapshots use ProxyHttpRequestResponse.id(), the UI row id. Live HTTP callback observations write null: no History join, Notes marker or guessed ID.");
             case "burp.proxy.history_is_edited" -> Tooltips.textWithSource(
                     "Burp's row-level edited signal for a Proxy History item.",
-                    "BurpProxyFields copies ProxyHttpRequestResponse.edited() for explicit Proxy History export and History-backed live stream recovery without inferring which side or stage changed. Live HTTP callback observations write null.");
+                    "BurpProxyFields copies ProxyHttpRequestResponse.edited() for HTTP snapshots from Proxy existing and History-backed live stream recovery without inferring which side or stage changed. Live HTTP callback observations write null.");
             case "burp.proxy.request_change_stages" -> Tooltips.textWithSource(
                     "Observable live Proxy request stages at which complete message bytes changed.",
                     "HTTP producers write null because their selected API pair does not expose a safe comparison of native Proxy modification stages. Null does not mean unchanged.");
@@ -223,10 +223,10 @@ final class ExportFieldTooltipsTraffic {
                     "Live Proxy HTTP reads its native listenerInterface(). Live Proxy WebSockets associate matching upgrade metadata on a bounded, best-effort basis; missing or ambiguous matches remain unknown. Proxy History, History-backed live HTTP streams and historic WebSockets use their exact row's listenerPort(). Burp-originated tools have no ingress Proxy listener.");
             case "burp.timing.req_sent" -> Tooltips.textWithSource(
                     "Request-sent timestamp.",
-                    "Explicit Proxy History and History-backed live streams use TimingData.timeRequestSent() when valid. Live HTTP observations use their source's request-to-be-sent callback timestamp, not exact socket-write timing. Historic WebSocket frames use ProxyWebSocketMessage.time(); live WebSocket frames use the final callback time.");
+                    "HTTP snapshots from Proxy existing and History-backed live streams use TimingData.timeRequestSent() when valid. Live HTTP observations use their source's request-to-be-sent callback timestamp, not exact socket-write timing. Historic WebSocket frames use ProxyWebSocketMessage.time(); live WebSocket frames use the final callback time.");
             case "burp.timing.req_sent_to_res_start" -> Tooltips.textWithSource(
                     "Time to first response byte in milliseconds: request sent to start of response.",
-                    "Explicit Proxy History, History-backed live streams, and Repeater Tabs use TimingData.timeBetweenRequestSentAndStartOfResponse(); live HTTP callback observations and WebSocket docs write null.");
+                    "HTTP snapshots from Proxy existing, History-backed live streams, and snapshots from Repeater existing use TimingData.timeBetweenRequestSentAndStartOfResponse(); live HTTP callback observations and WebSocket docs write null.");
             default -> ExportFieldTooltipsRequestResponse.requestResponseNestedTooltip(fieldKey);
         };
     }

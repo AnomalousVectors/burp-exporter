@@ -58,7 +58,7 @@ class ProxyHistoryIndexReporterTest {
                     List.of("traffic"), "all", List.of(),
                     new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy_history"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, List.of(),
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, List.of(),
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, "tool-burp",
                     Map.of("traffic", Set.of("request.url.raw"))));
             RuntimeConfig.setExportRunning(true);
@@ -87,7 +87,7 @@ class ProxyHistoryIndexReporterTest {
             RuntimeConfig.updateState(new ConfigState.State(
                     List.of("traffic"), "all", List.of(), RuntimeConfig.getState().sinks(),
                     ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
             assertThat(coordinator.purgeDisabledTraffic(token)).isEqualTo(1);
             assertThat(retries.totalBytesEstimate()).isZero();
         } finally {
@@ -109,7 +109,7 @@ class ProxyHistoryIndexReporterTest {
                     new ConfigState.Sinks(true, root.toString(), false, true,
                             false, "", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy_history"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
             RuntimeConfig.setExportRunning(true);
             StartupSnapshotCoordinator.beginRun(RuntimeConfig.currentExportRunToken());
             ProxyHttpRequestResponse first = proxyHistoryItem("https://example.test/duplicate");
@@ -149,7 +149,7 @@ class ProxyHistoryIndexReporterTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         ));
         RuntimeConfig.setExportRunning(false);
@@ -165,7 +165,7 @@ class ProxyHistoryIndexReporterTest {
                     null,
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy_history"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
             when(api.scope().isInScope(anyString())).thenReturn(false);
@@ -194,7 +194,7 @@ class ProxyHistoryIndexReporterTest {
                     null,
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy_history"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
             when(api.scope().isInScope(anyString())).thenReturn(true);
@@ -223,7 +223,7 @@ class ProxyHistoryIndexReporterTest {
                     null,
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy_history"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             MontoyaApi api = mock(MontoyaApi.class, Answers.RETURNS_DEEP_STUBS);
             when(api.scope().isInScope(anyString())).thenReturn(false);
@@ -251,7 +251,7 @@ class ProxyHistoryIndexReporterTest {
                     new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy", "repeater"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
             assertThatCode(() -> ProxyHistoryIndexReporter.pushSnapshotNow()).doesNotThrowAnyException();
@@ -269,7 +269,7 @@ class ProxyHistoryIndexReporterTest {
                     new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy_history"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
             assertThatCode(() -> ProxyHistoryIndexReporter.pushSnapshotNow()).doesNotThrowAnyException();
@@ -287,7 +287,7 @@ class ProxyHistoryIndexReporterTest {
                     new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy_history"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null
             ));
             long start = System.currentTimeMillis();

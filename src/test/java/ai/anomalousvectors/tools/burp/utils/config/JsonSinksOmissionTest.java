@@ -18,7 +18,7 @@ class JsonSinksOmissionTest {
         var state = new ConfigState.State(
                 null, "all", null,
                 new ConfigState.Sinks(false, "", false, "", "", "", ConfigState.OPEN_SEARCH_TLS_VERIFY),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         );
 
@@ -58,7 +58,7 @@ class JsonSinksOmissionTest {
                         true, 9d,
                         true, 92,
                         true, OS_URL, "admin", "admin", ConfigState.OPEN_SEARCH_TLS_PINNED),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         );
 
@@ -115,7 +115,7 @@ class JsonSinksOmissionTest {
                         false, 7d,
                         false, 88,
                         false, OS_URL, "alice", "", ConfigState.OPEN_SEARCH_TLS_PINNED, options),
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null
         );
 

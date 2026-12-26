@@ -377,6 +377,26 @@ public final class StartupSnapshotCoordinator {
     }
 
     /**
+     * Reports the first, slow and final turns of a fingerprint-only baseline.
+     *
+     * <p>Fast intermediate turns prepare no bytes, so they leave the lane's allowance and
+     * throughput profile unchanged. Avoid exporting a DEBUG document for each such turn.
+     * Delivery slices still report every turn, including those filtered entirely by scope.</p>
+     *
+     * @param lane startup source lane
+     * @param source operator-facing source label
+     * @param startInclusive first source-list index in this turn
+     * @param itemCount source entries checked
+     * @param elapsedMs elapsed time for this turn in milliseconds
+     * @param hasMore whether the baseline has a continuation
+     */
+    public static void recordBaselineSliceOutcome(
+            Lane lane, String source, int startInclusive, int itemCount, long elapsedMs, boolean hasMore) {
+        if (startInclusive > 0 && hasMore && elapsedMs < TARGET_SLICE_MS - TARGET_DEADBAND_MS) return;
+        recordSliceOutcome(lane, source, startInclusive, itemCount, 0, elapsedMs, hasMore);
+    }
+
+    /**
      * Records one completed startup slice, adapts its lane, and emits one scheduling summary.
      *
      * <p>The target is advisory for the next slice only. Prepared-byte and throughput history is

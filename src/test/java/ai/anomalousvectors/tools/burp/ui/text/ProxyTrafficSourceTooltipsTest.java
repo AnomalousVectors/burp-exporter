@@ -20,6 +20,9 @@ class ProxyTrafficSourceTooltipsTest {
 
     @Test
     void fieldSources_distinguishPayloadDirectionsAndAllIdNamespaces() {
+        assertThat(ExportFieldTooltipsTraffic.trafficTooltip("burp.reporting_tool"))
+                .contains("Proxy new", "proxy_history_stream", "Proxy existing", "Proxy History",
+                        "Repeater existing", "Repeater Tabs");
         assertThat(ExportFieldTooltipsTraffic.trafficTooltip("burp.message_id"))
                 .contains("native Proxy messageId()", "general HTTP messageId()",
                         "Neither is a UI History number", "meta.capture.source");

@@ -30,6 +30,7 @@ import ai.anomalousvectors.tools.burp.testutils.OpenSearchReachable;
 import ai.anomalousvectors.tools.burp.utils.IndexNaming;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
+import ai.anomalousvectors.tools.burp.utils.concurrent.StartupSnapshotCoordinator;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
@@ -77,6 +78,34 @@ class SitemapIndexReporterIT {
             client.indices().delete(new DeleteIndexRequest.Builder().index(sitemapIndexName()).build());
         } catch (java.io.IOException | RuntimeException e) {
             Logger.logError("[SitemapIndexReporterIT] Failed to delete index during cleanup: " + sitemapIndexName(), e);
+        }
+    }
+
+    @Test
+    void newOnlyIndexesChangedRowsWithoutDeliveringTheInitialList() throws Exception {
+        Assumptions.assumeTrue(OpenSearchReachable.isReachable(), "OpenSearch dev cluster not reachable");
+        try {
+            createSitemapIndex();
+            setRuntimeConfigForSitemapExport(new ConfigState.SnapshotOptions(List.of("new"), null));
+            var api = mock(MontoyaApi.class);
+            var map = mock(SiteMap.class);
+            when(api.siteMap()).thenReturn(map);
+            var first = mockSitemapItemWithBody("GET", ITEM_URL, "original");
+            var changed = mockSitemapItemWithBody("GET", ITEM_URL, "changed");
+            when(map.requestResponses()).thenReturn(List.of(first)).thenReturn(List.of(first, changed));
+            MontoyaApiProvider.set(api);
+            SitemapIndexReporter.pushSnapshotNow();
+            SitemapIndexReporter.start();
+            assertThat(StartupSnapshotCoordinator.awaitIdle(RuntimeConfig.currentExportRunToken(), 5000)).isTrue();
+            assertThat(ai.anomalousvectors.tools.burp.testutils.PartialFieldOpenSearchTestSupport
+                    .documentCount("sitemap")).isZero();
+            SitemapIndexReporter.pushNewItemsOnly();
+            SitemapIndexReporter.pushNewItemsOnly();
+            awaitDocumentCountAtLeast(1);
+            assertThat(awaitDocumentCount()).isOne();
+        } finally {
+            SitemapIndexReporter.stop();
+            cleanup();
         }
     }
 
@@ -237,6 +266,10 @@ class SitemapIndexReporterIT {
     }
 
     private void setRuntimeConfigForSitemapExport() {
+        setRuntimeConfigForSitemapExport(ConfigState.DEFAULT_SNAPSHOT_OPTIONS);
+    }
+
+    private void setRuntimeConfigForSitemapExport(ConfigState.SnapshotOptions options) {
         ai.anomalousvectors.tools.burp.testutils.OpenSearchTestConfig config = ai.anomalousvectors.tools.burp.testutils.OpenSearchTestConfig.get();
         ConfigState.Sinks sinks = new ConfigState.Sinks(false, "", true, BASE_URL, config.username(), config.password(), false);
         ConfigState.State state = new ConfigState.State(
@@ -244,7 +277,7 @@ class SitemapIndexReporterIT {
                 ConfigKeys.SCOPE_ALL,
                 List.of(),
                 sinks,
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, options,
                 null);
         RuntimeConfig.updateState(state);
         RuntimeConfig.setExportRunning(true);

@@ -51,7 +51,7 @@ class VideoResponseBodyPolicyTest {
         ConfigState.State current = RuntimeConfig.getState();
         RuntimeConfig.updateState(new ConfigState.State(current.dataSources(), current.scopeType(),
                 current.customEntries(), current.sinks(), current.settingsSub(), current.trafficToolTypes(),
-                current.findingsSeverities(), current.exporterSubOptions(), current.exporterStatsIntervalSeconds(),
+                current.snapshotOptions(), current.exporterSubOptions(), current.exporterStatsIntervalSeconds(),
                 current.indexNameBaseTemplate(), Map.of("traffic", Set.of()), current.uiPreferences()));
         Map<String, Object> filtered = ExportFieldFilter.filterDocument(Map.of("response", document), "traffic");
         Map<?, ?> retained = (Map<?, ?>) ((Map<?, ?>) filtered.get("response")).get("body");

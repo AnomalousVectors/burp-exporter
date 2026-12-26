@@ -36,7 +36,7 @@ class ConfigPanelDelayedTrafficCleanupTest {
             panel.onImportResult(new ConfigState.State(List.of("traffic"), "all", List.of(),
                     new ConfigState.Sinks(true, "/path/to/directory", false, "", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, List.of(),
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, List.of(),
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, "tool-burp", null));
         });
         ConfigPanel panel = panelRef.get();

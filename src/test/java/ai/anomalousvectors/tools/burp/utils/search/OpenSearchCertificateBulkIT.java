@@ -213,7 +213,7 @@ class OpenSearchCertificateBulkIT {
                         new ConfigState.OpenSearchOptions("Certificate", "", certPath, keyPath, "", "", "")),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null);
     }
 }

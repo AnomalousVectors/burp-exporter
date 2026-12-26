@@ -55,12 +55,16 @@ class TrafficLiveAttributionSummaryTest {
                 Map.of(
                         "SCANNER", 4L,
                         "PROXY_HISTORY", 3L,
+                        "PROXY", 5L,
+                        "REPEATER", 6L,
                         "BURP_AI", 2L,
                         "REPEATER_TABS", 1L));
 
         assertThat(deltas).containsExactly(
                 Map.entry("Burp AI", 2L),
-                Map.entry("Proxy History", 3L),
+                Map.entry("Proxy existing", 3L),
+                Map.entry("Proxy new", 5L),
+                Map.entry("Repeater new", 6L),
                 Map.entry("Scanner", 4L));
     }
 }

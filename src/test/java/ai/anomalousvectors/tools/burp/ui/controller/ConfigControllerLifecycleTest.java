@@ -174,7 +174,7 @@ class ConfigControllerLifecycleTest {
         var previous = RuntimeConfig.getState();
         return new ConfigState.State(previous.dataSources(), previous.scopeType(), previous.customEntries(),
                 new ConfigState.Sinks(false, "", true, "https://" + identity + ".example", identity, identity, false),
-                previous.settingsSub(), previous.trafficToolTypes(), previous.findingsSeverities(), null);
+                previous.settingsSub(), previous.trafficToolTypes(), previous.snapshotOptions(), null);
     }
 
     @ParameterizedTest

@@ -56,7 +56,7 @@ class StreamingProxyRecoveryTest {
         RuntimeConfig.updateState(new ConfigState.State(List.of("traffic"), "all", List.of(),
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         RuntimeConfig.setExportRunning(true);
         when(api.proxy()).thenReturn(proxy);
         when(proxy.history(any(ProxyHistoryFilter.class))).thenAnswer(call -> {
@@ -761,7 +761,7 @@ class StreamingProxyRecoveryTest {
         ConfigState.State state = RuntimeConfig.getState();
         RuntimeConfig.updateState(new ConfigState.State(state.dataSources(), "burp", List.of(),
                 state.sinks(), ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         observer.tick();
         ProxyHttpRequestResponse excluded = row(90, WALL + 100L);
         rows.add(excluded);

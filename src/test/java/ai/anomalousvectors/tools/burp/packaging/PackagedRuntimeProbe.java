@@ -212,7 +212,7 @@ public final class PackagedRuntimeProbe {
                         ConfigState.OPEN_SEARCH_TLS_VERIFY, sinks.openSearchOptions(),
                         ConfigState.SearchDestination.OPEN_SEARCH_AMAZON.configKey(), endpoint, options,
                         "", ConfigState.defaultElasticsearchOptions()),
-                previous.settingsSub(), previous.trafficToolTypes(), previous.findingsSeverities(),
+                previous.settingsSub(), previous.trafficToolTypes(), previous.snapshotOptions(),
                 previous.enabledExportFieldsByIndex()));
         SecureCredentialStore.saveAwsStaticCredentials(ConfigState.SearchDestination.OPEN_SEARCH_AMAZON.configKey(),
                 "fixture-access", "fixture-secret", "fixture-token");

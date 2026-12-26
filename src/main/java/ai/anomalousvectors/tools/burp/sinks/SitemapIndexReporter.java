@@ -5,7 +5,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -38,14 +37,13 @@ import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.http.message.responses.HttpResponse;
 
 /**
- * Pushes Burp sitemap items to the sitemap index when export is running and
- * "Sitemap" is selected. Initial push on Start considers every in-scope site-map row returned
- * by Montoya (background); every 30 seconds exports only in-scope rows whose
- * {@link SnapshotExportFingerprints#sitemapEntryFingerprint} was not yet seen this run.
+ * Exports in-scope Sitemap rows according to the selected timings.
+ *
+ * <p>Existing exports the initial snapshot. New polls every 30 seconds for unseen fingerprints.
+ * With New alone the initial snapshot only establishes those fingerprints.</p>
  */
 public final class SitemapIndexReporter {
 
-    private static final int INTERVAL_SECONDS = 30;
     private static final String SCHEMA_VERSION = "1";
 
     /**
@@ -62,8 +60,13 @@ public final class SitemapIndexReporter {
     private static final ReporterRunActivity RUN_ACTIVITY = new ReporterRunActivity();
     /** One source-access warning per run; a late read cannot consume a successor's notice. */
     private static final AtomicReference<ExportRunToken> sourceReadFailureRun = new AtomicReference<>();
-    private static volatile ExportRunToken periodicPollingRequested = new ExportRunToken(0L);
-    private static volatile ExportRunToken startupSnapshotFinished = new ExportRunToken(0L);
+    private static final PeriodicSnapshotPolling<HttpRequestResponse> POLLING = new PeriodicSnapshotPolling<>(
+            StartupSnapshotCoordinator.Lane.SITEMAP, "Sitemap", SCHEDULER, SitemapIndexReporter::pushNewItemsOnly,
+            siteMap -> siteMap.requestResponses(), SnapshotMemoryEstimate::exchange,
+            item -> {
+                if (item.request() == null) throw new IllegalStateException("Missing Sitemap baseline request.");
+                return SnapshotExportFingerprints.sitemapEntryFingerprint(item);
+            }, PERIODIC_EXPORT_SEEN_KEYS);
     private static final Object STARTUP_BACKLOG_LOCK = new Object();
     private static volatile StartupBacklogState startupBacklog;
 
@@ -74,7 +77,7 @@ public final class SitemapIndexReporter {
     }
 
     /**
-     * Schedules one startup export of all current sitemap items.
+     * Schedules one startup export or baseline capture of current Sitemap items.
      *
      * <p>Safe to call from any thread. Work runs in cooperative background slices through
      * {@link StartupSnapshotCoordinator}, and this method returns without waiting. No-op if export
@@ -94,7 +97,7 @@ public final class SitemapIndexReporter {
             }
             MontoyaApi api = MontoyaApiProvider.get();
             ExportRunToken token = ExportRunContext.captureToken();
-            if (!RuntimeConfig.isExportRunActive(token)) return;
+            if (!POLLING.begin(token)) return;
             // Ordered with other startup snapshots so Proxy History cannot starve Sitemap.
             StartupSnapshotCoordinator.submit(
                     StartupSnapshotCoordinator.Lane.SITEMAP,
@@ -108,30 +111,18 @@ public final class SitemapIndexReporter {
     }
 
     /**
-     * Requests 30-second periodic polling after the startup snapshot finishes.
+     * Requests 30-second periodic polling after initial capture if New is selected.
      *
      * <p>Does not perform an initial push; callers must call {@link #pushSnapshotNow()} once on
      * Start. Safe to call from any thread.</p>
      */
     public static void start() {
-        ExportRunToken token = ExportRunContext.captureToken();
-        synchronized (STARTUP_BACKLOG_LOCK) {
-            if (!RuntimeConfig.isExportRunActive(token)) return;
-            periodicPollingRequested = token;
-            startPeriodicIfReady();
-        }
+        POLLING.start(ExportRunContext.captureToken());
     }
 
-    private static void startPeriodicIfReady() {
-        ExportRunToken token = periodicPollingRequested;
-        if (!RuntimeConfig.isExportRunActive(token) || !token.equals(startupSnapshotFinished)) {
-            return;
-        }
-        SCHEDULER.startRecurringForRun(
-                token, SitemapIndexReporter::pushNewItemsOnly,
-                INTERVAL_SECONDS,
-                INTERVAL_SECONDS,
-                TimeUnit.SECONDS);
+    /** Applies New selection changes without replaying the startup backlog. Safe on the EDT. */
+    public static void refreshScheduleForCurrentState() {
+        POLLING.refresh();
     }
 
     /**
@@ -144,9 +135,8 @@ public final class SitemapIndexReporter {
         SCHEDULER.stopAfterAcceptedWork();
         RUN_ACTIVITY.clear();
         sourceReadFailureRun.set(null);
+        POLLING.clear();
         synchronized (STARTUP_BACKLOG_LOCK) {
-            periodicPollingRequested = new ExportRunToken(0L);
-            startupSnapshotFinished = new ExportRunToken(0L);
             startupBacklog = null;
         }
         PERIODIC_EXPORT_SEEN_KEYS.clear();
@@ -164,8 +154,7 @@ public final class SitemapIndexReporter {
             if (!RuntimeConfig.isAnySinkEnabled()) {
                 return;
             }
-            List<String> sources = RuntimeConfig.getState().dataSources();
-            if (sources == null || !sources.contains(ConfigKeys.SRC_SITEMAP)) {
+            if (!POLLING.canPoll()) {
                 return;
             }
             MontoyaApi api = MontoyaApiProvider.get();
@@ -352,8 +341,7 @@ public final class SitemapIndexReporter {
                 + " skipped_scope=" + state.skippedScope.get()
                 + " in " + durationMs + "ms.");
         if (ExportRunContext.isStale()) return;
-        startupSnapshotFinished = state.token;
-        startPeriodicIfReady();
+        POLLING.complete(state.token);
     }
 
     /**
@@ -525,7 +513,7 @@ public final class SitemapIndexReporter {
                 SitemapIndexReporter::flushBatch)) {
             for (HttpRequestResponse item : items) {
                 if (!RuntimeConfig.isExportRunning() || RuntimeConfig.isExportStopping()
-                        || ExportRunContext.isStale()) {
+                        || ExportRunContext.isStale() || !POLLING.canPoll()) {
                     break;
                 }
                 SnapshotPacing.paceItem(processed);
@@ -569,6 +557,7 @@ public final class SitemapIndexReporter {
             HttpRequestResponse item,
             ConfigState.State state,
             SnapshotScopeCache scopeCache) {
+        if (item == null) return null;
         HttpRequest request = item.request();
         if (request == null) {
             return null;

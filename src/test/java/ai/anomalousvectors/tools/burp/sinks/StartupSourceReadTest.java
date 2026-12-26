@@ -42,7 +42,7 @@ class StartupSourceReadTest {
                 List.of("findings", "sitemap", "traffic"), "all", List.of(),
                 new ConfigState.Sinks(true, "path/to/directory", true, false, false, "", "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy_history"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         RuntimeConfig.setExportRunning(true);
     }
 

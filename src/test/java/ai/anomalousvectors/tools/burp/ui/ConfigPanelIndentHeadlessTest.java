@@ -14,8 +14,41 @@ import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
 
 import ai.anomalousvectors.tools.burp.ui.primitives.TriStateCheckBox;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 
 class ConfigPanelIndentHeadlessTest {
+
+    @Test
+    void periodicSourcesHaveIndependentOrderedTimingChoices() throws Exception {
+        ConfigPanel panel = newPanelOnEdt();
+        runEdt(() -> {
+            for (String source : new String[] {"src.sitemap", "src.issues"}) {
+                var parent = findByName(panel, source, TriStateCheckBox.class);
+                var existing = findByName(panel, source + ".existing", JCheckBox.class);
+                var fresh = findByName(panel, source + ".new", JCheckBox.class);
+                assertThat(existing.getParent().isVisible()).isFalse();
+                findByName(panel, source + ".expand", JButton.class).doClick(0);
+                layoutTree(panel);
+                assertThat(existing.getParent().isVisible()).isTrue();
+                assertThat(existing.getText()).isEqualTo("Existing");
+                assertThat(fresh.getText()).isEqualTo("New");
+                assertThat(existing.getY()).isLessThan(fresh.getY());
+                assertThat(parent.getState()).isEqualTo(TriStateCheckBox.State.SELECTED);
+                existing.doClick(0);
+                assertThat(parent.isIndeterminate()).isTrue();
+                var timing = RuntimeConfig.getState().snapshotOptions();
+                assertThat(source.endsWith("issues") ? timing.issues() : timing.sitemap()).containsExactly("new");
+                fresh.doClick(0);
+                assertThat(parent.isSelected()).isFalse();
+                String key = source.endsWith("issues") ? "findings" : "sitemap";
+                assertThat(RuntimeConfig.getState().dataSources()).doesNotContain(key);
+                parent.doClick(0);
+                assertThat(existing.isSelected() && fresh.isSelected()).isTrue();
+                assertThat(RuntimeConfig.getState().dataSources()).contains(key);
+            }
+            assertThat(findByName(panel, "src.issues.high", JCheckBox.class)).isNull();
+        });
+    }
 
     @Test
     void sourcesSubOptions_useWiderChildIndent() throws Exception {
@@ -29,6 +62,33 @@ class ConfigPanelIndentHeadlessTest {
             layoutTree(panel);
 
             assertThat(absoluteX(proxyHistory, panel) - absoluteX(traffic, panel)).isGreaterThanOrEqualTo(55);
+        });
+    }
+
+    @Test
+    void trafficShowsExistingAboveNewForBothTools() throws Exception {
+        ConfigPanel panel = newPanelOnEdt();
+        runEdt(() -> {
+            findByName(panel, "src.traffic.expand", JButton.class).doClick();
+            layoutTree(panel);
+            JCheckBox history = findByName(panel, "src.traffic.proxy_history", JCheckBox.class);
+            JCheckBox proxy = findByName(panel, "src.traffic.proxy", JCheckBox.class);
+            JCheckBox tabs = findByName(panel, "src.traffic.repeater_tabs", JCheckBox.class);
+            JCheckBox repeater = findByName(panel, "src.traffic.repeater", JCheckBox.class);
+            assertThat(history.getText()).isEqualTo("Proxy existing");
+            assertThat(proxy.getText()).isEqualTo("Proxy new");
+            assertThat(tabs.getText()).isEqualTo("Repeater existing");
+            assertThat(repeater.getText()).isEqualTo("Repeater new");
+            assertThat(history.getToolTipText()).contains(proxy.getText());
+            assertThat(proxy.getToolTipText()).contains(history.getText());
+            assertThat(tabs.getToolTipText()).contains(repeater.getText());
+            assertThat(repeater.getToolTipText()).contains(tabs.getText());
+            int previousY = Integer.MIN_VALUE;
+            for (JCheckBox source : new JCheckBox[] {history, proxy, tabs, repeater}) {
+                int y = SwingUtilities.convertPoint(source, 0, 0, panel).y;
+                assertThat(y).as(source.getText()).isGreaterThan(previousY);
+                previousY = y;
+            }
         });
     }
 

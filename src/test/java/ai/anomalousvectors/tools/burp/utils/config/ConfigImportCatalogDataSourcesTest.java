@@ -40,7 +40,7 @@ class ConfigImportCatalogDataSourcesTest {
         assertThat(ConfigImportCatalog.compactDataSourceOptionsForExport(
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 false)).isNull();
@@ -56,14 +56,15 @@ class ConfigImportCatalogDataSourcesTest {
                 ConfigImportCatalog.compactDataSourceOptionsForExport(
                         ConfigState.DEFAULT_SETTINGS_SUB,
                         trafficWithoutIntruder,
-                        ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                        ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                         ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                         ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                         false);
 
         assertThat(compact).isNotNull();
         assertThat(compact.settings()).isNull();
-        assertThat(compact.findings()).isNull();
+        assertThat(compact.sitemap()).isNull();
+        assertThat(compact.issues()).isNull();
         assertThat(compact.exporter()).isNull();
         assertThat(compact.exporterStatsIntervalSeconds()).isNull();
         assertThat(compact.traffic()).doesNotContain("intruder");

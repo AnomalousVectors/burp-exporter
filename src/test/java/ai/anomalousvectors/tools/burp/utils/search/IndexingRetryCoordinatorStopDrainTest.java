@@ -80,7 +80,7 @@ class IndexingRetryCoordinatorStopDrainTest {
                         1);
 
         assertThat(attributed.attributed()).isEqualTo(1);
-        assertThat(attributed.routeSummary()).contains("Proxy History=1");
+        assertThat(attributed.routeSummary()).contains("Proxy existing (HTTP)=1");
         assertThat(ExportStats.getTrafficSourceRecoveryCount("proxy_history_snapshot")).isEqualTo(1);
         assertThat(ExportStats.getTrafficSourceSuccessCount("proxy_history_snapshot")).isEqualTo(1);
         assertThat(ExportStats.getTrafficToolTypeRecoveryCount("REPEATER")).isZero();
@@ -154,7 +154,7 @@ class IndexingRetryCoordinatorStopDrainTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(true);
         RuntimeConfig.setExportStopping(true);
@@ -197,7 +197,7 @@ class IndexingRetryCoordinatorStopDrainTest {
                 new ConfigState.Sinks(false, null, true, "https://opensearch.url:9200", null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null));
         RuntimeConfig.setExportRunning(true);
         RuntimeConfig.setExportStopping(true);
@@ -253,7 +253,7 @@ class IndexingRetryCoordinatorStopDrainTest {
                     new ConfigState.Sinks(false, "", true,
                             "http://127.0.0.1:" + server.getAddress().getPort(), "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
             RuntimeConfig.setExportRunning(true);
             if (stop) {
                 RuntimeConfig.setExportStopping(true);

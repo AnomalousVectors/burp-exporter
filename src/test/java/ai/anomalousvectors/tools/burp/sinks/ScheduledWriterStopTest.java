@@ -213,7 +213,7 @@ class ScheduledWriterStopTest {
                 ConfigKeys.SCOPE_ALL, List.of(), new ConfigState.Sinks(true, output.toString(), true, false,
                         false, 10.0, false, 99, true, url, "", "", ConfigState.OPEN_SEARCH_TLS_VERIFY, options),
                 ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 stats ? List.of(ConfigKeys.SRC_EXPORTER_STATS) : List.of(ConfigKeys.SRC_EXPORTER_CONFIG),
                 interval, null));
     }

@@ -60,6 +60,11 @@ final class SnapshotExportFingerprints {
      * @return pipe-delimited key; never {@code null}
      */
     static String findingItemKey(AuditIssue issue) {
+        return findingItemKey(issue, false);
+    }
+
+    // A partial key could make an unchanged issue look new when an accessor recovers.
+    static String findingItemKey(AuditIssue issue, boolean requireComplete) {
         if (issue == null) {
             return "";
         }
@@ -70,6 +75,7 @@ final class SnapshotExportFingerprints {
                 typeId = definition.typeIndex();
             }
         } catch (RuntimeException ignored) {
+            if (requireComplete) throw ignored;
             // Burp lifecycle races can transiently reject definition access.
         }
         return typeId
@@ -78,14 +84,14 @@ final class SnapshotExportFingerprints {
                 + "|"
                 + nullToEmpty(issue.baseUrl())
                 + "|"
-                + detailFingerprint(issue);
+                + detailFingerprint(issue, requireComplete);
     }
 
     /**
      * Stable SHA-256 fingerprint for {@link AuditIssue#detail()} so distinct issues that share
      * type/name/base URL are not collapsed during periodic deduplication.
      */
-    private static String detailFingerprint(AuditIssue issue) {
+    private static String detailFingerprint(AuditIssue issue, boolean requireComplete) {
         try {
             String detail = issue.detail();
             if (detail == null || detail.isBlank()) {
@@ -93,6 +99,7 @@ final class SnapshotExportFingerprints {
             }
             return sha256HexUtf8(detail);
         } catch (RuntimeException ignored) {
+            if (requireComplete) throw ignored;
             // Burp lifecycle races can transiently reject detail access.
             return "";
         }

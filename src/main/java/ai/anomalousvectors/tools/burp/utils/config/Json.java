@@ -162,7 +162,7 @@ public final class Json {
      * @param elasticSearchOptions persisted Elasticsearch options
      * @param settingsSub normalized Settings sub-options
      * @param trafficToolTypes normalized traffic tool keys
-     * @param findingsSeverities normalized finding severities
+     * @param snapshotOptions Sitemap and Issues timing selections
      * @param exporterSubOptions normalized exporter sub-options
      * @param exporterStatsIntervalSeconds positive snapshot interval
      * @param exporterOptionsPresent whether exporter options appeared in imported JSON
@@ -196,7 +196,7 @@ public final class Json {
             ConfigState.ElasticsearchOptions elasticSearchOptions,
             List<String> settingsSub,
             List<String> trafficToolTypes,
-            List<String> findingsSeverities,
+            ConfigState.SnapshotOptions snapshotOptions,
             List<String> exporterSubOptions,
             int exporterStatsIntervalSeconds,
             boolean exporterOptionsPresent,
@@ -236,7 +236,7 @@ public final class Json {
                 ConfigState.ElasticsearchOptions elasticSearchOptions,
                 List<String> settingsSub,
                 List<String> trafficToolTypes,
-                List<String> findingsSeverities,
+                ConfigState.SnapshotOptions snapshotOptions,
                 List<String> exporterSubOptions,
                 int exporterStatsIntervalSeconds,
                 boolean exporterOptionsPresent,
@@ -273,7 +273,7 @@ public final class Json {
                     : elasticSearchOptions;
             this.settingsSub = ConfigState.normalizeSettingsSub(settingsSub);
             this.trafficToolTypes = ConfigState.normalizeTrafficToolTypes(trafficToolTypes);
-            this.findingsSeverities = ConfigState.normalizeFindingsSeverities(findingsSeverities);
+            this.snapshotOptions = snapshotOptions == null ? ConfigState.DEFAULT_SNAPSHOT_OPTIONS : snapshotOptions;
             this.exporterSubOptions = ConfigState.normalizeExporterSubOptions(exporterSubOptions);
             this.exporterStatsIntervalSeconds = ConfigState.normalizeExporterStatsIntervalSeconds(exporterStatsIntervalSeconds);
             this.exporterOptionsPresent = exporterOptionsPresent;
@@ -335,7 +335,7 @@ public final class Json {
                 ConfigImportCatalog.compactDataSourceOptionsForExport(
                         state.settingsSub(),
                         state.trafficToolTypes(),
-                        state.findingsSeverities(),
+                        state.snapshotOptions(),
                         state.exporterSubOptions(),
                         state.exporterStatsIntervalSeconds(),
                         RuntimeConfig.isCommunityEdition());
@@ -359,13 +359,11 @@ public final class Json {
                 }
             }
         }
-        if (compact.findings() != null) {
-            ArrayNode findingsArr = opts.putArray("findings");
-            for (String s : compact.findings()) {
-                if (s != null) {
-                    findingsArr.add(s);
-                }
-            }
+        if (compact.sitemap() != null) {
+            compact.sitemap().forEach(opts.putArray("sitemap")::add);
+        }
+        if (compact.issues() != null) {
+            compact.issues().forEach(opts.putArray("issues")::add);
         }
         if (compact.exporter() != null) {
             ArrayNode exporterArr = opts.putArray("exporter");
@@ -668,6 +666,9 @@ public final class Json {
 
         List<String> sources = parseDataSources(root, report, communityEdition);
         DataSourceOptionsParts opts = parseDataSourceOptions(root, report, communityEdition);
+        if (sources.contains(ConfigKeys.SRC_FINDINGS) && !opts.snapshotOptions().issues().isEmpty()) {
+            warnOnLegacySeverityRestriction(root.path("dataSourceOptions"), report);
+        }
         ScopeParts scope = parseScope(root, report);
         SinksParts sinks = parseSinks(root, report);
         IndexNamesParts indexNames = parseIndexNames(root, report);
@@ -700,7 +701,7 @@ public final class Json {
                 sinks.elasticSearchOptions(),
                 opts.settingsSub(),
                 opts.trafficToolTypes(),
-                opts.findingsSeverities(),
+                opts.snapshotOptions(),
                 opts.exporterSubOptions(),
                 opts.exporterStatsIntervalSeconds(),
                 opts.exporterOptionsPresent(),
@@ -779,7 +780,7 @@ public final class Json {
             return new DataSourceOptionsParts(
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                     ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                     false
@@ -807,17 +808,8 @@ public final class Json {
                     report,
                     communityEdition);
         }
-        List<String> findings;
-        if (!opts.has("findings")) {
-            findings = List.copyOf(ConfigState.DEFAULT_FINDINGS_SEVERITIES);
-        } else {
-            List<String> filtered = ConfigImportCatalog.filterKnownListValues(
-                    arrayToStringList(opts.path("findings")),
-                    Set.copyOf(ConfigState.DEFAULT_FINDINGS_SEVERITIES),
-                    "dataSourceOptions.findings",
-                    report);
-            findings = filtered.isEmpty() ? ConfigState.DEFAULT_FINDINGS_SEVERITIES : filtered;
-        }
+        var timing = new ConfigState.SnapshotOptions(
+                parseTiming(opts, "sitemap", report), parseTiming(opts, "issues", report));
         boolean exporterSpecified = opts.has("exporter");
         List<String> exporter;
         if (!exporterSpecified) {
@@ -836,11 +828,32 @@ public final class Json {
         return new DataSourceOptionsParts(
                 settings,
                 traffic,
-                findings,
+                timing,
                 exporter,
                 statsInterval,
                 exporterOptionsPresent
         );
+    }
+
+    private static List<String> parseTiming(JsonNode options, String key, ConfigImportReport report) {
+        if (!options.has(key)) return ConfigState.SNAPSHOT_TIMINGS;
+        String path = "dataSourceOptions." + key;
+        if (!options.path(key).isArray()) {
+            report.add(ConfigImportReport.Kind.UNKNOWN_VALUE, path, "<non-array>");
+            return List.of();
+        }
+        return ConfigImportCatalog.filterKnownListValues(arrayToStringList(options.path(key)),
+                Set.copyOf(ConfigState.SNAPSHOT_TIMINGS), path, report);
+    }
+
+    private static void warnOnLegacySeverityRestriction(JsonNode options, ConfigImportReport report) {
+        if (!options.has("findings")) return;
+        var all = Set.of("critical", "high", "medium", "low", "informational");
+        var selected = ConfigImportCatalog.filterKnownListValues(
+                arrayToStringList(options.path("findings")), all, "dataSourceOptions.findings", report);
+        if (!selected.isEmpty() && !selected.containsAll(all)) {
+            report.add(ConfigImportReport.Kind.LEGACY_SEVERITY, "dataSourceOptions.findings", "severity filter");
+        }
     }
 
     private static List<String> arrayToStringList(JsonNode arr) {
@@ -1423,7 +1436,7 @@ public final class Json {
     private record DataSourceOptionsParts(
             List<String> settingsSub,
             List<String> trafficToolTypes,
-            List<String> findingsSeverities,
+            ConfigState.SnapshotOptions snapshotOptions,
             List<String> exporterSubOptions,
             int exporterStatsIntervalSeconds,
             boolean exporterOptionsPresent) { }

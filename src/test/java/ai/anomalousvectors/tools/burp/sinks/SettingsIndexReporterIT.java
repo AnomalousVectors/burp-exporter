@@ -123,7 +123,7 @@ class SettingsIndexReporterIT {
                 ConfigKeys.SCOPE_ALL,
                 List.of(),
                 sinks,
-                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES, ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 null);
         RuntimeConfig.updateState(state);
         RuntimeConfig.setExportRunning(true);

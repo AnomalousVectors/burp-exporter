@@ -27,11 +27,10 @@ class ConfigPanelRepeaterTabsHeadlessTest {
         ConfigState.State defaultState = (ConfigState.State) Reflect.call(panel, "buildCurrentState");
 
         assertThat(repeaterTabsCheckbox.isSelected()).isFalse();
-        assertThat(repeaterTabsCheckbox.getToolTipText()).contains("Historic traffic from Repeater tabs");
-        assertThat(repeaterTabsCheckbox.getToolTipText()).contains("one-time snapshot when Start is clicked");
+        assertThat(repeaterTabsCheckbox.getToolTipText()).contains("one-time snapshot of open Repeater tabs at Start");
         assertThat(repeaterTabsCheckbox.getToolTipText())
                 .contains("Repeater tab and group labels are included when readable in Burp.");
-        assertThat(repeaterTabsCheckbox.getToolTipText()).contains("For ongoing and future Repeater traffic, select Repeater");
+        assertThat(repeaterTabsCheckbox.getToolTipText()).contains("select Repeater new.");
         assertThat(repeaterTabsCheckbox.getToolTipText()).doesNotContain("may miss");
         assertThat(repeaterTabsCheckbox.getToolTipText()).doesNotContain("enable or disable each one independently");
         assertThat(repeaterTabsCheckbox.getToolTipText()).doesNotContain("frozen or unresponsive");
@@ -52,7 +51,7 @@ class ConfigPanelRepeaterTabsHeadlessTest {
         assertThat(notice).isNotNull();
         assertThat(notice.isVisible()).isTrue();
         assertThat(icon).isNotNull();
-        assertThat(icon.getToolTipText()).contains("Repeater Tabs startup");
+        assertThat(icon.getToolTipText()).contains("Repeater existing: startup capture");
         assertThat(icon.getToolTipText()).contains("Montoya API");
         assertThat(icon.getToolTipText()).contains("EDT");
         assertThat(icon.getToolTipText()).contains("temporarily controls Burp's UI to walk the Repeater tabs");
@@ -79,7 +78,7 @@ class ConfigPanelRepeaterTabsHeadlessTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 java.util.List.of("proxy", "repeater_tabs"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);
@@ -87,6 +86,11 @@ class ConfigPanelRepeaterTabsHeadlessTest {
         SwingUtilities.invokeAndWait(() -> panel.onImportResult(imported));
 
         assertThat(repeaterTabsCheckbox.isSelected()).isTrue();
+        assertThat(Reflect.get(panel, "trafficRepeaterCheckbox", JCheckBox.class).isSelected()).isFalse();
+        assertThat(Reflect.get(panel, "trafficProxyCheckbox", JCheckBox.class).isSelected()).isTrue();
+        assertThat(Reflect.get(panel, "trafficProxyHistoryCheckbox", JCheckBox.class).isSelected()).isFalse();
+        ConfigState.State roundTrip = (ConfigState.State) Reflect.call(panel, "buildCurrentState");
+        assertThat(roundTrip.trafficToolTypes()).containsExactly("proxy", "repeater_tabs");
     }
 
     private static ConfigPanel createPanel() throws Exception {

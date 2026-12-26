@@ -29,6 +29,8 @@ public final class ConfigImportCatalog {
     public static final List<String> DATA_SOURCE_OPTIONS_KEYS = List.of(
             "settings",
             "traffic",
+            "sitemap",
+            "issues",
             "findings",
             "exporter",
             "exporterStatsIntervalSeconds");
@@ -122,21 +124,24 @@ public final class ConfigImportCatalog {
      *
      * @param settings non-null when {@code settingsSub} differs from {@link ConfigState#DEFAULT_SETTINGS_SUB}
      * @param traffic non-null when tool types differ from the edition default list
-     * @param findings non-null when severities differ from {@link ConfigState#DEFAULT_FINDINGS_SEVERITIES}
+     * @param sitemap non-default Sitemap timings
+     * @param issues non-default Issues timings
      * @param exporter non-null when sub-options differ from {@link ConfigState#DEFAULT_EXPORTER_SUB_OPTIONS}
      * @param exporterStatsIntervalSeconds non-null when not {@link ConfigState#DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS}
      */
     public record CompactDataSourceOptions(
             List<String> settings,
             List<String> traffic,
-            List<String> findings,
+            List<String> sitemap,
+            List<String> issues,
             List<String> exporter,
             Integer exporterStatsIntervalSeconds) {
 
         boolean isEntireSectionOmittable() {
             return settings == null
                     && traffic == null
-                    && findings == null
+                    && sitemap == null
+                    && issues == null
                     && exporter == null
                     && exporterStatsIntervalSeconds == null;
         }
@@ -158,7 +163,7 @@ public final class ConfigImportCatalog {
      *
      * @param settingsSub selected Settings branches
      * @param trafficToolTypes selected traffic tool IDs
-     * @param findingsSeverities selected finding severities
+     * @param snapshotOptions Sitemap and Issues timing selections
      * @param exporterSubOptions selected Exporter branches and log levels
      * @param exporterStatsIntervalSeconds configured stats interval
      * @param communityEdition whether Community Edition defaults apply
@@ -167,7 +172,7 @@ public final class ConfigImportCatalog {
     public static CompactDataSourceOptions compactDataSourceOptionsForExport(
             List<String> settingsSub,
             List<String> trafficToolTypes,
-            List<String> findingsSeverities,
+            ConfigState.SnapshotOptions snapshotOptions,
             List<String> exporterSubOptions,
             int exporterStatsIntervalSeconds,
             boolean communityEdition) {
@@ -179,9 +184,9 @@ public final class ConfigImportCatalog {
         List<String> trafficOut = matchesDefaults(trafficToolTypes, trafficDefaults)
                 ? null
                 : orderedInclusion(trafficToolTypes, ConfigState.ALL_TRAFFIC_TOOL_TYPES);
-        List<String> findingsOut = matchesDefaults(findingsSeverities, ConfigState.DEFAULT_FINDINGS_SEVERITIES)
-                ? null
-                : orderedInclusion(findingsSeverities, ConfigState.DEFAULT_FINDINGS_SEVERITIES);
+        var timing = snapshotOptions == null ? ConfigState.DEFAULT_SNAPSHOT_OPTIONS : snapshotOptions;
+        List<String> sitemap = timing.sitemap().equals(ConfigState.SNAPSHOT_TIMINGS) ? null : timing.sitemap();
+        List<String> issues = timing.issues().equals(ConfigState.SNAPSHOT_TIMINGS) ? null : timing.issues();
         List<String> exporterOut = matchesDefaults(exporterSubOptions, ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS)
                 ? null
                 : orderedInclusion(exporterSubOptions, ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS);
@@ -190,7 +195,7 @@ public final class ConfigImportCatalog {
                 : exporterStatsIntervalSeconds;
 
         CompactDataSourceOptions compact = new CompactDataSourceOptions(
-                settingsOut, trafficOut, findingsOut, exporterOut, statsOut);
+                settingsOut, trafficOut, sitemap, issues, exporterOut, statsOut);
         return compact.isEntireSectionOmittable() ? null : compact;
     }
 

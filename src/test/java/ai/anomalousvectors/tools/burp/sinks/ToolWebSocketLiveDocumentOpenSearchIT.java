@@ -60,7 +60,7 @@ class ToolWebSocketLiveDocumentOpenSearchIT {
                 openSearchSinks(),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 Map.of(

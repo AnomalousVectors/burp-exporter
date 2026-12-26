@@ -163,7 +163,7 @@ class TrafficQueueFilesProgressTest {
                 new ConfigState.Sinks(true, root.toString(), true, true,
                         true, baseUrl, "", "", false),
                 ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES, null));
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         RuntimeConfig.setExportRunning(true);
     }
 

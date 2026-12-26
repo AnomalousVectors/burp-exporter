@@ -69,7 +69,7 @@ class TrafficParamIntegrityExportOpenSearchIT {
 
         ConfigState.State state = new ConfigState.State(
                 List.of(ConfigKeys.SRC_TRAFFIC), ConfigKeys.SCOPE_ALL, List.of(), openSearchSinks(),
-                ConfigState.DEFAULT_SETTINGS_SUB, List.of(), ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SETTINGS_SUB, List.of(), ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, null);
         deleteIndex("traffic");
@@ -127,7 +127,7 @@ class TrafficParamIntegrityExportOpenSearchIT {
                 openSearchSinks(),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of(),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);

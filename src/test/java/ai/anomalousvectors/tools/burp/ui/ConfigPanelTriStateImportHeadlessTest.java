@@ -26,6 +26,28 @@ import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 class ConfigPanelTriStateImportHeadlessTest {
 
     @Test
+    void repeatedImportsKeepPartialParentsAndRespectDisabledSources() throws Exception {
+        ConfigPanel panel = createPanel();
+        var mixed = new ConfigState.State(List.of("sitemap", "findings"), "all", List.of(),
+                new ConfigState.Sinks(false, null, false, null, null, null, false),
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
+                new ConfigState.SnapshotOptions(List.of("existing"), List.of("new")), null);
+        var disabled = new ConfigState.State(List.of("settings"), "all", List.of(), mixed.sinks(),
+                mixed.settingsSub(), mixed.trafficToolTypes(), ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null);
+        SwingUtilities.invokeAndWait(() -> {
+            panel.onImportResult(mixed);
+            panel.onImportResult(mixed);
+            assertThat(Reflect.get(panel, "sitemapCheckbox", TriStateCheckBox.class).isIndeterminate()).isTrue();
+            assertThat(Reflect.get(panel, "issuesCheckbox", TriStateCheckBox.class).isIndeterminate()).isTrue();
+            assertThat(Reflect.get(panel, "sitemapExistingCheckbox", JCheckBox.class).isSelected()).isTrue();
+            assertThat(Reflect.get(panel, "issuesNewCheckbox", JCheckBox.class).isSelected()).isTrue();
+            panel.onImportResult(disabled);
+            assertThat(Reflect.get(panel, "sitemapCheckbox", TriStateCheckBox.class).isSelected()).isFalse();
+            assertThat(Reflect.get(panel, "issuesCheckbox", TriStateCheckBox.class).isSelected()).isFalse();
+        });
+    }
+
+    @Test
     void import_withPartialTrafficChildren_setsTrafficParentToIndeterminate() throws Exception {
         ConfigPanel panel = createPanel();
 
@@ -39,7 +61,7 @@ class ConfigPanelTriStateImportHeadlessTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("repeater_tabs"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);
@@ -70,7 +92,7 @@ class ConfigPanelTriStateImportHeadlessTest {
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of("burp_ai", "extensions", "intruder", "proxy", "proxy_history",
                         "repeater", "repeater_tabs", "scanner", "sequencer"),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);
@@ -93,7 +115,7 @@ class ConfigPanelTriStateImportHeadlessTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of(),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_SUB_OPTIONS,
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);
@@ -117,7 +139,7 @@ class ConfigPanelTriStateImportHeadlessTest {
                 new ConfigState.Sinks(false, null, false, null, null, null, false),
                 ConfigState.DEFAULT_SETTINGS_SUB,
                 List.of(),
-                ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                 List.of("error", "stats"),
                 ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS,
                 null);

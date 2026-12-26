@@ -53,7 +53,7 @@ class TrafficHttpHandlerCommunityEditionGatingTest {
                     new ConfigState.Sinks(false, "", true, "https://opensearch.url:9200", "", "", false),
                     ConfigState.DEFAULT_SETTINGS_SUB,
                     List.of("proxy", "scanner", "burp_ai"),
-                    ConfigState.DEFAULT_FINDINGS_SEVERITIES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
 
             assertThat(RuntimeConfig.getState().trafficToolTypes()).containsExactly("proxy");

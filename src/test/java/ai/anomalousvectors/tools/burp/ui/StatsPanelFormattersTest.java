@@ -26,8 +26,8 @@ class StatsPanelFormattersTest {
         assertThat(StatsPanelFormatters.startupBacklogs(states))
                 .isEqualTo("Waiting 1 / Active 1 / Finished 1 / Failed 1 / Canceled 1");
         assertThat(StatsPanelFormatters.startupBacklogDetails(states)).isEqualTo(
-                "Findings: Failed; Sitemap: Finished; Proxy HTTP history: Active; "
-                        + "Proxy WebSocket history: Waiting; Repeater tabs: Canceled");
+                "Findings: Failed; Sitemap: Finished; Proxy existing (HTTP): Active; "
+                        + "Proxy existing (WebSocket): Waiting; Repeater existing: Canceled");
         assertThat(StatsPanelFormatters.startupBacklogs(Map.of(
                 Lane.FINDINGS, Status.FINISHED, Lane.SITEMAP, Status.FINISHED)))
                 .isEqualTo("Finished 2");
