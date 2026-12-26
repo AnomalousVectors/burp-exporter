@@ -2,6 +2,7 @@ package ai.anomalousvectors.tools.burp.utils.concurrent;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -19,6 +20,21 @@ class SnapshotMemoryBudgetTest {
     void resetCounters() {
         assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
         ExportStats.resetForTests();
+    }
+
+    @Test
+    void partialBatchMustOwnAllCapacityAndBlockTheNextReservationBeforeEarlyFlush() throws Exception {
+        SnapshotMemoryBudget budget = new SnapshotMemoryBudget();
+        try (var first = budget.acquire(1, () -> true);
+                var second = budget.acquire(1, () -> true)) {
+            assertThat(budget.requiresFlush(List.of(first), Long.MAX_VALUE, 131_072L)).isFalse();
+            var batch = List.of(first, second);
+            assertThat(budget.requiresFlush(batch, 1, 131_072L)).isTrue();
+            assertThat(budget.requiresFlush(batch, 1, 196_608L)).isFalse();
+            second.accountPreparedBytes(131_072L);
+            assertThat(budget.requiresFlush(batch, 1, 196_608L)).isTrue();
+            assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isEqualTo(3);
+        }
     }
 
     @Test

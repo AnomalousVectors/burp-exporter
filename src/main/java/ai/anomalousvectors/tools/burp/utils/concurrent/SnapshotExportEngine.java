@@ -15,6 +15,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntUnaryOperator;
 import java.util.function.ToLongFunction;
 
@@ -54,7 +55,8 @@ public final class SnapshotExportEngine {
     private static final int MAX_BUILD_AHEAD_PERMITS =
             Math.toIntExact(MAX_BUILD_AHEAD_BYTES / BUILD_AHEAD_PERMIT_BYTES);
     private static final Object POISON = new Object();
-    private static final Object FLUSH_READY = new Object();
+    private static final Object WAKEUP = new Object();
+    private static final Object FLUSH_PARTIAL = new Object();
     private static final long QUEUE_POLL_MS = 100L;
     /** Serializes heavy startup snapshot runs across reporters. */
     private static final Semaphore ENGINE_GATE = new Semaphore(1, true);
@@ -536,7 +538,7 @@ public final class SnapshotExportEngine {
             AtomicInteger sliceConsumed) {
         int workers = Math.max(1, buildWorkers);
         StartupSliceTiming timing = sliceConsumed == null ? null : BulkHttpTiming.sliceTiming(token);
-        SourceCursor cursor = new SourceCursor(sliceConsumed, timing);
+        SourceCursor cursor = new SourceCursor(sliceConsumed, timing, bulkMaxBytes);
         BlockingQueue<Object> queue = new ArrayBlockingQueue<>(queueCapacity(workers, initialChunkTarget));
         LongAdder buildNanos = new LongAdder();
         LongAdder preparationFailures = new LongAdder();
@@ -555,7 +557,6 @@ public final class SnapshotExportEngine {
                     cancellation,
                     items,
                     cursor,
-                    bulkMaxBytes,
                     preparer,
                     buildNanos,
                     preparationFailures,
@@ -595,16 +596,16 @@ public final class SnapshotExportEngine {
                 boolean readyBeforePoll = timing != null && chunk.isEmpty() && flushCoordinator.oldestDone();
                 long pollStart = System.nanoTime();
                 try {
-                    taken = flushCoordinator.pollNext(pollStart);
+                    taken = flushCoordinator.pollNext(pollStart, cursor, chunkReservations);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
                 }
-                if (taken == null) {
+                if (taken == null || taken == FLUSH_PARTIAL) {
                     // Builders may be waiting for this partial chunk's reservations. Do not
                     // require a full chunk or worker completion before releasing it to delivery.
                     if (!chunk.isEmpty() && isLive(token, cancellation)) {
-                        if (timing != null) timing.partialPoll();
+                        if (timing != null && taken == null) timing.partialPoll();
                         flushCoordinator.submit(chunk, chunkReservations);
                         chunk = new ArrayList<>(flushCoordinator.chunkTarget());
                         chunkReservations = new ArrayList<>();
@@ -751,9 +752,12 @@ public final class SnapshotExportEngine {
         private final AtomicInteger consumed;
         private final StartupSnapshotCoordinator.SliceBudget budget;
         private final StartupSliceTiming timing;
+        private final long callerMaxBytes;
+        private volatile long waitingBytes;
 
-        private SourceCursor(AtomicInteger sliceConsumed, StartupSliceTiming timing) {
+        private SourceCursor(AtomicInteger sliceConsumed, StartupSliceTiming timing, long callerMaxBytes) {
             this.timing = timing;
+            this.callerMaxBytes = callerMaxBytes;
             consumed = sliceConsumed == null ? new AtomicInteger() : sliceConsumed;
             budget = sliceConsumed == null ? null : StartupSnapshotCoordinator.startSlice();
         }
@@ -763,7 +767,26 @@ public final class SnapshotExportEngine {
             return count < size && (budget == null || budget.allowsNext(count));
         }
 
-        private long admissionBytes(long callerMaxBytes) {
+        // The cursor serializes admission, so at most one builder can be waiting for memory.
+        private SnapshotMemoryBudget.Reservation acquire(long estimate, BooleanSupplier active,
+                BlockingQueue<Object> queue) throws InterruptedException {
+            var reservation = MEMORY_BUDGET.tryAcquire(estimate, active, this::admissionBytes);
+            if (reservation != null || !active.getAsBoolean()) return reservation;
+            waitingBytes = Math.max(1L, estimate);
+            try {
+                if (queue.isEmpty()) queue.offer(WAKEUP);
+                return MEMORY_BUDGET.acquire(estimate, active, this::admissionBytes);
+            } finally {
+                waitingBytes = 0L;
+            }
+        }
+
+        private boolean requiresFlush(List<SnapshotMemoryBudget.Reservation> chunk) {
+            long waiting = waitingBytes;
+            return waiting > 0L && !chunk.isEmpty() && MEMORY_BUDGET.requiresFlush(chunk, waiting, admissionBytes());
+        }
+
+        private long admissionBytes() {
             if (budget == null) return MAX_BUILD_AHEAD_BYTES;
             // Two representations per chunk; one assembly chunk overlaps the live flush slots.
             long chunks = 1L + Math.min(MAX_IN_FLIGHT_FLUSHES, BulkByteBudget.maxInFlightFlushes());
@@ -779,7 +802,6 @@ public final class SnapshotExportEngine {
             RunCancellation cancellation,
             List<T> items,
             SourceCursor cursor,
-            long bulkMaxBytes,
             ItemPreparer<T> preparer,
             LongAdder buildNanos,
             LongAdder preparationFailures,
@@ -801,9 +823,8 @@ public final class SnapshotExportEngine {
                         estimatedBytes = MAX_BUILD_AHEAD_BYTES;
                     }
                     long admissionStart = cursor.timing == null ? 0L : System.nanoTime();
-                    reservation = MEMORY_BUDGET.acquire(estimatedBytes,
-                            () -> isLive(token, cancellation) && cursor.allowsNext(items.size()),
-                            () -> cursor.admissionBytes(bulkMaxBytes));
+                    reservation = cursor.acquire(estimatedBytes,
+                            () -> isLive(token, cancellation) && cursor.allowsNext(items.size()), queue);
                     if (cursor.timing != null) {
                         cursor.timing.admission(admissionStart - estimateStart, System.nanoTime() - admissionStart);
                     }
@@ -1073,7 +1094,7 @@ public final class SnapshotExportEngine {
             inFlight.add(pending);
             // Wake assembly only. It owns ordered observation and release, including on Stop.
             future.whenComplete((outcome, error) -> {
-                if (queue.isEmpty()) queue.offer(FLUSH_READY);
+                if (queue.isEmpty()) queue.offer(WAKEUP);
             });
         }
 
@@ -1093,21 +1114,23 @@ public final class SnapshotExportEngine {
         }
 
         /** Accepts ready outcomes in order without extending the partial chunk's timeout. */
-        Object pollNext(long started) throws InterruptedException {
+        Object pollNext(long started, SourceCursor cursor, List<SnapshotMemoryBudget.Reservation> chunk)
+                throws InterruptedException {
             long timeout = TimeUnit.MILLISECONDS.toNanos(QUEUE_POLL_MS);
             while (isLive(token, cancellation)) {
                 Object next = queue.poll();
-                if (next != null && next != FLUSH_READY) return next;
+                if (next != null && next != WAKEUP) return next;
                 // A busy queue needs no wakeup. Recheck before blocking because builders may
                 // need a completed chunk's reservations to produce the next item.
                 if (oldestDone()) {
                     awaitOldest();
                     continue;
                 }
+                if (inFlight.isEmpty() && cursor.requiresFlush(chunk)) return FLUSH_PARTIAL;
                 long remaining = timeout - (System.nanoTime() - started);
                 if (remaining <= 0L) return null;
                 next = queue.poll(remaining, TimeUnit.NANOSECONDS);
-                if (next != FLUSH_READY) return next;
+                if (next != WAKEUP) return next;
             }
             return null;
         }

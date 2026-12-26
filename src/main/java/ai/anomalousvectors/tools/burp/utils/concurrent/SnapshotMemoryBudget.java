@@ -1,5 +1,6 @@
 package ai.anomalousvectors.tools.burp.utils.concurrent;
 
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
@@ -70,14 +71,34 @@ public final class SnapshotMemoryBudget {
         return tryAcquire(estimatedBytes, active, SnapshotExportEngine.maxBuildAheadBytes());
     }
 
+    synchronized Reservation tryAcquire(long estimatedBytes, BooleanSupplier active, LongSupplier admissionBytes) {
+        return active.getAsBoolean() ? tryAcquire(estimatedBytes, active, admissionBytes.getAsLong()) : null;
+    }
+
     private Reservation tryAcquire(long estimatedBytes, BooleanSupplier active, long admissionBytes) {
         int permits = SnapshotExportEngine.buildAheadReservationPermits(estimatedBytes);
-        if (!active.getAsBoolean() || held + permits > SnapshotExportEngine.maxBuildAheadPermits()) return null;
-        int envelope = SnapshotExportEngine.buildAheadReservationPermits(admissionBytes);
-        if (held > 0 && held + permits > envelope) return null;
+        if (!active.getAsBoolean() || !fits(permits, admissionBytes)) return null;
         held += permits;
         ExportStats.reserveSnapshotBuildAhead(permits, SnapshotExportEngine.buildAheadReservationBytes(permits));
         return new Reservation(permits);
+    }
+
+    private boolean fits(int permits, long admissionBytes) {
+        if (held + permits > SnapshotExportEngine.maxBuildAheadPermits()) return false;
+        return held == 0 || held + permits <= SnapshotExportEngine.buildAheadReservationPermits(admissionBytes);
+    }
+
+    /**
+     * Checks the assembly thread's unsent reservations against the current envelope. If any
+     * other builder or delivery owns capacity, it may still make progress without a flush.
+     */
+    synchronized boolean requiresFlush(List<Reservation> chunk, long waitingBytes, long admissionBytes) {
+        if (fits(SnapshotExportEngine.buildAheadReservationPermits(waitingBytes), admissionBytes)) return false;
+        int owned = 0;
+        for (Reservation reservation : chunk) {
+            if (!reservation.closed) owned += reservation.permits;
+        }
+        return owned == held;
     }
 
     /** Thread-safe, idempotently released ownership of estimated preparation memory. */

@@ -48,7 +48,7 @@ class StartupSliceAdmissionTest {
     }
 
     @Test
-    void completedFlushReleasesExclusiveAdmissionBeforeAnotherEmptyPoll() {
+    void exclusiveAdmissionTriggersDeliveryAndReleasesMemoryWithoutEmptyPolls() {
         configure();
         var token = RuntimeConfig.currentExportRunToken();
         String index = IndexNaming.indexNameForShortName("traffic");
@@ -73,10 +73,30 @@ class StartupSliceAdmissionTest {
                 assertThat(slice.result().success()).isEqualTo(3);
                 assertThat(observed).hasValue(3);
                 assertThat(BulkHttpTiming.summary())
-                        .contains("partialPolls=2 readyPolls=0 completedDuringPoll=0 finalChunkDocs=1");
+                        .contains("partialPolls=0 readyPolls=0 completedDuringPoll=0 finalChunkDocs=1");
                 assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
             });
         }
+    }
+
+    @Test
+    void waitingBuilderFlushesOnlyTheBatchThatFillsTheLiveEnvelope() {
+        configure();
+        var token = RuntimeConfig.currentExportRunToken();
+        String index = IndexNaming.indexNameForShortName("traffic");
+        List<Integer> batches = new ArrayList<>();
+        BulkHttpTiming.runStep(token, () -> {
+            var slice = SnapshotExportEngine.runStartupSlice(token, List.of(1, 2, 3, 4), 1, 1_048_576L,
+                    10, null, null, "", index, "traffic",
+                    SnapshotExportEngine.ItemPreparer.estimated(item -> 2_097_152L,
+                            item -> preparedTrafficDoc(index, item, 512L)),
+                    (chunk, outcome, next) -> batches.add(chunk.size()));
+            assertThat(slice.consumed()).isEqualTo(4);
+            assertThat(slice.result().success()).isEqualTo(4);
+            assertThat(batches).containsExactly(2, 2);
+            assertThat(BulkHttpTiming.summary()).contains("partialPolls=0", "finalChunkDocs=2");
+            assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+        });
     }
 
     @Test
