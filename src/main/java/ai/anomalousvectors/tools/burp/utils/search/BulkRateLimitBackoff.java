@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpResponse;
@@ -26,7 +27,7 @@ import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
  * recovery.</p>
  *
  * <p>The shared {@link OfferedLoadGovernor} consumes active deadlines before normal request starts.
- * Stop retry drain uses {@link #awaitIfNeeded(String, long)} explicitly to preserve its existing
+ * Stop retry drain uses {@link #awaitIfNeeded(String, long, BooleanSupplier)} to preserve its
  * bounded cooldown slice while governor waiting itself is bypassed during Stop.</p>
  *
  * <p>Thread-safe. Deadlines use the process monotonic clock and are shared across sender threads;
@@ -79,8 +80,8 @@ public final class BulkRateLimitBackoff {
     /**
      * Returns whether a cluster-wide hard cooldown is still active.
      *
-     * <p>Does not include per-index mild cooldowns — those must not block flush-concurrency restore
-     * for unrelated indexes.</p>
+     * <p>Excludes mild item pressure. Use {@link #isCoolingDown(String)} for request admission
+     * and {@link #remainingCooldownMs()} for aggregate pressure and recovery.</p>
      */
     public static boolean isCoolingDown() {
         return remainingHardCooldownMs() > 0L;
@@ -175,15 +176,17 @@ public final class BulkRateLimitBackoff {
      *
      * <p>A health probe, exporter single, partial bulk, or one full success must never call this
      * method. Those observations cannot erase an active pressure epoch. The synchronized
-     * transition resets hard/mild streaks and deadlines, clears governor pressure, and restores
-     * the byte-budget recovery state exactly once relative to new pressure events.</p>
+     * transition rechecks the deadlines and recovery streak before resetting pressure.</p>
+     *
+     * @return whether this observation completed recovery for the current pressure epoch
      */
-    static synchronized void noteStablePayloadRecovery() {
+    static synchronized boolean noteStablePayloadRecovery() {
+        if (remainingCooldownMs() > 0L || !OfferedLoadGovernor.noteStableRecoveryComplete()) return false;
         PRESSURE_STREAK.set(0L);
         MILD_PRESSURE_STREAK.set(0L);
         clearCooldownDeadline();
-        OfferedLoadGovernor.noteStableRecoveryComplete();
         BulkByteBudget.restoreAfterRecovery("payload_success_hysteresis");
+        return true;
     }
 
     /**
@@ -365,15 +368,17 @@ public final class BulkRateLimitBackoff {
     /**
      * Parks until applicable cooldowns expire or {@code maxWaitMs} elapses.
      *
-     * <p>Returns early when interrupted and preserves the thread interrupt flag. This method does
-     * not clear deadlines or pressure streaks.</p>
+     * <p>Returns early when interrupted or another index becomes ready. Preserves the thread
+     * interrupt flag, deadlines and pressure streaks.</p>
      *
      * @param indexName target index; blank waits on hard cooldown only
      * @param maxWaitMs maximum milliseconds to park; {@code <= 0} returns immediately
+     * @param reselect whether Stop should reconsider queued work or cancellation
+     * @return true on expiry or reaching the wait cap; false when Stop should reselect
      */
-    static void awaitIfNeeded(String indexName, long maxWaitMs) {
+    static boolean awaitIfNeeded(String indexName, long maxWaitMs, BooleanSupplier reselect) {
         if (maxWaitMs <= 0L) {
-            return;
+            return true;
         }
         long waitBudgetNanos = maxWaitMs == Long.MAX_VALUE
                 ? Long.MAX_VALUE
@@ -400,25 +405,11 @@ public final class BulkRateLimitBackoff {
         }
         while (true) {
             long elapsed = System.nanoTime() - waitStarted;
-            if (elapsed >= waitBudgetNanos) {
-                return;
-            }
             long remainingMs = remainingCooldownMs(indexName);
-            if (remainingMs <= 0L) {
-                return;
-            }
-            long park = TimeUnit.MILLISECONDS.toNanos(remainingMs);
-            if (waitBudgetNanos != Long.MAX_VALUE) {
-                park = Math.min(park, waitBudgetNanos - elapsed);
-            }
-            if (park <= 0L) {
-                return;
-            }
-            LockSupport.parkNanos(park);
-            if (Thread.currentThread().isInterrupted()) {
-                Thread.currentThread().interrupt();
-                return;
-            }
+            if (elapsed >= waitBudgetNanos || remainingMs <= 0L) return true;
+            if (Thread.currentThread().isInterrupted() || reselect.getAsBoolean()) return false;
+            long park = TimeUnit.MILLISECONDS.toNanos(Math.min(25L, remainingMs));
+            LockSupport.parkNanos(Math.min(park, waitBudgetNanos - elapsed));
         }
     }
 
@@ -465,7 +456,7 @@ public final class BulkRateLimitBackoff {
         if (remainingNanos <= 0L) {
             return 0L;
         }
-        return TimeUnit.NANOSECONDS.toMillis(remainingNanos);
+        return 1L + TimeUnit.NANOSECONDS.toMillis(remainingNanos - 1L);
     }
 
     private static String normalizeIndexKey(String indexName) {

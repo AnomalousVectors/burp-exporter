@@ -106,11 +106,10 @@ class BulkRateLimitBackoffTest {
             assertThat(BulkRateLimitBackoff.pressureStreak()).isEqualTo(2L);
             assertThat(BulkRateLimitBackoff.isCoolingDown()).isTrue();
 
-            // One success cannot erase an active hard-pressure epoch.
+            // A delayed recovery observation cannot erase a newer hard-pressure epoch.
+            assertThat(BulkRateLimitBackoff.noteStablePayloadRecovery()).isFalse();
             assertThat(BulkRateLimitBackoff.pressureStreak()).isEqualTo(2L);
-
-            BulkRateLimitBackoff.noteStablePayloadRecovery();
-            assertThat(BulkRateLimitBackoff.pressureStreak()).isEqualTo(0L);
+            assertThat(BulkRateLimitBackoff.isCoolingDown()).isTrue();
         } finally {
             resetCooldown();
         }
@@ -219,7 +218,7 @@ class BulkRateLimitBackoffTest {
             long started = System.nanoTime();
             BulkRateLimitBackoff.awaitIfNeeded(
                     "tool-burp-traffic",
-                    BulkRateLimitBackoff.STOP_DRAIN_MAX_COOLDOWN_WAIT_MS);
+                    BulkRateLimitBackoff.STOP_DRAIN_MAX_COOLDOWN_WAIT_MS, () -> false);
             long elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
 
             assertThat(elapsedMs)

@@ -2078,7 +2078,7 @@ public final class StatsPanel extends JPanel {
     }
 
     /**
-     * Vertical pixel cap applied to any auto-fit column. Long error strings beyond this width
+     * Maximum width in pixels for any auto-fit column. Long error strings beyond this width
      * fall back to ellipsis truncation in the cell, but the model still holds the full text so
      * the per-table Copy button reproduces it verbatim.
      */
@@ -2454,15 +2454,14 @@ public final class StatsPanel extends JPanel {
         tooltips.put("Bulk Byte Budget", Tooltips.htmlRaw(
                 "Adaptive bulk payload byte ceiling for search-database pushes.",
                 "Shows the live value during export and preserves the last active value after Stop.",
-                "All search destinations share AIMD control (Amazon starts near 1 MiB;",
-                "OpenSearch/Elasticsearch start at 5 MiB). Floor 512 KiB; grows toward 5 MiB;",
-                "jumps toward last-known-good after soft-outage clear or success streaks."));
+                "Starts at 1 MiB and grows toward 5 MiB during stable delivery.",
+                "Hard capacity pressure reduces the budget to 512 KiB. Recovery requires",
+                "fresh stable delivery before the budget can grow again."));
         tooltips.put("Snapshot Flush Cap", Tooltips.htmlRaw(
                 "How many snapshot bulk flushes may run in parallel.",
                 "Shows the live value during export and preserves the last active value after Stop.",
-                "Drops to <b>1</b> under hard capacity pressure (429/502/503/504/transport), restores",
-                "to <b>2</b> after success or soft-outage clear, and may rise to <b>3</b> when a",
-                "healthy success streak shows unused headroom."));
+                "Starts at <b>1</b> and returns to <b>1</b> under hard capacity pressure.",
+                "Stable delivery can raise the cap to <b>2</b>, then <b>3</b>."));
         tooltips.put("Snapshot Build-Ahead", Tooltips.htmlRaw(
                 "Shared estimated memory for startup/periodic snapshots and",
                 "stream preparation, against a 64 MiB / 1,024-unit admission envelope.",
@@ -2472,20 +2471,21 @@ public final class StatsPanel extends JPanel {
                 "the envelope temporarily; batch builders wait and streams retry later. This is not a hard",
                 "heap limit and does not measure Burp-owned objects or all JVM allocations."));
         tooltips.put("Cooldown Remaining", Tooltips.htmlRaw(
-                "Longest remaining wait before the next bulk send across hard cluster cooldown",
-                "and any per-index mild cooldown. Hard pressure (429/502/503/504, transport, probes)",
-                "is cluster-wide (to 60s); mild per-item capacity is per-index (cap 15s) so one hot",
-                "index does not freeze others. Stop drain waits at most 2s. <b>&mdash;</b> when idle."));
+                "Longest remaining cooldown across all indexes. Hard pressure (429/502/503/504,",
+                "transport failures or failed capacity probes) affects all indexes for up to 60s.",
+                "Item throttling delays only that index for up to 15s. Other indexes still share",
+                "rate and capacity limits. Stop caps each retry cooldown wait at 2s."));
         tooltips.put("Pressure Streak", Tooltips.htmlRaw(
-                "Consecutive hard capacity-pressure events since the last successful bulk.",
-                "Drives hard cooldown escalation (5s → 15s → 30s → 60s). Mild item pressure uses a",
-                "separate per-index streak. Resets on success."));
+                "Hard pressure events since recovery. Hard cooldowns rise from 5s to 15s, 30s",
+                "and 60s. Item throttling uses a separate streak shared across indexes.",
+                "Recovery requires eight full payload successes at least 250 ms apart after",
+                "all cooldowns expire. A partial or failed payload interrupts the streak."));
         tooltips.put("Soft Outage Entries", Tooltips.htmlRaw(
                 "How many times soft capacity outage mode was entered this export run",
                 "(false → true transitions). Resets on Start."));
         tooltips.put("Capacity Events", Tooltips.htmlRaw(
-                "How many times the shared capacity cooldown was extended this export run.",
-                "Counts new/longer deadlines from bulk HTTP pressure, transport pressure, and",
+                "Number of new or extended cluster and per-index cooldowns this run.",
+                "Includes item throttling, bulk HTTP pressure, transport failures and failed",
                 "capacity probes. Resets on Start."));
         tooltips.put("Peak Traffic Queue", Tooltips.htmlRaw(
                 "Highest live traffic queue depth observed during the current export run.",
@@ -2508,8 +2508,9 @@ public final class StatsPanel extends JPanel {
                 "Use with Snapshot Build-Ahead and the JVM heap chart. Resets on Start, retaining",
                 "any charge still owned by finishing work from an older run."));
         tooltips.put("Peak Cooldown Wait (ms)", Tooltips.htmlRaw(
-                "Longest shared capacity-cooldown park observed before a bulk send this run.",
-                "Includes capped Stop-drain waits. Resets on Start."));
+                "Longest planned cooldown wait during Stop retry drain, capped by the time left.",
+                "The wait can end early. Excludes normal request pacing and cooldown waits.",
+                "Resets on Start."));
         tooltips.put("Peak Flush Slot Wait (ms)", Tooltips.htmlRaw(
                 "Longest wait for an in-flight snapshot flush slot this run.",
                 "Snapshot export waits for the transport timeout/retry outcome instead of abandoning a live request.",

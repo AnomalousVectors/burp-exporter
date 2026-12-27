@@ -33,7 +33,7 @@ class BulkByteBudgetTest {
                 nowNanos::get,
                 nowNanos::addAndGet,
                 () -> false,
-                () -> 0L));
+                () -> java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(BulkRateLimitBackoff.remainingCooldownMs())));
     }
 
     private void restore() {
@@ -190,6 +190,8 @@ class BulkByteBudgetTest {
             IndexingRetryCoordinator coordinator = IndexingRetryCoordinator.getInstance();
             coordinator.setSoftCapacityOutageForTests(true);
 
+            // The governor's virtual clock does not advance the real cooldown clock.
+            BulkRateLimitBackoff.clearCooldownDeadline();
             for (int success = 0; success < OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK; success++) {
                 nowNanos.addAndGet(OfferedLoadGovernor.MIN_SUCCESS_SPACING_NANOS);
                 coordinator.noteFullPayloadBulkSuccess(
@@ -215,14 +217,40 @@ class BulkByteBudgetTest {
     }
 
     @Test
+    void unrelatedSuccessesCannotShortenAnIndexCooldownOrPrepayRecovery() {
+        prepare();
+        try {
+            applyOpenSearchRuntime();
+            var coordinator = IndexingRetryCoordinator.getInstance();
+            BulkRateLimitBackoff.noteItemCapacityPressure("tool-burp-traffic", "Bulk item", "throttled");
+            for (int i = 0; i < OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK; i++) {
+                nowNanos.addAndGet(OfferedLoadGovernor.MIN_SUCCESS_SPACING_NANOS);
+                coordinator.noteFullPayloadBulkSuccess("sitemap", 1024);
+            }
+            assertThat(OfferedLoadGovernor.currentRecoveryStreak()).isZero();
+            assertThat(BulkRateLimitBackoff.isCoolingDown("tool-burp-traffic")).isTrue();
+            assertThat(BulkRateLimitBackoff.isCoolingDown("tool-burp-sitemap")).isFalse();
+            BulkRateLimitBackoff.clearCooldownDeadline();
+            spacedSuccesses(OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK - 1);
+            assertThat(OfferedLoadGovernor.isPressureActive()).isTrue();
+            spacedSuccesses(1);
+            assertThat(OfferedLoadGovernor.isPressureActive()).isFalse();
+        } finally {
+            restore();
+        }
+    }
+
+    @Test
     void mildPressureAtRateCeiling_requiresFreshEvidenceAndRestoresOneStepPerWindow() {
         prepare();
         try {
             applyOpenSearchRuntime();
             warmToCeiling();
             BulkRateLimitBackoff.noteItemCapacityPressure("traffic", "Bulk item", "throttled");
+            BulkRateLimitBackoff.clearCooldownDeadline();
             spacedSuccesses(OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK - 1);
             BulkRateLimitBackoff.noteItemCapacityPressure("traffic", "Bulk item", "throttled");
+            BulkRateLimitBackoff.clearCooldownDeadline();
             spacedSuccesses(OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK - 1);
             assertThat(OfferedLoadGovernor.isPressureActive()).isTrue();
             spacedSuccesses(1);
@@ -262,6 +290,7 @@ class BulkByteBudgetTest {
             assertThat(OfferedLoadGovernor.currentBytesPerSecond())
                     .isEqualTo(BulkGrowthPolicy.CONSERVATIVE_CEILING / 2L);
             assertThat(OfferedLoadGovernor.currentMaxInFlight()).isEqualTo(1);
+            BulkRateLimitBackoff.clearCooldownDeadline();
             spacedSuccesses(OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK);
             assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(BulkByteBudget.ADAPTIVE_MIN_BYTES);
             assertThat(BulkByteBudget.maxInFlightFlushes()).isEqualTo(1);

@@ -963,8 +963,7 @@ public final class ExportStats {
     private static final AtomicLong peakCooldownWaitMs = new AtomicLong(0L);
     private static final AtomicLong peakFlushSlotWaitMs = new AtomicLong(0L);
     /**
-     * Session count of shared capacity-cooldown extensions (HTTP 429/502/503/504, transport
-     * pressure, and capacity probes that lengthen the deadline).
+     * Session count of cluster and per-index capacity-cooldown extensions.
      *
      * <p>Surfaced in Misc Stats {@code Capacity Events}. Resets on Start.</p>
      */
@@ -1426,10 +1425,10 @@ public final class ExportStats {
     }
 
     /**
-     * Records one shared capacity-cooldown extension.
+     * Records one cluster or per-index capacity-cooldown extension.
      *
      * <p>Called when {@link ai.anomalousvectors.tools.burp.utils.search.BulkRateLimitBackoff}
-     * lengthens the shared deadline. Surfaced in Misc Stats {@code Capacity Events}.</p>
+     * lengthens a deadline. Surfaced in Misc Stats {@code Capacity Events}.</p>
      */
     public static void recordCapacityPressureEvent() {
         capacityPressureEvents.incrementAndGet();
@@ -1445,9 +1444,9 @@ public final class ExportStats {
     }
 
     /**
-     * Records a shared cooldown wait duration (peak retained for Misc Stats).
+     * Records a planned Stop retry cooldown wait after applying the remaining time limit.
      *
-     * @param waitMs milliseconds parked for cooldown; values {@code <= 0} are ignored
+     * @param waitMs maximum planned wait in milliseconds; values {@code <= 0} are ignored
      */
     public static void recordCooldownWaitMs(long waitMs) {
         if (waitMs <= 0L) {
@@ -1457,7 +1456,7 @@ public final class ExportStats {
     }
 
     /**
-     * Returns the peak shared cooldown wait observed this export run.
+     * Returns the largest planned Stop retry cooldown wait this run, excluding ordinary pacing.
      *
      * @return non-negative peak wait in milliseconds
      */

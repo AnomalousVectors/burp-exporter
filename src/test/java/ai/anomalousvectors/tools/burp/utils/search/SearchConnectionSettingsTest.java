@@ -14,6 +14,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
 import javax.swing.SwingUtilities;
@@ -21,6 +22,7 @@ import javax.swing.SwingUtilities;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.hc.client5.http.async.methods.SimpleRequestBuilder;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -166,6 +168,45 @@ class SearchConnectionSettingsTest {
         }
     }
 
+    @Test
+    void realBulkAdmissionUsesTheTargetIndexAndRechecksClusterPressure() throws Exception {
+        try (Fixture fixture = new Fixture(); var workers = Executors.newFixedThreadPool(2)) {
+            String url = fixture.firstUrl();
+            fixture.publish(ConfigState.SearchDestination.OPEN_SEARCH, url, "None", "", ConfigState.OPEN_SEARCH_TLS_VERIFY);
+            RuntimeConfig.setExportStopping(false);
+            BulkRateLimitBackoff.resetForStart();
+            try {
+                BulkRateLimitBackoff.noteItemCapacityPressure("tool-burp-traffic", "bulk", "throttled");
+                var traffic = workers.submit(() -> SearchBulkHttpExecutor.<Integer>executeBulkPost(
+                        url, "tool-burp-traffic", new byte[1], 1024, (response, id) -> response.getCode()));
+                var sitemap = workers.submit(() -> SearchBulkHttpExecutor.<Integer>executeBulkPost(
+                        url, "tool-burp-sitemap", new byte[1], 1024, (response, id) -> response.getCode()));
+                assertThat(sitemap.get(3, TimeUnit.SECONDS)).isEqualTo(200);
+                assertThat(BulkRateLimitBackoff.isCoolingDown("tool-burp-traffic")).isTrue();
+                assertThat(traffic.isDone()).isFalse();
+                BulkRateLimitBackoff.noteRateLimited(429, null, "tool-burp-traffic", "bulk");
+                var blocked = workers.submit(() -> SearchBulkHttpExecutor.<Integer>executeBulkPost(
+                        url, "tool-burp-sitemap", new byte[1], 1024, (response, id) -> response.getCode()));
+                assertThatThrownBy(() -> blocked.get(250, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+                assertThat(fixture.firstRequests).hasSize(1);
+                BulkRateLimitBackoff.clearCooldownDeadline();
+                assertThat(blocked.get(3, TimeUnit.SECONDS)).isEqualTo(200);
+                assertThat(traffic.get(3, TimeUnit.SECONDS)).isEqualTo(200);
+                assertThat(fixture.firstRequests).hasSize(3);
+                BulkRateLimitBackoff.noteItemCapacityPressure("tool-burp-traffic", "bulk", "throttled");
+                BulkRateLimitBackoff.resetForStart();
+                assertThat(BulkRateLimitBackoff.remainingCooldownMs()).isZero();
+                assertThat(OfferedLoadGovernor.isPressureActive()).isFalse();
+                assertThat(SearchBulkHttpExecutor.<Integer>executeBulkPost(
+                        url, "tool-burp-traffic", new byte[1], 1024, (response, id) -> response.getCode()))
+                        .isEqualTo(200);
+                assertThat(fixture.firstRequests).hasSize(4);
+            } finally {
+                BulkRateLimitBackoff.clear();
+            }
+        }
+    }
+
     @ParameterizedTest
     @MethodSource("headerModes")
     void bulkKeepsEndpointAndCredentialsPairedAcrossPacingEdit(ConfigState.SearchDestination destination,
@@ -174,7 +215,7 @@ class SearchConnectionSettingsTest {
             fixture.publish(destination, fixture.firstUrl(), mode, "first", ConfigState.OPEN_SEARCH_TLS_VERIFY);
             var permit = OfferedLoadGovernor.acquire(0);
             try (var pacing = mockStatic(OfferedLoadGovernor.class)) {
-                pacing.when(() -> OfferedLoadGovernor.acquire(3)).thenAnswer(invocation -> {
+                pacing.when(() -> OfferedLoadGovernor.acquire("traffic", 3)).thenAnswer(invocation -> {
                     fixture.publish(destination, fixture.secondUrl(), mode, "second",
                             ConfigState.OPEN_SEARCH_TLS_VERIFY);
                     return permit;

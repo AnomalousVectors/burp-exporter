@@ -595,6 +595,96 @@ class IndexingRetryCoordinatorRunOwnershipTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"traffic-first", "sitemap-first", "mid-pass"})
+    void activeDrainLeavesCoolingWorkQueuedAndResumesInAgeOrder(String order) {
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            var queue = new RetryQueue(10, new AtomicLong(100L)::getAndIncrement);
+            Reflect.set(fixture.coordinator, "queue", queue);
+            var traffic = document("waiting");
+            var sitemap = sitemapDocument();
+            if (!order.equals("traffic-first")) queue.offer(sitemap.indexName(), sitemap);
+            queue.offer(INDEX, traffic);
+            if (order.equals("traffic-first")) queue.offer(sitemap.indexName(), sitemap);
+            if (!order.equals("mid-pass")) {
+                for (int i = 0; i < 3; i++) {
+                    BulkRateLimitBackoff.noteItemCapacityPressure(INDEX, "Retry", "throttled");
+                }
+            }
+            List<String> sent = new CopyOnWriteArrayList<>();
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(
+                    anyString(), anyString(), anyList())).thenAnswer(invocation -> {
+                        sent.add(invocation.getArgument(1, String.class));
+                        if (order.equals("mid-pass") && sent.size() == 1) {
+                            BulkRateLimitBackoff.noteItemCapacityPressure(INDEX, "Retry", "throttled");
+                        }
+                        return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 1), List.of());
+                    });
+            Object owner = Reflect.call(fixture.coordinator, "captureRetryOwnership");
+            assertThat(Reflect.call(fixture.coordinator, "drainActivePass", owner, URL)).isEqualTo(true);
+            assertThat(sent).containsExactly(sitemap.indexName());
+            assertThat(queue.snapshotDocuments(INDEX)).containsExactly(traffic);
+            assertThat(ExportAdmissionController.shouldForceLiveTrafficToSpill()).isTrue();
+            assertThat(ExportAdmissionController.shouldRefillFromSpill()).isFalse();
+            queue.offer(sitemap.indexName(), sitemap);
+            BulkRateLimitBackoff.clearCooldownDeadline();
+            assertThat(Reflect.call(fixture.coordinator, "drainActivePass", owner, URL)).isEqualTo(true);
+            assertThat(sent).containsExactly(sitemap.indexName(), INDEX, sitemap.indexName());
+            assertThat(queue.totalBytesEstimate()).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"traffic-first", "sitemap-first", "during-wait", "cluster"})
+    void stopDrainsReadyWorkWithinAShorterBudgetThanCooldown(String order) {
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            var queue = new RetryQueue(10, new AtomicLong(100L)::getAndIncrement);
+            Reflect.set(fixture.coordinator, "queue", queue);
+            var traffic = document("waiting");
+            var sitemap = sitemapDocument();
+            boolean cluster = order.equals("cluster");
+            if (order.equals("sitemap-first")) queue.offer(sitemap.indexName(), sitemap);
+            queue.offer(INDEX, traffic);
+            if (order.equals("traffic-first") || cluster) queue.offer(sitemap.indexName(), sitemap);
+            if (cluster) BulkRateLimitBackoff.noteRateLimited(429, null, INDEX, "Retry");
+            else BulkRateLimitBackoff.noteItemCapacityPressure(INDEX, "Retry", "throttled");
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            List<String> sent = new CopyOnWriteArrayList<>();
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(
+                    anyString(), anyString(), anyList())).thenAnswer(invocation -> {
+                        sent.add(invocation.getArgument(1, String.class));
+                        return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 1), List.of());
+                    });
+            // A final accepted write can enter the queue after Stop has selected a cooling index.
+            AtomicBoolean addLate = new AtomicBoolean(order.equals("during-wait"));
+            Logger.LogListener listener = (level, message) -> {
+                if (message.contains("Bulk cooldown wait:") && addLate.getAndSet(false)) {
+                    queue.offer(sitemap.indexName(), sitemap);
+                }
+            };
+            Logger.registerListener(listener);
+            try {
+                var result = fixture.coordinator.drainPendingRetriesDuringShutdown(500);
+                assertThat(result).isEqualTo(cluster
+                        ? new IndexingRetryCoordinator.StopDrainResult(0, 0, 2)
+                        : new IndexingRetryCoordinator.StopDrainResult(1, 1, 1));
+                assertThat(sent).isEqualTo(cluster ? List.of() : List.of(sitemap.indexName()));
+                assertThat(queue.snapshotDocuments(INDEX)).containsExactly(traffic);
+                assertThat(queue.bytesEstimate(INDEX)).isEqualTo(traffic.estimatedBulkBytes());
+                assertThat(ExportStats.getPermanentDrops("traffic")).isZero();
+                assertThat(BulkRateLimitBackoff.isCoolingDown(INDEX)).isTrue();
+            } finally {
+                Logger.unregisterListener(listener);
+            }
+        }
+    }
+
+    private static PreparedExportDocument sitemapDocument() {
+        return new PreparedExportDocument("ready", "tool-burp-sitemap", "sitemap",
+                Map.of(), 32, new byte[] {'{', '}'});
+    }
+
     @Test
     void stopBackoffDoesNotDelayAnotherIndexOrSuccessfulBatches() {
         try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {

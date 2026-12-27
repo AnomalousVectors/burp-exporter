@@ -131,7 +131,7 @@ final class SearchBulkHttpExecutor {
         byte[] ndjson = body == null ? new byte[0] : body;
         BulkHttpTiming timing = new BulkHttpTiming();
         long permitStart = System.nanoTime();
-        OfferedLoadGovernor.Permit permit = OfferedLoadGovernor.acquire(ndjson.length);
+        OfferedLoadGovernor.Permit permit = OfferedLoadGovernor.acquire(indexName, ndjson.length);
         try (permit) {
             timing.recordPermit(System.nanoTime() - permitStart);
             long liveBudget = Math.max(1L, BulkByteBudget.currentMaxBytes());

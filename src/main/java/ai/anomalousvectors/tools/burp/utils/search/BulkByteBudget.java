@@ -167,7 +167,7 @@ public final class BulkByteBudget {
      *
      * <p>Growth consumes elapsed stable-window generations from {@link OfferedLoadGovernor}; many
      * fast successes in one window therefore cannot inflate payload size or concurrency. Growth is
-     * suppressed while Soft Outage or a hard cooldown is active.</p>
+     * suppressed until Soft Outage and capacity pressure have cleared.</p>
      *
      * @param bulkBytes successful bulk payload size hint; {@code <= 0} still counts toward the streak
      */
@@ -178,8 +178,8 @@ public final class BulkByteBudget {
     /**
      * Records a full payload bulk success and applies at most one elapsed stable growth window.
      *
-     * <p>When {@code recoveryEligible} is true, spaced successes contribute to Soft Outage
-     * hysteresis. Growth remains disabled until outage and pressure state have actually cleared.</p>
+     * <p>When {@code recoveryEligible} is true, spaced successes after all cooldowns expire
+     * contribute to recovery. Growth remains disabled until outage and pressure have cleared.</p>
      *
      * @param bulkBytes successful bulk payload size hint
      * @param recoveryEligible whether this was a payload bulk that may prove destination recovery
@@ -193,10 +193,10 @@ public final class BulkByteBudget {
         OfferedLoadGovernor.SuccessObservation observation =
                 OfferedLoadGovernor.noteFullPayloadSuccess(recoveryEligible, outageActive);
         if (observation.recoveryQualified()) {
-            BulkRateLimitBackoff.noteStablePayloadRecovery();
+            return BulkRateLimitBackoff.noteStablePayloadRecovery();
         }
         if (!isAdaptiveDestination()) {
-            return observation.recoveryQualified();
+            return false;
         }
         rateLimitByteShrinkPending.set(false);
         boolean underPressure = BulkRateLimitBackoff.isCoolingDown()
@@ -206,12 +206,12 @@ public final class BulkByteBudget {
         if (underPressure) {
             // Full payload evidence may advance hysteresis, but must not grow during the epoch.
             successStreak.set(0);
-            return observation.recoveryQualified();
+            return false;
         }
         long generation = observation.growthGeneration();
         long applied = appliedGrowthGeneration.get();
         if (generation <= applied || !appliedGrowthGeneration.compareAndSet(applied, generation)) {
-            return observation.recoveryQualified();
+            return false;
         }
         int stableWindows = successStreak.incrementAndGet();
         // A partial failure can reduce only the byte budget. Keep any earned flush capacity.
@@ -234,10 +234,10 @@ public final class BulkByteBudget {
                     logBudgetChange("shrunk:latency", prev, next, bulkBytes);
                 }
             }
-            return observation.recoveryQualified();
+            return false;
         }
         if (prev >= ADAPTIVE_MAX_BYTES) {
-            return observation.recoveryQualified();
+            return false;
         }
         long known = lastKnownGoodBytes.get();
         long step = Math.min(GROW_STEP_BYTES, Math.max(1L, prev / 10L));
@@ -245,14 +245,14 @@ public final class BulkByteBudget {
         if (budgetBytes.compareAndSet(prev, next) && next != prev) {
             logBudgetChange("grew", prev, next, bulkBytes);
         }
-        return observation.recoveryQualified();
+        return false;
     }
 
     /**
      * Shrinks the byte budget after a failed or partial bulk.
      *
-     * <p>Skips a second shrink when {@link #applyRateLimitPressure} already halved the budget for
-     * the same capacity event.</p>
+     * <p>A pending capacity adjustment skips the next generic shrink. Hard pressure sets the
+     * budget to its floor; item pressure reduces it by at least one step, subject to that floor.</p>
      *
      * <p>Stale export-run observations are ignored.</p>
      */

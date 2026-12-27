@@ -5,6 +5,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
 
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
@@ -119,7 +120,9 @@ public final class OfferedLoadGovernor {
             () -> RuntimeConfig.isExportStopping()
                     || RuntimeConfig.isExportStopForceAbortRequested()
                     || Thread.currentThread().isInterrupted(),
-            () -> TimeUnit.MILLISECONDS.toNanos(BulkRateLimitBackoff.remainingCooldownMs()));
+            index -> TimeUnit.MILLISECONDS.toNanos(index == null
+                    ? BulkRateLimitBackoff.remainingCooldownMs()
+                    : BulkRateLimitBackoff.remainingCooldownMs(index)));
 
     private static volatile OfferedLoadGovernor shared = PRODUCTION;
 
@@ -127,7 +130,8 @@ public final class OfferedLoadGovernor {
     private final LongSupplier nanoTime;
     private final WaitStrategy waitStrategy;
     private final BooleanSupplier stopRequested;
-    private final LongSupplier externalDelayNanos;
+    // A named request waits only for its own deadlines. Recovery checks all indexes with null.
+    private final ToLongFunction<String> externalDelayNanos;
 
     private long bytesPerSecond;
     private int maxInFlight;
@@ -146,7 +150,7 @@ public final class OfferedLoadGovernor {
             LongSupplier nanoTime,
             WaitStrategy waitStrategy,
             BooleanSupplier stopRequested,
-            LongSupplier externalDelayNanos) {
+            ToLongFunction<String> externalDelayNanos) {
         this.nanoTime = nanoTime;
         this.waitStrategy = waitStrategy;
         this.stopRequested = stopRequested;
@@ -172,11 +176,15 @@ public final class OfferedLoadGovernor {
             WaitStrategy waitStrategy,
             BooleanSupplier stopRequested,
             LongSupplier externalDelayNanos) {
-        return new OfferedLoadGovernor(nanoTime, waitStrategy, stopRequested, externalDelayNanos);
+        return new OfferedLoadGovernor(nanoTime, waitStrategy, stopRequested, index -> externalDelayNanos.getAsLong());
     }
 
     static Permit acquire(long bytes) {
         return shared.acquirePermit(bytes);
+    }
+
+    static Permit acquire(String indexName, long bytes) {
+        return shared.acquirePermit(indexName, bytes);
     }
 
     static SuccessObservation noteFullPayloadSuccess(boolean recoveryEligible, boolean outageActive) {
@@ -266,13 +274,18 @@ public final class OfferedLoadGovernor {
     }
 
     /**
-     * Reserves a request slot or bypasses pacing during cooperative shutdown.
+     * Reserves a slot for an unscoped request using the longest outstanding cooldown.
      *
      * @param bytes request body length
      * @return a permit to close after the request attempt
      * @throws CancellationException if the originating run loses ownership before admission
      */
     Permit acquirePermit(long bytes) {
+        return acquirePermit(null, bytes);
+    }
+
+    /** All indexes share pacing and slots, including while one index is cooling down. */
+    private Permit acquirePermit(String indexName, long bytes) {
         long requestEpoch;
         synchronized (monitor) {
             requestEpoch = epoch;
@@ -297,7 +310,7 @@ public final class OfferedLoadGovernor {
                 }
                 long now = nanoTime.getAsLong();
                 long pacingDelay = Math.max(0L, nextStartNanos - now);
-                long cooldownDelay = Math.max(0L, externalDelayNanos.getAsLong());
+                long cooldownDelay = Math.max(0L, externalDelayNanos.applyAsLong(indexName));
                 if (pacingDelay == 0L && cooldownDelay == 0L) {
                     inFlight++;
                     long byteSpacing = saturatedMultiplyDivide(
@@ -317,9 +330,10 @@ public final class OfferedLoadGovernor {
             boolean outageActive) {
         synchronized (monitor) {
             long now = nanoTime.getAsLong();
-            boolean pressureEpoch =
-                    outageActive || pressureActive || externalDelayNanos.getAsLong() > 0L;
-            if (recoveryEligible
+            boolean coolingDown = externalDelayNanos.applyAsLong(null) > 0L;
+            boolean pressureEpoch = outageActive || pressureActive || coolingDown;
+            // Unrelated indexes can keep sending, but cannot prove recovery during a cooldown.
+            if (recoveryEligible && !coolingDown
                     && pressureEpoch
                     && (lastRecoverySuccessNanos < 0L
                             || now - lastRecoverySuccessNanos >= MIN_SUCCESS_SPACING_NANOS)) {
@@ -327,7 +341,7 @@ public final class OfferedLoadGovernor {
                 lastRecoverySuccessNanos = now;
             }
             boolean recoveryQualified =
-                    recoveryEligible && pressureEpoch && recoveryStreak >= RECOVERY_SUCCESS_STREAK;
+                    recoveryEligible && !coolingDown && pressureEpoch && recoveryStreak >= RECOVERY_SUCCESS_STREAK;
             if (pressureEpoch) {
                 growth.clearSamples();
                 stableSinceNanos = -1L;
@@ -393,11 +407,16 @@ public final class OfferedLoadGovernor {
         }
     }
 
-    static void noteStableRecoveryComplete() {
-        if (!ExportRunContext.allowsRunMutation()) {
-            return;
+    static boolean noteStableRecoveryComplete() {
+        OfferedLoadGovernor governor = shared;
+        synchronized (governor.monitor) {
+            // A failure or a reset may have invalidated the observation before settlement.
+            if (!ExportRunContext.allowsRunMutation() || governor.recoveryStreak < RECOVERY_SUCCESS_STREAK) {
+                return false;
+            }
+            governor.completeStableRecovery();
+            return true;
         }
-        shared.completeStableRecovery();
     }
 
     void completeStableRecovery() {

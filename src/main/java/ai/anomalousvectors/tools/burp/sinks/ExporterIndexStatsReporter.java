@@ -32,9 +32,10 @@ import ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper;
  * interval is read from {@link RuntimeConfig#exporterStatsIntervalSeconds()} so UI changes can
  * reschedule the reporter without restarting the extension.</p>
  *
- * <p>Delivery is fire-and-forget: failures are not pushed back into the Exporter index to avoid
- * feedback loops. Set {@link #ENABLED} to {@code false} to disable the reporter for diagnostics or
- * focused testing.</p>
+ * <p>Non-final search writes use the single-document retry queue for transient failures.
+ * The final snapshot makes one search attempt during shutdown. Failure warnings stay local
+ * to avoid feedback loops. Set {@link #ENABLED} to {@code false} to disable the reporter for
+ * diagnostics or focused testing.</p>
  *
  * <p>{@code stats_snapshot} {@code event.data} uses a nested layout ({@code jvm}, {@code export},
  * {@code indexes}, {@code traffic}, {@code stats}, optional {@code proxy_history_last_run}).

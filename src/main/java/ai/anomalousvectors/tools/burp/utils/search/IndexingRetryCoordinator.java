@@ -714,9 +714,10 @@ public final class IndexingRetryCoordinator {
      * wall-clock budget including cooldown waits. Remaining documents are left queued for
      * {@link #clearPendingWork()} to discard and warn about.</p>
      *
-     * <p>Repeated transient failures back off per index within the same deadline. First attempts
-     * and successful batches do not incur that delay. Waits hold no ownership lock and remain
-     * responsive to interruption, force-stop and run replacement. Caller must not use the EDT.</p>
+     * <p>Repeated transient failures back off per index within the same deadline. Ready indexes
+     * precede those in cooldown. The bounded cooldown wait leaves documents queued so a newly
+     * ready index can proceed. Waits hold no ownership lock and remain responsive to interruption,
+     * force-stop and run replacement. Caller must not use the EDT.</p>
      *
      * @param timeoutMs maximum milliseconds to spend draining; values {@code <= 0} skip pushes
      * @return drain counters; never {@code null}
@@ -770,8 +771,8 @@ public final class IndexingRetryCoordinator {
             if (remainingBudgetMs <= 0L) {
                 break;
             }
-            int batchSize = Math.max(1, BatchSizeController.getInstance().getCurrentBatchSize());
-            DrainInFlight polled = null;
+            String indexName = null;
+            long shortestCooldownMs = Long.MAX_VALUE;
             long nextAttemptNanos = deadlineNanos;
             for (String candidate : queue.nonEmptyIndexesByOldest(false)) {
                 StopRetryDelay delay = retryDelays.get(candidate);
@@ -779,17 +780,30 @@ public final class IndexingRetryCoordinator {
                     nextAttemptNanos = Math.min(nextAttemptNanos, delay.nextAttemptNanos());
                     continue;
                 }
-                polled = takeRetryBatch(ownership, candidate, batchSize);
-                if (polled != null) break;
+                long cooldownMs = BulkRateLimitBackoff.remainingCooldownMs(candidate);
+                if (cooldownMs < shortestCooldownMs) {
+                    indexName = candidate;
+                    shortestCooldownMs = cooldownMs;
+                    if (cooldownMs == 0L) break;
+                }
             }
-            if (polled == null) {
+            if (indexName == null) {
                 awaitStopRetry(ownership, nextAttemptNanos);
                 continue;
             }
-            String indexName = polled.indexName();
-            BulkRateLimitBackoff.awaitIfNeeded(
-                    indexName,
-                    Math.min(BulkRateLimitBackoff.STOP_DRAIN_MAX_COOLDOWN_WAIT_MS, remainingBudgetMs));
+            if (shortestCooldownMs > 0L && !BulkRateLimitBackoff.awaitIfNeeded(indexName,
+                    Math.min(BulkRateLimitBackoff.STOP_DRAIN_MAX_COOLDOWN_WAIT_MS, remainingBudgetMs),
+                    () -> shouldReselectStopIndex(ownership, retryDelays))) continue;
+            // A cap rounded down to the remaining whole milliseconds can leave a fraction
+            // of a millisecond. Apply the same minimum as the start of the loop.
+            if (TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()) <= 0L) break;
+            int batchSize = Math.max(1, BatchSizeController.getInstance().getCurrentBatchSize());
+            DrainInFlight polled = takeRetryBatch(ownership, indexName, batchSize);
+            if (polled == null) {
+                // Filtering a disabled source may have emptied this queue. Try the next one now.
+                if (!queue.isEmpty(indexName)) awaitStopRetry(ownership, nextAttemptNanos);
+                continue;
+            }
             if (System.nanoTime() >= deadlineNanos || RuntimeConfig.isExportStopForceAbortRequested()
                     || Thread.currentThread().isInterrupted() || !isRetryOwnershipCurrent(ownership)) {
                 // Re-queue the polled batch so Stop cleanup can discard it as Permanent Drops.
@@ -882,6 +896,18 @@ public final class IndexingRetryCoordinator {
         if (sent == batch.size() && queue.size(indexName) == 0) {
             ExportStats.clearLastError(indexKey);
         }
+    }
+
+    /** A newly queued index or an expired retry delay can make a shorter Stop wait possible. */
+    private boolean shouldReselectStopIndex(RetryOwnership ownership, Map<String, StopRetryDelay> retryDelays) {
+        if (!isRetryOwnershipCurrent(ownership) || RuntimeConfig.isExportStopForceAbortRequested()) return true;
+        if (BulkRateLimitBackoff.isCoolingDown()) return false;
+        for (String index : queue.nonEmptyIndexesByOldest(false)) {
+            StopRetryDelay delay = retryDelays.get(index);
+            if ((delay == null || System.nanoTime() >= delay.nextAttemptNanos())
+                    && !BulkRateLimitBackoff.isCoolingDown(index)) return true;
+        }
+        return false;
     }
 
     /** Polls only cancellation/ownership state while keeping failed work in the existing queue. */
@@ -1465,32 +1491,28 @@ public final class IndexingRetryCoordinator {
         return !"exporter".equals(indexKey);
     }
 
+    private record RetryCandidate(String index, long cooldownMs, boolean exporterLast, long oldest) {}
+
     /**
-     * Returns index keys ordered by oldest retry age so findings/sitemap are not starved by traffic.
+     * Returns queued indexes in order of eligibility, then oldest retry age.
      *
-     * <p>Under Soft Outage, {@code exporter} is drained last so payload recovery keeps HTTP slots.</p>
+     * <p>Under Soft Outage, equally eligible payloads precede {@code exporter} retries.</p>
      */
-    private List<String> fairDrainIndexKeys() {
-        List<String> keys = new ArrayList<>(ExportStats.getIndexKeys());
-        keys.sort(Comparator.comparingLong((String key) -> {
-            String indexName = indexNameFromKey(key);
-            long enqueuedAt = queue.oldestEnqueuedAtMs(indexName);
-            return enqueuedAt < 0L ? Long.MAX_VALUE : enqueuedAt;
-        }));
-        if (outageMode.get() && keys.size() > 1) {
-            List<String> exporter = new ArrayList<>();
-            List<String> others = new ArrayList<>();
-            for (String key : keys) {
-                if ("exporter".equals(key)) {
-                    exporter.add(key);
-                } else {
-                    others.add(key);
-                }
-            }
-            others.addAll(exporter);
-            return others;
+    private List<RetryCandidate> fairDrainIndexes() {
+        List<RetryCandidate> candidates = new ArrayList<>();
+        boolean outage = outageMode.get();
+        for (String key : ExportStats.getIndexKeys()) {
+            String index = indexNameFromKey(key);
+            long oldest = queue.oldestEnqueuedAtMs(index);
+            if (oldest < 0L) continue;
+            long cooldownMs = BulkRateLimitBackoff.remainingCooldownMs(index);
+            // Leave long waits queued for the next pass instead of occupying the only worker.
+            if (cooldownMs >= DRAIN_INTERVAL_MS_NORMAL) continue;
+            candidates.add(new RetryCandidate(index, cooldownMs, outage && "exporter".equals(key), oldest));
         }
-        return keys;
+        candidates.sort(Comparator.comparingLong((RetryCandidate c) -> c.cooldownMs())
+                .thenComparing(c -> c.exporterLast()).thenComparingLong(c -> c.oldest()));
+        return candidates;
     }
 
     /**
@@ -1555,7 +1577,7 @@ public final class IndexingRetryCoordinator {
                 + " docs=" + docs
                 + " queueRemainingBeforePush=" + queue.totalSize()
                 + " softOutage=" + outageMode.get()
-                + " cooldownActive=" + BulkRateLimitBackoff.isCoolingDown()
+                + " cooldownActive=" + BulkRateLimitBackoff.isCoolingDown(indexName)
                 + " byteBudget=" + BulkByteBudget.currentMaxBytes()
                 + " inFlightFlushes=" + BulkByteBudget.maxInFlightFlushes()
                 + " pressureStreak=" + BulkRateLimitBackoff.pressureStreak() + ".");
@@ -1597,7 +1619,7 @@ public final class IndexingRetryCoordinator {
                 + " docs=" + attemptedDocs
                 + " requeued=" + Math.max(0, requeuedDocs)
                 + " recoveredThisPush=0"
-                + " cooldownActive=" + BulkRateLimitBackoff.isCoolingDown()
+                + " cooldownActive=" + BulkRateLimitBackoff.isCoolingDown(indexName)
                 + " byteBudget=" + BulkByteBudget.currentMaxBytes()
                 + " pressureStreak=" + BulkRateLimitBackoff.pressureStreak()
                 + " cause=" + cause + ".");
@@ -1699,16 +1721,25 @@ public final class IndexingRetryCoordinator {
             }
             maybeLogDestinationChange(baseUrl);
 
-            for (String indexKey : fairDrainIndexKeys()) {
-                if (!RuntimeConfig.isExportRunActive(token)) return;
-                String indexName = indexNameFromKey(indexKey);
-                int batchSize = BatchSizeController.getInstance().getCurrentBatchSize();
-                // Cap retry bulks by the live byte budget so Hosted Soft Outage recovery cannot
-                // reassemble dozens of large traffic docs into a multi-MiB HTTP body.
-                DrainInFlight inFlight = takeRetryBatch(ownership, indexName, batchSize);
-                if (inFlight != null && !drainActiveBatch(ownership, inFlight, baseUrl)) return;
-            }
+            if (!drainActivePass(ownership, baseUrl)) return;
         }
+    }
+
+    /** Attempts one byte-bounded batch per eligible index before the next drain interval. */
+    private boolean drainActivePass(RetryOwnership ownership, String baseUrl) {
+        for (RetryCandidate candidate : fairDrainIndexes()) {
+            String indexName = candidate.index();
+            // Leave the batch queued during a short wait. A new or extended deadline
+            // belongs to a later pass and must not hold up this pass's other indexes.
+            long delay = BulkRateLimitBackoff.remainingCooldownMs(indexName);
+            if (delay > candidate.cooldownMs()) continue;
+            if (!waitInterval(delay) || !RuntimeConfig.isExportRunActive(ownership.token())) return false;
+            if (BulkRateLimitBackoff.isCoolingDown(indexName)) continue;
+            int batchSize = BatchSizeController.getInstance().getCurrentBatchSize();
+            DrainInFlight inFlight = takeRetryBatch(ownership, indexName, batchSize);
+            if (inFlight != null && !drainActiveBatch(ownership, inFlight, baseUrl)) return false;
+        }
+        return true;
     }
 
     /** Returns false when the background worker has lost ownership or handed off to Stop. */
@@ -2188,7 +2219,7 @@ public final class IndexingRetryCoordinator {
                     + " permanently rejected document(s) from retry for index " + indexName + ".");
         }
         if (partition.capacityDetail() != null) {
-            // HTTP 200 + per-item throttle (common on Amazon Serverless) still needs shared cooldown.
+            // An HTTP 200 with throttled items applies a cooldown to the affected index.
             BulkRateLimitBackoff.noteItemCapacityPressure(indexName, "Bulk item", partition.capacityDetail());
         }
         for (PreparedExportDocument document : partition.maximumFit()) {
