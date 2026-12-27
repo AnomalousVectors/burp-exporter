@@ -10,6 +10,8 @@ import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -25,8 +27,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.sinks.ExportReporterLifecycle;
+import ai.anomalousvectors.tools.burp.sinks.ExporterIndexLogForwarder;
 import ai.anomalousvectors.tools.burp.testutils.HeldExporterWrite;
 import ai.anomalousvectors.tools.burp.testutils.Reflect;
+import ai.anomalousvectors.tools.burp.testutils.TestPathSupport;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
@@ -40,6 +44,7 @@ import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
 class SingleDocumentStopFailureTest {
     private static final String INDEX = "tool-burp-exporter";
     private final ConfigState.State previous = RuntimeConfig.getState();
+    private Path retryFiles;
 
     @BeforeEach
     void reset() {
@@ -49,7 +54,7 @@ class SingleDocumentStopFailureTest {
     }
 
     @AfterEach
-    void cleanup() {
+    void cleanup() throws IOException {
         RuntimeConfig.setExportStopping(true);
         RuntimeConfig.setExportRunning(false);
         IndexingRetryCoordinator.getInstance().stopDrainThread(1_000L);
@@ -58,6 +63,10 @@ class SingleDocumentStopFailureTest {
         ExportReporterLifecycle.resetForTests();
         RuntimeConfig.updateState(previous);
         Logger.resetState();
+        if (retryFiles != null) {
+            TestPathSupport.cleanupExportArtifacts(retryFiles);
+            Files.deleteIfExists(retryFiles);
+        }
     }
 
     @ParameterizedTest
@@ -86,6 +95,94 @@ class SingleDocumentStopFailureTest {
         });
         assertThat(observed).containsExactly(new LogDelivery(2, 2));
         assertThat(LogDelivery.capture()).isEqualTo(LogDelivery.ORIGINAL);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void reportRetryProgressReturnsToSearchOnceEvenWhenNoticesNeedRetry(boolean rejectNotices)
+            throws Exception {
+        retryFiles = TestPathSupport.createDirectory("report-retry");
+        var coordinator = IndexingRetryCoordinator.getInstance();
+        try (var destination = new HeldExporterWrite(!rejectNotices);
+                var client = mockStatic(SearchClientWrapper.class, CALLS_REAL_METHODS)) {
+            String url = destination.baseUrl();
+            RuntimeConfig.updateState(new ConfigState.State(List.of(ConfigKeys.SRC_EXPORTER),
+                    ConfigKeys.SCOPE_ALL, List.of(),
+                    new ConfigState.Sinks(true, retryFiles.toString(), false, true, true, url, "", "", false),
+                    ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, List.of(ConfigKeys.SRC_EXPORTER_INFO),
+                    ConfigState.DEFAULT_EXPORTER_STATS_INTERVAL_SECONDS, null));
+            RuntimeConfig.setExportRunning(true);
+            // Only the test thread controls the report and retry outcomes. The forwarder's
+            // worker sends the resulting notices through the real HTTP and Files paths.
+            List<String> ids = new ArrayList<>();
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(anyString(), anyString(), anyList()))
+                    .thenAnswer(invocation -> {
+                        List<PreparedExportDocument> batch = invocation.getArgument(2);
+                        batch.forEach(doc -> ids.add(doc.operationId()));
+                        // One accepted report keeps two rejected notices below the outage threshold.
+                        if (ids.size() == 2) {
+                            return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 2),
+                                    List.of(new SearchClientWrapper.FailedItem(1, "unavailable_shards_exception", "retry")));
+                        }
+                        return new SearchClientWrapper.BulkResult(
+                                BulkOutcomeBreakdown.classified(batch.size(), batch.size()), List.of());
+                    });
+            ExportRunContext.run(RuntimeConfig.currentExportRunToken(), () ->
+                    SearchClientWrapper.pushExporterLogs(List.of(document(), document()), new LogDelivery(0, 1)));
+            assertThat(coordinator.stopDrainThread(1_000)).isTrue();
+            Object ownership = Reflect.call(coordinator, "captureRetryOwnership");
+            var forwarder = new ExporterIndexLogForwarder();
+            List<String> local = new ArrayList<>();
+            Logger.LogListener listener = (level, message) -> {
+                if (message.contains("Retry drain push starting:")
+                        || message.contains("Recovered previously failed documents:")) {
+                    local.add(message);
+                    forwarder.onLog(level, message);
+                }
+            };
+            Logger.registerListener(listener);
+            try {
+                destination.releaseLog();
+                drainActive(coordinator, ownership, url);
+                forwarder.awaitPending(TimeUnit.SECONDS.toNanos(5));
+                assertThat(coordinator.stopDrainThread(1_000)).isTrue();
+                assertThat(ids.getFirst()).isNotEqualTo(ids.get(1));
+                assertThat(ids).containsExactly(ids.getFirst(), ids.get(1), ids.get(1));
+                assertThat(local).hasSize(2);
+                assertThat(local.getFirst()).contains("Retry drain push starting:");
+                assertThat(local.getLast()).contains("Recovered previously failed documents:");
+                assertThat(coordinator.getTotalQueueSize()).isEqualTo(rejectNotices ? 2 : 0);
+                if (rejectNotices) {
+                    drainActive(coordinator, ownership, url);
+                    forwarder.awaitPending(TimeUnit.SECONDS.toNanos(5));
+                    assertThat(local).hasSize(4);
+                }
+                assertThat(destination.failure()).isNull();
+                assertThat(destination.logBatches().stream().flatMap(batch -> batch.stream()))
+                        .containsExactly(local.get(0), local.get(1));
+                var lines = Files.readAllLines(retryFiles.resolve(INDEX + ".ndjson"));
+                assertThat(lines).hasSize(4 + 2 * local.size());
+                for (int i = 0; i < local.size(); i++) {
+                    assertThat(lines.get(5 + 2 * i)).contains(local.get(i));
+                }
+                if (rejectNotices) {
+                    assertThat(lines.get(4)).contains(ids.get(3));
+                    assertThat(lines.get(6)).contains(ids.get(4));
+                }
+                assertThat(ExportStats.getRecoveredFailureCount("exporter")).isEqualTo(rejectNotices ? 3 : 1);
+                assertThat(coordinator.getTotalQueueSize()).isZero();
+                assertThat(LogDelivery.capture()).isEqualTo(LogDelivery.ORIGINAL);
+            } finally {
+                Logger.unregisterListener(listener);
+                forwarder.stop();
+            }
+        }
+    }
+
+    private static void drainActive(IndexingRetryCoordinator coordinator, Object ownership, String url) {
+        Object batch = Reflect.call(coordinator, "takeRetryBatch", ownership, INDEX, 10);
+        assertThat(Reflect.call(coordinator, "drainActiveBatch", ownership, batch, url)).isEqualTo(true);
     }
 
     @ParameterizedTest
@@ -125,9 +222,7 @@ class SingleDocumentStopFailureTest {
             } else {
                 Object ownership = Reflect.call(coordinator, "captureRetryOwnership");
                 for (int i = 0; i < 3; i++) {
-                    Object batch = Reflect.call(coordinator, "takeRetryBatch", ownership, INDEX, 10);
-                    assertThat(Reflect.call(coordinator, "drainActiveBatch", ownership, batch, url))
-                            .isEqualTo(true);
+                    drainActive(coordinator, ownership, url);
                 }
             }
             assertThat(origins).containsExactly(recursive, first, recursive, first, recursive);

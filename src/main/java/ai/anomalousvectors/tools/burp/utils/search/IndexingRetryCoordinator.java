@@ -1534,7 +1534,7 @@ public final class IndexingRetryCoordinator {
             message.append(" stillQueued=").append(stillQueuedCount);
         }
         message.append('.');
-        Logger.logInfoPanelOnly(message.toString());
+        LogDelivery.logRetryInfo(message.toString());
     }
 
     /**
@@ -1549,7 +1549,7 @@ public final class IndexingRetryCoordinator {
             return;
         }
         ExportStats.recordRetryAttempt(indexKey, docs);
-        Logger.logInfoPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
+        LogDelivery.logRetryInfo(RuntimeConfig.searchDestinationLogPrefix()
                 + " Retry drain push starting:"
                 + " index=" + (indexName == null || indexName.isBlank() ? indexKey : indexName)
                 + " docs=" + docs
