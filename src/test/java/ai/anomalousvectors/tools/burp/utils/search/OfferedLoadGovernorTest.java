@@ -1,16 +1,25 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState.SearchDestination;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.export.BulkOutcomeBreakdown;
 
 /** Deterministic tests for aggregate search bulk offered-load control. */
@@ -29,6 +38,137 @@ class OfferedLoadGovernorTest {
         OfferedLoadGovernor.Permit next = governor.acquirePermit(64L * 1024L);
         try (next) {
             assertThat(fixture.now.get()).isEqualTo(TimeUnit.SECONDS.toNanos(1L));
+        }
+    }
+
+    @Test
+    void acknowledgedReleaseWakesSlotWaiterButStillPacesBytes() throws Exception {
+        Fixture fixture = new Fixture();
+        var governor = fixture.governor();
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var first = governor.acquirePermit(64 * 1024L);
+            var next = workers.submit(() -> governor.acquirePermit(1));
+            fixture.awaitContention();
+            first.acknowledge();
+            first.close();
+            var admitted = next.get(2, TimeUnit.SECONDS);
+            try (admitted) {
+                assertThat(fixture.now.get()).isEqualTo(62_500_000L);
+                assertThat(governor.inFlightValueForTests()).isOne();
+            }
+            assertThat(governor.inFlightValueForTests()).isZero();
+        }
+    }
+
+    @Test
+    void freeingSecondSlotRechecksCooldownBeforeReusingCapacity() throws Exception {
+        Fixture fixture = new Fixture();
+        var governor = fixture.governor();
+        governor.observeFullPayloadSuccess(true, false);
+        fixture.conservativeWindow(governor);
+        assertThat(governor.maxInFlightValue()).isEqualTo(2);
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var first = governor.acquirePermit(1);
+            var second = governor.acquirePermit(1);
+            var next = workers.submit(() -> governor.acquirePermit(1));
+            fixture.awaitContention();
+            long deadline = fixture.now.get() + TimeUnit.MILLISECONDS.toNanos(120);
+            fixture.cooldown.set(deadline);
+            second.acknowledge();
+            second.close();
+            var admitted = next.get(2, TimeUnit.SECONDS);
+            try (first; admitted) {
+                assertThat(fixture.now.get()).isEqualTo(deadline);
+                assertThat(governor.inFlightValueForTests()).isEqualTo(2);
+            }
+            assertThat(governor.inFlightValueForTests()).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"unacknowledged", "hard", "mild"})
+    void unsuccessfulOrPressuredReleaseDoesNotSignalEarlyAdmission(String outcome) throws Exception {
+        Fixture fixture = new Fixture();
+        var governor = fixture.governor();
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var first = governor.acquirePermit(1);
+            var next = workers.submit(() -> governor.acquirePermit(1));
+            fixture.awaitContention();
+            if ("hard".equals(outcome)) governor.observeHardPressure();
+            if ("mild".equals(outcome)) governor.observeMildPressure();
+            if (!"unacknowledged".equals(outcome)) first.acknowledge();
+            first.close();
+            assertThatThrownBy(() -> next.get(100, TimeUnit.MILLISECONDS))
+                    .isInstanceOf(TimeoutException.class);
+            governor.resetState(fixture.now.get());
+            assertThatThrownBy(() -> next.get(2, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(CancellationException.class);
+            assertThat(governor.inFlightValueForTests()).isZero();
+        }
+    }
+
+    @Test
+    void slotTimeoutLetsAnUnacknowledgedReleaseMakeProgress() throws Exception {
+        var waiting = new CountDownLatch(1);
+        var now = new AtomicLong();
+        var governor = OfferedLoadGovernor.createForTests(now::get, now::addAndGet, () -> {
+            if (now.get() > 0) waiting.countDown();
+            return false;
+        }, () -> 0L);
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var first = governor.acquirePermit(1);
+            now.incrementAndGet();
+            var next = workers.submit(() -> governor.acquirePermit(1));
+            assertThat(waiting.await(2, TimeUnit.SECONDS)).isTrue();
+            first.close();
+            next.get(2, TimeUnit.SECONDS).close();
+            assertThat(now.get()).isEqualTo(OfferedLoadGovernor.MIN_REQUEST_SPACING_NANOS);
+            assertThat(governor.inFlightValueForTests()).isZero();
+        }
+    }
+
+    @Test
+    void interruptedSlotWaitPreservesInterruptAndDoesNotReleaseAnotherPermit() throws Exception {
+        Fixture fixture = new Fixture();
+        var governor = fixture.governor();
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var first = governor.acquirePermit(1);
+            var next = workers.submit(() -> {
+                governor.acquirePermit(1).close();
+                return Thread.currentThread().isInterrupted();
+            });
+            fixture.awaitContention();
+            workers.shutdownNow();
+            assertThat(next.get(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(governor.inFlightValueForTests()).isOne();
+            first.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void pacingWaitAllowsOnlyTheOriginatingStopDrain(boolean draining) {
+        RuntimeConfig.resetExportRunForTests();
+        try {
+            RuntimeConfig.setExportRunning(true);
+            var token = RuntimeConfig.currentExportRunToken();
+            var now = new AtomicLong();
+            var governor = OfferedLoadGovernor.createForTests(now::get, nanos -> {
+                now.addAndGet(nanos);
+                RuntimeConfig.setExportStopping(draining);
+                RuntimeConfig.setExportRunning(false);
+                if (!draining) RuntimeConfig.setExportRunning(true);
+            }, RuntimeConfig::isExportStopping, () -> 0L);
+            governor.acquirePermit(1).close();
+            if (draining) {
+                ExportRunContext.callForDrain(token, () -> governor.acquirePermit(1)).close();
+            } else {
+                assertThatThrownBy(() -> ExportRunContext.callForDrain(token, () -> governor.acquirePermit(1)))
+                        .isInstanceOf(CancellationException.class);
+            }
+            assertThat(governor.inFlightValueForTests()).isZero();
+        } finally {
+            RuntimeConfig.resetExportRunForTests();
         }
     }
 
@@ -100,7 +240,7 @@ class OfferedLoadGovernorTest {
         }
         assertThat(governor.bytesPerSecondValue()).isEqualTo(initial);
 
-        fixture.cooldown.set(TimeUnit.SECONDS.toNanos(5L));
+        fixture.cooldown.set(fixture.now.get() + TimeUnit.MINUTES.toNanos(1L));
         fixture.advance(OfferedLoadGovernor.STABLE_GROWTH_WINDOW_NANOS);
         governor.observeFullPayloadSuccess(true, false);
         assertThat(governor.bytesPerSecondValue()).isEqualTo(initial);
@@ -335,21 +475,35 @@ class OfferedLoadGovernorTest {
         assertThat(SearchBulkHttpExecutor.fullyAcknowledged(new ChunkedBulkSender.Result(2, 2, 2L, 2L))).isTrue();
     }
 
-    private static final class Fixture {
+    private static final class Fixture implements OfferedLoadGovernor.WaitStrategy {
         private final AtomicLong now = new AtomicLong();
         private final AtomicLong cooldown = new AtomicLong();
         private final AtomicBoolean stop = new AtomicBoolean();
         private final AtomicLong parkCalls = new AtomicLong();
+        private final CountDownLatch waiting = new CountDownLatch(1);
 
         private OfferedLoadGovernor governor() {
-            return OfferedLoadGovernor.createForTests(
-                    now::get,
-                    nanos -> {
-                        parkCalls.incrementAndGet();
-                        now.addAndGet(nanos);
-                    },
-                    stop::get,
-                    cooldown::get);
+            return OfferedLoadGovernor.createForTests(now::get, this, stop::get,
+                    () -> Math.max(0L, cooldown.get() - now.get()));
+        }
+
+        @Override
+        public void park(long nanos) {
+            parkCalls.incrementAndGet();
+            advance(nanos);
+        }
+
+        @Override
+        public void awaitSlot(Object monitor, long nanos) throws InterruptedException {
+            assertThat(nanos).isEqualTo(TimeUnit.MILLISECONDS.toNanos(50));
+            assertThat(waiting.getCount()).as("unexpected repeated slot wait").isOne();
+            waiting.countDown();
+            // Make the fallback longer than the test deadline so polling cannot pass a wakeup test.
+            OfferedLoadGovernor.WaitStrategy.super.awaitSlot(monitor, TimeUnit.SECONDS.toNanos(10));
+        }
+
+        private void awaitContention() throws InterruptedException {
+            assertThat(waiting.await(2, TimeUnit.SECONDS)).isTrue();
         }
 
         private void advance(long nanos) {

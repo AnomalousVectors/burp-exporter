@@ -13,17 +13,39 @@ import java.util.concurrent.atomic.LongAdder;
 final class StartupSliceTiming {
     private long estimateNanos;
     private long longestEstimateNanos;
+    private long firstEstimateNanos;
+    private int expiredEstimates;
+    private long expiredEstimateNanos;
+    private long expiredAdmissionNanos;
     private long admissionNanos;
     private final LongAccumulator longestPreparation = new LongAccumulator(Long::max, 0L);
     private final LongAdder fitNanos = new LongAdder();
     private int finalChunkDocs;
     private int partialPolls;
+    private int noFlushTimeouts;
+    private long partialPendingNanos;
+    private long partialNoFlushNanos;
+    private long noFlushAtPollStart;
+    private long noFlushTimeoutNanos;
     private int readyPolls;
     private int completedDuringPoll;
     private long drainNanos;
     private SnapshotExportEngine.Result result;
+    private HistoryEstimateTiming history;
 
-    void admission(long estimate, long admission) {
+    HistoryEstimateTiming historyEstimates() {
+        if (history == null) history = new HistoryEstimateTiming(System::nanoTime);
+        return history;
+    }
+
+    void admission(int index, long estimate, long admission, boolean expired) {
+        // A yielded slot is the first estimate in its lane's next turn.
+        if (index == 0) firstEstimateNanos = estimate;
+        if (expired) {
+            expiredEstimates++;
+            expiredEstimateNanos += estimate;
+            expiredAdmissionNanos += admission;
+        }
         estimateNanos += estimate;
         longestEstimateNanos = Math.max(longestEstimateNanos, estimate);
         admissionNanos += admission;
@@ -37,8 +59,22 @@ final class StartupSliceTiming {
         fitNanos.add(nanos);
     }
 
-    void partialPoll() {
+    void beginPartialPoll() {
+        noFlushAtPollStart = partialNoFlushNanos;
+    }
+
+    // A wakeup can retire the last flush partway through one poll's timeout.
+    void partialWait(long nanos, boolean pending) {
+        if (pending) partialPendingNanos += nanos;
+        else partialNoFlushNanos += nanos;
+    }
+
+    void partialTimeout(boolean pending) {
         partialPolls++;
+        if (!pending) {
+            noFlushTimeouts++;
+            noFlushTimeoutNanos += partialNoFlushNanos - noFlushAtPollStart;
+        }
     }
 
     void finalChunk(int documents) {
@@ -70,6 +106,15 @@ final class StartupSliceTiming {
                 + " readyPolls=" + readyPolls
                 + " completedDuringPoll=" + completedDuringPoll
                 + " finalChunkDocs=" + finalChunkDocs
-                + " drainMs=" + NANOSECONDS.toMillis(drainNanos);
+                + " drainMs=" + NANOSECONDS.toMillis(drainNanos)
+                + " firstEstimateUs=" + NANOSECONDS.toMicros(firstEstimateNanos)
+                + " expiredEstimates=" + expiredEstimates
+                + " expiredEstimateUs=" + NANOSECONDS.toMicros(expiredEstimateNanos)
+                + " expiredAdmissionMs=" + NANOSECONDS.toMillis(expiredAdmissionNanos)
+                + " partialPendingMs=" + NANOSECONDS.toMillis(partialPendingNanos)
+                + " partialNoFlushMs=" + NANOSECONDS.toMillis(partialNoFlushNanos)
+                + " noFlushTimeouts=" + noFlushTimeouts
+                + " noFlushTimeoutMs=" + NANOSECONDS.toMillis(noFlushTimeoutNanos)
+                + (history == null ? "" : history.summary());
     }
 }

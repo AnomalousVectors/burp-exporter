@@ -123,6 +123,11 @@ public final class ExportShutdownCoordinator {
                                     + ", activeBatches=" + TrafficExportQueue.getActiveDrainBatches()
                                     + "; remaining traffic will be cleared.");
                 }
+                // Queued logs still need the live token. Reserve most of Stop for payload
+                // retries and final Stats; already admitted writes are joined below.
+                if (!isStopForceAbortRequested()) {
+                    Logger.awaitPendingLogs(Math.min(1_000L, RuntimeConfig.remainingExportStopBudgetMs() / 10));
+                }
                 RuntimeConfig.setExportRunning(false);
                 TrafficExportQueue.stopWorker(RuntimeConfig.remainingExportStopBudgetMs());
                 if (!ExportReporterLifecycle.shutdownSnapshotWorkers(

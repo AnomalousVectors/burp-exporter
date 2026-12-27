@@ -22,8 +22,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotScopeCache;
+import ai.anomalousvectors.tools.burp.utils.concurrent.HistoryEstimateTiming;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.http.HttpService;
@@ -42,7 +44,7 @@ class ProxyHistoryScopeTest {
         ProxyHttpRequestResponse item = item("https://out.example/search?kept=value", "out.example");
 
         Object estimate = callStatic(ProxyHistoryIndexReporter.class, "estimateMemoryBytes",
-                item, state(scope), new SnapshotScopeCache(apiInScope(false)));
+                item, state(scope), new SnapshotScopeCache(apiInScope(false)), timing());
 
         assertThat(estimate).isEqualTo(0L);
         verify(item.finalRequest(), never()).body();
@@ -59,10 +61,9 @@ class ProxyHistoryScopeTest {
         when(item.finalRequest().body()).thenReturn(body);
 
         Object estimate = callStatic(ProxyHistoryIndexReporter.class, "estimateMemoryBytes",
-                item, state("custom"), new SnapshotScopeCache(apiInScope(false)));
+                item, state("custom"), new SnapshotScopeCache(apiInScope(false)), timing());
 
-        assertThat(estimate).isEqualTo(SnapshotMemoryEstimate.proxy(item));
-        assertThat((Long) estimate).isGreaterThan(4_096L);
+        assertThat(estimate).isEqualTo(SnapshotMemoryEstimate.ownedBodies(4_096L, 0L));
         verify(body, never()).getBytes();
     }
 
@@ -72,7 +73,7 @@ class ProxyHistoryScopeTest {
         when(item.finalRequest().url()).thenThrow(new IllegalStateException("Malformed URL"));
         try (var logger = mockStatic(Logger.class)) {
             callStatic(ProxyHistoryIndexReporter.class, "estimateMemoryBytes",
-                    item, state("custom"), new SnapshotScopeCache(apiInScope(false)));
+                    item, state("custom"), new SnapshotScopeCache(apiInScope(false)), timing());
 
             logger.verifyNoInteractions();
         }
@@ -244,6 +245,10 @@ class ProxyHistoryScopeTest {
             AtomicInteger skipped) {
         return (Map<?, ?>) callStatic(ProxyHistoryIndexReporter.class, "buildDocument",
                 item, state(scope), new SnapshotScopeCache(api), skipped);
+    }
+
+    private static HistoryEstimateTiming timing() {
+        return HistoryEstimateTiming.forSlice(RuntimeConfig.currentExportRunToken());
     }
 
     private static ConfigState.State state(String scope) {

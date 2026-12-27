@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
@@ -255,6 +256,13 @@ class ReporterBacklogLoggingTest {
 
     @Test
     void proxyHistory_pushSnapshotNow_logsBacklogStart_andSnapshotComplete() throws Exception {
+        var slice = new CompletableFuture<String>();
+        Logger.LogListener debug = (level, message) -> {
+            if ("DEBUG".equals(level) && message.startsWith("[StartupExport] ProxyHistory: slice lane=")) {
+                slice.complete(message);
+            }
+        };
+        Logger.registerListener(debug);
         Logger.registerListener(listener);
         try {
             ProxyHttpRequestResponse item = mock(ProxyHttpRequestResponse.class);
@@ -269,7 +277,11 @@ class ReporterBacklogLoggingTest {
             awaitInfoLine(
                     "[StartupExport] ProxyHistory: exporting backlog: 1 item(s) with adaptive startup slices.");
             awaitInfoLineStartingWith("[SnapshotExport] ProxyHistory: snapshot complete: captured=");
+            assertThat(slice.get(10, TimeUnit.SECONDS))
+                    .contains("estimateMs=", "firstRequestMs=", "urlMs=", "scopeMs=", "repeatRequestMs=",
+                            "responseMs=", "requestBodyMs=", "responseBodyMs=", "requestLengthMs=", "responseLengthMs=");
         } finally {
+            Logger.unregisterListener(debug);
             Logger.unregisterListener(listener);
         }
     }

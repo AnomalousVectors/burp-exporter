@@ -2,6 +2,8 @@ package ai.anomalousvectors.tools.burp.sinks;
 
 import java.util.function.LongSupplier;
 
+import ai.anomalousvectors.tools.burp.utils.concurrent.HistoryEstimateTiming;
+import ai.anomalousvectors.tools.burp.utils.concurrent.HistoryEstimateTiming.Phase;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotExportEngine;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
@@ -25,19 +27,23 @@ final class SnapshotMemoryEstimate {
         }
     }
 
-    static long proxy(ProxyHttpRequestResponse item) {
-        return item == null ? BASE_BYTES : http(item.finalRequest(), item.response());
+    static long proxy(ProxyHttpRequestResponse item, HistoryEstimateTiming timing) {
+        if (item == null) return BASE_BYTES;
+        timing.begin(Phase.REPEAT_REQUEST);
+        HttpRequest request = item.finalRequest();
+        timing.begin(Phase.RESPONSE);
+        return http(request, item.response(), timing);
     }
 
     static long exchange(HttpRequestResponse item) {
-        return item == null ? BASE_BYTES : http(item.request(), item.response());
+        return item == null ? BASE_BYTES : http(item.request(), item.response(), null);
     }
 
     static long webSocket(ProxyWebSocketMessage item) {
         if (item == null) return BASE_BYTES;
         var payload = item.editedPayload();
         if (payload == null) payload = item.payload();
-        return add(http(item.upgradeRequest(), null), scaled(payload == null ? 0L : payload.length()));
+        return add(http(item.upgradeRequest(), null, null), scaled(payload == null ? 0L : payload.length()));
     }
 
     static long finding(AuditIssue issue) {
@@ -54,10 +60,14 @@ final class SnapshotMemoryEstimate {
         return bytes;
     }
 
-    private static long http(HttpRequest request, HttpResponse response) {
+    private static long http(HttpRequest request, HttpResponse response, HistoryEstimateTiming timing) {
+        if (timing != null) timing.begin(Phase.REQUEST_BODY);
         var requestBody = request == null ? null : request.body();
+        if (timing != null) timing.begin(Phase.RESPONSE_BODY);
         var responseBody = response == null ? null : response.body();
+        if (timing != null) timing.begin(Phase.REQUEST_LENGTH);
         long requestBytes = requestBody == null ? 0L : Math.max(0, requestBody.length());
+        if (timing != null) timing.begin(Phase.RESPONSE_LENGTH);
         long responseBytes = responseBody == null ? 0L : Math.max(0, responseBody.length());
         return ownedBodies(requestBytes, responseBytes);
     }

@@ -255,8 +255,9 @@ final class SearchBulkHttpExecutor {
             BulkHttpTiming timing) {
         String firstProtocol = timing.recordResponse(response.getVersion());
         if (firstProtocol != null) {
-            Logger.logInfoPanelOnly("[" + destination.displayName() + "] Bulk POST response protocol: "
-                    + firstProtocol);
+            // This run-wide observation is independent of the operation that saw it first.
+            LogDelivery.ORIGINAL.run(() -> Logger.logInfoPanelOnly(
+                    "[" + destination.displayName() + "] Bulk POST response protocol: " + firstProtocol));
         }
         if (destination != ConfigState.SearchDestination.OPEN_SEARCH_AMAZON || !ExportRunContext.allowsRunMutation()) {
             return;

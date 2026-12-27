@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -35,8 +36,12 @@ public final class RetryQueue {
      *
      * @param document immutable prepared document
      * @param enqueuedAtMs timestamp supplied by this queue's millisecond clock
+     * @param diagnostics origin to restore when this write produces log events
      */
-    record QueuedDoc(PreparedExportDocument document, long enqueuedAtMs) {}
+    record QueuedDoc(PreparedExportDocument document, long enqueuedAtMs, LogDelivery diagnostics) {}
+
+    /** Dequeued under the coordinator's ownership lock; documents remain mutable for filtering. */
+    record DeliveryBatch(String indexName, List<PreparedExportDocument> documents, LogDelivery diagnostics) {}
 
     private final int maxSizePerIndex;
     private final ConcurrentHashMap<String, BlockingQueue<QueuedDoc>> queues = new ConcurrentHashMap<>();
@@ -83,7 +88,7 @@ public final class RetryQueue {
             return false;
         }
         BlockingQueue<QueuedDoc> q = queueFor(indexName);
-        if (q.offer(new QueuedDoc(document, currentTimeMillis.getAsLong()))) {
+        if (q.offer(new QueuedDoc(document, currentTimeMillis.getAsLong(), LogDelivery.ORIGINAL))) {
             return true;
         }
         releaseBytes(indexName, document);
@@ -99,6 +104,10 @@ public final class RetryQueue {
      * @return number of documents actually accepted (0 to documents.size())
      */
     public int offerAll(String indexName, List<PreparedExportDocument> documents) {
+        return offerAll(indexName, documents, LogDelivery.ORIGINAL);
+    }
+
+    int offerAll(String indexName, List<PreparedExportDocument> documents, LogDelivery diagnostics) {
         if (documents == null || documents.isEmpty()) {
             return 0;
         }
@@ -109,7 +118,7 @@ public final class RetryQueue {
             if (doc == null || !reserveBytes(indexName, doc.estimatedBulkBytes())) {
                 return added;
             }
-            if (!q.offer(new QueuedDoc(doc, now))) {
+            if (!q.offer(new QueuedDoc(doc, now, diagnostics))) {
                 releaseBytes(indexName, doc);
                 return added;
             }
@@ -130,7 +139,7 @@ public final class RetryQueue {
     }
 
     /**
-     * Removes documents until {@code maxSize} or {@code maxBytes} would be exceeded.
+     * Removes consecutive documents with the same diagnostic origin within both size limits.
      *
      * <p>Always accepts at least one document when the queue is non-empty, even when that document
      * alone exceeds {@code maxBytes}, so oversized singles can still drain. Uses
@@ -141,17 +150,27 @@ public final class RetryQueue {
      * @param maxSize maximum documents to dequeue; values {@code <= 0} yield an empty list
      * @param maxBytes maximum resolved NDJSON bytes for the batch; {@code <= 0} means docs-only
      * @return list of documents (may be empty, never null)
+     * @throws NullPointerException if the index name is null
      */
     public List<PreparedExportDocument> pollBatch(String indexName, int maxSize, long maxBytes) {
+        DeliveryBatch batch = pollForDelivery(Objects.requireNonNull(indexName), maxSize, maxBytes);
+        return batch == null ? List.of() : batch.documents();
+    }
+
+    /** A null selection chooses the oldest queue. Never mix unrelated origins in one response. */
+    DeliveryBatch pollForDelivery(String requestedIndex, int maxSize, long maxBytes) {
+        String indexName = requestedIndex == null ? oldestNonEmptyIndexName(false) : requestedIndex;
+        if (indexName == null) return null;
         BlockingQueue<QueuedDoc> q = queues.get(indexName);
         if (q == null || maxSize <= 0) {
-            return List.of();
+            return null;
         }
         List<PreparedExportDocument> batch = new ArrayList<>(Math.min(maxSize, Math.max(1, q.size())));
+        LogDelivery diagnostics = null;
         long bytes = 0L;
         while (batch.size() < maxSize) {
             QueuedDoc head = q.peek();
-            if (head == null) {
+            if (head == null || (diagnostics != null && !diagnostics.equals(head.diagnostics()))) {
                 break;
             }
             long docBytes = head.document().resolvedBulkBytes();
@@ -162,11 +181,12 @@ public final class RetryQueue {
             if (qd == null) {
                 break;
             }
+            diagnostics = qd.diagnostics();
             batch.add(qd.document());
             releaseBytes(indexName, qd.document());
             bytes += docBytes;
         }
-        return batch;
+        return batch.isEmpty() ? null : new DeliveryBatch(indexName, batch, diagnostics);
     }
 
     /**

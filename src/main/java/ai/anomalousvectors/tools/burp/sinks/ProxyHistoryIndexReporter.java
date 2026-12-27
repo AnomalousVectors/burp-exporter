@@ -13,6 +13,8 @@ import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import ai.anomalousvectors.tools.burp.utils.ScopeFilter;
 import ai.anomalousvectors.tools.burp.utils.concurrent.EdtMonitor;
+import ai.anomalousvectors.tools.burp.utils.concurrent.HistoryEstimateTiming;
+import ai.anomalousvectors.tools.burp.utils.concurrent.HistoryEstimateTiming.Phase;
 import ai.anomalousvectors.tools.burp.utils.concurrent.LazyScheduler;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotExportEngine;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotPacing;
@@ -195,6 +197,7 @@ public final class ProxyHistoryIndexReporter {
                 ? state.finalChunkTarget
                 : SnapshotBatchTuning.initialTarget();
         ExportStats.setCurrentProxyHistoryChunkTarget(chunkTarget);
+        HistoryEstimateTiming timing = HistoryEstimateTiming.forSlice(state.token);
         return SnapshotExportEngine.runStartupSlice(
                 state.token,
                 slice,
@@ -207,7 +210,7 @@ public final class ProxyHistoryIndexReporter {
                 trafficIndexName,
                 TrafficRouteBucket.INDEX_KEY,
                 SnapshotExportEngine.ItemPreparer.estimated(
-                        item -> estimateMemoryBytes(item, state.config, state.scopeCache),
+                        item -> estimateMemoryBytes(item, state.config, state.scopeCache, timing),
                         item -> {
                             Map<String, Object> doc =
                                     buildDocument(item, state.config, state.scopeCache, state.skippedScope);
@@ -349,7 +352,7 @@ public final class ProxyHistoryIndexReporter {
         if (request == null) {
             return null;
         }
-        if (rejectBeforeBuilding(request, state, scopeCache)) {
+        if (rejectBeforeBuilding(request, state, scopeCache, null)) {
             skippedScope.incrementAndGet();
             return null;
         }
@@ -366,16 +369,24 @@ public final class ProxyHistoryIndexReporter {
 
     /** Avoids payload access in the size estimator for rows that preparation will reject. */
     private static long estimateMemoryBytes(
-            ProxyHttpRequestResponse item, ConfigState.State state, SnapshotScopeCache scopeCache) {
-        if (item != null && rejectBeforeBuilding(item.finalRequest(), state, scopeCache)) {
-            return 0L;
+            ProxyHttpRequestResponse item, ConfigState.State state, SnapshotScopeCache scopeCache,
+            HistoryEstimateTiming timing) {
+        timing.begin(Phase.FIRST_REQUEST);
+        try {
+            if (item != null && rejectBeforeBuilding(item.finalRequest(), state, scopeCache, timing)) {
+                return 0L;
+            }
+            return SnapshotMemoryEstimate.proxy(item, timing);
+        } finally {
+            timing.finish();
         }
-        return SnapshotMemoryEstimate.proxy(item);
     }
 
     private static boolean rejectBeforeBuilding(
-            HttpRequest request, ConfigState.State state, SnapshotScopeCache scopeCache) {
+            HttpRequest request, ConfigState.State state, SnapshotScopeCache scopeCache,
+            HistoryEstimateTiming timing) {
         String url;
+        if (timing != null) timing.begin(Phase.URL);
         try {
             url = request == null ? null : HttpMessageDocSupport.normalizeBlank(request.url());
         } catch (RuntimeException ignored) {
@@ -383,6 +394,7 @@ public final class ProxyHistoryIndexReporter {
             return false;
         }
         // A readable original URL remains authoritative after parameter preparation as well.
+        if (timing != null) timing.begin(Phase.SCOPE);
         return url != null && !ScopeFilter.shouldExport(state, url, scopeCache.isInScope(url));
     }
 

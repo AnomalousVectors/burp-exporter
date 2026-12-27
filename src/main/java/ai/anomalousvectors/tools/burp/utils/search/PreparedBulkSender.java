@@ -277,6 +277,10 @@ public final class PreparedBulkSender {
                             + " liveBudget=" + e.liveBudget()
                             + " refits=" + postWaitRefits);
         } catch (IOException | RuntimeException e) {
+            if (ExportRunContext.isStale()) {
+                // A retired permit waiter has no destination outcome. Stop owns any retry.
+                return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.empty(), List.of());
+            }
             logPushFailure(indexName, e);
             // Teardown cancellation has no destination outcome. Preserve that distinction before
             // diagnostic redaction, rather than inferring cancellation from a later error string.

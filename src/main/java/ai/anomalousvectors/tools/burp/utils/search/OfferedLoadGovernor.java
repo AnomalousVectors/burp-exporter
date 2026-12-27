@@ -1,5 +1,6 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
@@ -19,8 +20,10 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
  * growth. Above eight MiB per second each increase requires fresh evidence. At a rate ceiling,
  * eligible payload successes can still earn windows for payload and flush recovery.</p>
  *
- * <p>Thread-safe. Waiting is cooperative: interruption, force-stop, or export Stop bypasses any
- * remaining governor delay so the existing Stop drain wall-clock cap remains authoritative.</p>
+ * <p>Thread-safe. A fully acknowledged payload outside pressure can wake writers waiting for
+ * a request slot. Every wakeup rechecks ownership, pacing, cooldown and available capacity.
+ * Interruption, force-stop or export Stop bypasses the remaining delay for the owning run
+ * so the existing Stop drain wall-clock cap remains authoritative.</p>
  */
 public final class OfferedLoadGovernor {
 
@@ -46,6 +49,17 @@ public final class OfferedLoadGovernor {
          * @param nanos positive nanoseconds requested by the governor
          */
         void park(long nanos);
+
+        /**
+         * Waits under the governor monitor so a release cannot race the start of the wait.
+         *
+         * @param monitor governor lock held by the caller
+         * @param nanos positive fallback timeout in nanoseconds
+         * @throws InterruptedException if interrupted while waiting
+         */
+        default void awaitSlot(Object monitor, long nanos) throws InterruptedException {
+            TimeUnit.NANOSECONDS.timedWait(monitor, nanos);
+        }
     }
 
     /**
@@ -162,9 +176,6 @@ public final class OfferedLoadGovernor {
     }
 
     static Permit acquire(long bytes) {
-        if (!ExportRunContext.allowsRunMutation()) {
-            return new Permit(shared, -1, 0L, 0L, 0L);
-        }
         return shared.acquirePermit(bytes);
     }
 
@@ -254,19 +265,40 @@ public final class OfferedLoadGovernor {
         PRODUCTION.resetState(PRODUCTION.nanoTime.getAsLong());
     }
 
+    /**
+     * Reserves a request slot or bypasses pacing during cooperative shutdown.
+     *
+     * @param bytes request body length
+     * @return a permit to close after the request attempt
+     * @throws CancellationException if the originating run loses ownership before admission
+     */
     Permit acquirePermit(long bytes) {
+        long requestEpoch;
+        synchronized (monitor) {
+            requestEpoch = epoch;
+        }
         long normalizedBytes = Math.max(1L, bytes);
         while (true) {
-            if (stopRequested.getAsBoolean() || Thread.currentThread().isInterrupted()) {
-                return new Permit(this, -1, 0L, 0L, 0L);
-            }
             long waitNanos;
             synchronized (monitor) {
+                if (requestEpoch != epoch || ExportRunContext.isStale()) {
+                    throw new CancellationException("Originating export run is no longer active");
+                }
+                if (stopRequested.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                    return new Permit(this, -1, 0L, 0L, 0L);
+                }
+                if (inFlight >= availableRequestLimit()) {
+                    try {
+                        waitStrategy.awaitSlot(monitor, MAX_PARK_SLICE_NANOS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    continue;
+                }
                 long now = nanoTime.getAsLong();
                 long pacingDelay = Math.max(0L, nextStartNanos - now);
                 long cooldownDelay = Math.max(0L, externalDelayNanos.getAsLong());
-                int slots = availableRequestLimit();
-                if (inFlight < slots && pacingDelay == 0L && cooldownDelay == 0L) {
+                if (pacingDelay == 0L && cooldownDelay == 0L) {
                     inFlight++;
                     long byteSpacing = saturatedMultiplyDivide(
                             normalizedBytes, TimeUnit.SECONDS.toNanos(1L), bytesPerSecond);
@@ -274,12 +306,7 @@ public final class OfferedLoadGovernor {
                     nextStartNanos = saturatedAdd(now, spacing);
                     return new Permit(this, Math.max(0L, bytes), epoch, growth.window(), now);
                 }
-                if (inFlight >= slots) {
-                    waitNanos = MAX_PARK_SLICE_NANOS;
-                } else {
-                    waitNanos = Math.max(pacingDelay, cooldownDelay);
-                    waitNanos = Math.min(MAX_PARK_SLICE_NANOS, Math.max(1L, waitNanos));
-                }
+                waitNanos = Math.min(MAX_PARK_SLICE_NANOS, Math.max(pacingDelay, cooldownDelay));
             }
             waitStrategy.park(waitNanos);
         }
@@ -394,8 +421,9 @@ public final class OfferedLoadGovernor {
             }
             if (permit.acknowledged && !pressureActive && !stopRequested.getAsBoolean()) {
                 growth.acknowledge(permit.window, permit.bodyBytes, nanoTime.getAsLong() - permit.admittedNanos);
+                // A failed transport can still be publishing backoff after its permit closes.
+                monitor.notifyAll();
             }
-            monitor.notifyAll();
         }
     }
 

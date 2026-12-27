@@ -1,9 +1,11 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -14,6 +16,7 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.Workers;
 import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
+import ai.anomalousvectors.tools.burp.utils.search.LogDelivery;
 import ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper;
 
 /**
@@ -23,21 +26,26 @@ import ai.anomalousvectors.tools.burp.utils.search.SearchClientWrapper;
  * by a single worker thread. Events are forwarded only when export is ready, the
  * {@code exporter} source is enabled, the corresponding exporter log level is selected, and at
  * least one sink is active. While Soft Outage or hard cooldown is active, enqueue and drain
- * pause so tiny exporter singles do not compete with payload recovery.</p>
+ * pause so log writes do not compete with payload recovery. The worker groups already
+ * queued events from the same run without waiting to fill a batch. Each event retains its
+ * own document, timestamp, producer thread and operation ID.</p>
  *
  * <p>Queued entries retain their originating run token. Late entries are discarded rather than
- * being rebound to a later run's destinations or accounting. Delivery is fire-and-forget:
- * failures are not logged back into the same stream to avoid
- * feedback loops. If the queue is full while healthy, the newest event is rejected (no
+ * being rebound to a later run's destinations or accounting. Each sink can receive the first
+ * diagnostic about its log write. Further recursive reports go only to eligible other sinks.
+ * If the queue is full while healthy, the newest event is rejected (no
  * drop-oldest churn during capacity pressure).</p>
  */
-public final class ExporterIndexLogForwarder implements Logger.LogListener {
+public final class ExporterIndexLogForwarder implements Logger.BufferedLogListener {
 
     private static final String SCHEMA_VERSION = "1";
     private static final String EVENT_TYPE = "log";
     private static final int QUEUE_CAPACITY = 1000;
+    private static final int BATCH_LIMIT = 32;
+    private static final int BATCH_TEXT_LIMIT = 32 * 1024;
 
-    private record PendingLog(ExportRunToken token, Map<String, Object> document) { }
+    private record PendingLog(ExportRunToken token, Map<String, Object> document,
+            int characters, LogDelivery delivery, CountDownLatch barrier) { }
 
     private final BlockingQueue<PendingLog> queue = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
@@ -88,7 +96,8 @@ public final class ExporterIndexLogForwarder implements Logger.LogListener {
         if (!RuntimeConfig.isExporterLogLevelEnabled(normalizeLevel(level))) {
             return;
         }
-        if (!RuntimeConfig.isAnySinkEnabled()) {
+        LogDelivery delivery = LogDelivery.capture();
+        if (!delivery.hasDestination()) {
             return;
         }
         // High-volume Amazon bulk lifecycle TRACE/INFO must never become exporter documents; that
@@ -112,8 +121,27 @@ public final class ExporterIndexLogForwarder implements Logger.LogListener {
         doc.put("meta", ExportMetaFields.meta(SCHEMA_VERSION));
 
         // Reject newest when full — avoid drop-oldest churn under pressure.
-        if (!queue.offer(new PendingLog(token, doc))) {
-            return;
+        queue.offer(new PendingLog(token, doc, message == null ? 0 : message.length(), delivery, null));
+    }
+
+    /**
+     * Waits on the Stop worker for the current FIFO prefix, including an in-flight write.
+     *
+     * <p>The marker shares the queue limit. Later events cannot extend the wait. Pressure,
+     * retirement or an exhausted deadline leave forwarding best-effort.</p>
+     *
+     * @param timeoutNanos total allowance for inserting and reaching the marker
+     * @throws InterruptedException if the Stop worker is interrupted
+     */
+    @Override
+    public void awaitPending(long timeoutNanos) throws InterruptedException {
+        if (timeoutNanos <= 0L || worker.isShutdown() || !RuntimeConfig.isExportReady()
+                || ExportAdmissionController.shouldPauseExporterNonFinal()) return;
+        long deadline = System.nanoTime() + timeoutNanos;
+        CountDownLatch barrier = new CountDownLatch(1);
+        var marker = new PendingLog(RuntimeConfig.currentExportRunToken(), Map.of(), 0, LogDelivery.capture(), barrier);
+        if (queue.offer(marker, timeoutNanos, TimeUnit.NANOSECONDS)) {
+            barrier.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
         }
     }
 
@@ -144,40 +172,17 @@ public final class ExporterIndexLogForwarder implements Logger.LogListener {
     private void drainLoop() {
         while (true) {
             try {
-                if (!RuntimeConfig.isExportRunning()) {
-                    queue.clear();
-                    TimeUnit.SECONDS.sleep(1);
-                    continue;
-                }
-                if (!RuntimeConfig.isExportReady()) {
-                    queue.clear();
-                    TimeUnit.SECONDS.sleep(1);
-                    continue;
-                }
-
-                if (!RuntimeConfig.isAnySinkEnabled()) {
-                    queue.clear();
-                    TimeUnit.SECONDS.sleep(1);
-                    continue;
-                }
-                if (!RuntimeConfig.isDataSourceEnabled(ai.anomalousvectors.tools.burp.utils.config.ConfigKeys.SRC_EXPORTER)) {
-                    queue.clear();
-                    TimeUnit.SECONDS.sleep(1);
-                    continue;
-                }
-                if (!RuntimeConfig.isAnyExporterLogLevelEnabled()) {
-                    queue.clear();
-                    TimeUnit.SECONDS.sleep(1);
-                    continue;
-                }
-                if (ExportAdmissionController.shouldPauseExporterNonFinal()) {
-                    TimeUnit.SECONDS.sleep(1);
-                    continue;
-                }
-
                 PendingLog pending = queue.poll(1, TimeUnit.SECONDS);
                 if (pending == null) continue;
-                ExportRunContext.run(pending.token(), () -> dispatch(pending.document()));
+                if (pending.barrier() != null) {
+                    pending.barrier().countDown();
+                    continue;
+                }
+                while (RuntimeConfig.isExportRunActive(pending.token())
+                        && ExportAdmissionController.shouldPauseExporterNonFinal()) {
+                    TimeUnit.SECONDS.sleep(1);
+                }
+                ExportRunContext.run(pending.token(), () -> dispatch(pending));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
@@ -187,16 +192,30 @@ public final class ExporterIndexLogForwarder implements Logger.LogListener {
         }
     }
 
-    private void dispatch(Map<String, Object> doc) {
+    private void dispatch(PendingLog first) {
         // Configuration may change while poll waits; the installed context still owns the entry.
-        if (!RuntimeConfig.isExportReady() || !RuntimeConfig.isAnySinkEnabled()
+        if (!RuntimeConfig.isExportReady() || !first.delivery().hasDestination()
                 || !RuntimeConfig.isDataSourceEnabled(
                         ai.anomalousvectors.tools.burp.utils.config.ConfigKeys.SRC_EXPORTER)) return;
-        if (!RuntimeConfig.isExporterLogLevelEnabled(normalizeLevel(eventLevel(doc)))) return;
-
-        String baseUrl = RuntimeConfig.searchBaseUrl();
-        SearchClientWrapper.pushDocument(
-                baseUrl, RuntimeConfig.indexNameForKey("exporter"), "exporter", doc);
+        var documents = new ArrayList<Map<String, Object>>(BATCH_LIMIT);
+        PendingLog pending = first;
+        int characters = 0;
+        for (int count = 0; count < BATCH_LIMIT; count++) {
+            if (RuntimeConfig.isExporterLogLevelEnabled(normalizeLevel(eventLevel(pending.document())))) {
+                documents.add(pending.document());
+                characters += pending.characters();
+            }
+            if (count + 1 == BATCH_LIMIT || characters >= BATCH_TEXT_LIMIT) break;
+            // Only this worker removes events during export. Leave the next run, a Stop
+            // marker or an unusually large message at the head for its own dispatch.
+            PendingLog next = queue.peek();
+            if (next == null || next.barrier() != null || !first.token().equals(next.token())
+                    || !first.delivery().equals(next.delivery())
+                    || next.characters() > BATCH_TEXT_LIMIT - characters) break;
+            pending = queue.poll();
+            if (pending == null) break;
+        }
+        if (!documents.isEmpty()) SearchClientWrapper.pushExporterLogs(documents, first.delivery());
     }
 
     private static String eventLevel(Map<String, Object> doc) {

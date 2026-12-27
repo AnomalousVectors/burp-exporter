@@ -8,6 +8,8 @@ import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
 
+import ai.anomalousvectors.tools.burp.utils.concurrent.HistoryEstimateTiming;
+import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
@@ -33,7 +35,9 @@ class SnapshotMemoryEstimateTest {
         when(proxy.response()).thenReturn(response);
 
         assertThat(SnapshotMemoryEstimate.exchange(exchange)).isEqualTo(65_536L + 1_600L);
-        assertThat(SnapshotMemoryEstimate.proxy(proxy)).isEqualTo(SnapshotMemoryEstimate.exchange(exchange));
+        var timing = HistoryEstimateTiming.forSlice(RuntimeConfig.currentExportRunToken());
+        assertThat(SnapshotMemoryEstimate.proxy(proxy, timing)).isEqualTo(SnapshotMemoryEstimate.exchange(exchange));
+        timing.finish();
         verify(body, never()).getBytes();
         verify(request, never()).toByteArray();
         verify(response, never()).toByteArray();

@@ -24,9 +24,11 @@ public final class HeldExporterWrite implements AutoCloseable {
     private final CountDownLatch logReceived = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
     private final List<JsonNode> snapshots = new CopyOnWriteArrayList<>();
+    private final List<List<String>> logBatches = new CopyOnWriteArrayList<>();
     private final AtomicReference<Exception> failure = new AtomicReference<>();
     private final boolean logSucceeds;
     private final boolean recoverLogOnRetry;
+    private final String rejectionType;
     private final String heldEventType;
     private final AtomicInteger logRequests = new AtomicInteger();
 
@@ -46,7 +48,18 @@ public final class HeldExporterWrite implements AutoCloseable {
      * @throws IOException if the listener cannot be created
      */
     public HeldExporterWrite(boolean logSucceeds, boolean recoverLogOnRetry) throws IOException {
-        this(logSucceeds, recoverLogOnRetry, "exporter", "log");
+        this(logSucceeds, recoverLogOnRetry, "exporter", "log", "fixture_rejection");
+    }
+
+    /**
+     * Rejects a log with a permanent mapping error, optionally accepting later diagnostics.
+     *
+     * @param recover whether to accept requests after the first rejection
+     * @return a loopback fixture owned by the caller
+     * @throws IOException if the listener cannot be created
+     */
+    public static HeldExporterWrite mappingFailure(boolean recover) throws IOException {
+        return new HeldExporterWrite(false, recover, "exporter", "log", "mapper_parsing_exception");
     }
 
     /**
@@ -56,13 +69,14 @@ public final class HeldExporterWrite implements AutoCloseable {
      * @throws IOException if the listener cannot be created
      */
     public HeldExporterWrite(String indexKey, String eventType) throws IOException {
-        this(true, false, indexKey, eventType);
+        this(true, false, indexKey, eventType, "fixture_rejection");
     }
 
     private HeldExporterWrite(boolean logSucceeds, boolean recoverLogOnRetry,
-            String indexKey, String eventType) throws IOException {
+            String indexKey, String eventType, String rejectionType) throws IOException {
         this.logSucceeds = logSucceeds;
         this.recoverLogOnRetry = recoverLogOnRetry;
+        this.rejectionType = rejectionType;
         this.heldEventType = eventType;
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(workers);
@@ -94,6 +108,11 @@ public final class HeldExporterWrite implements AutoCloseable {
         return List.copyOf(snapshots);
     }
 
+    /** Returns the log summaries grouped in observed request order. */
+    public List<List<String>> logBatches() {
+        return List.copyOf(logBatches);
+    }
+
     /** Returns an asynchronous fixture failure, or null when no failure was observed. */
     public Exception failure() {
         return failure.get();
@@ -102,10 +121,16 @@ public final class HeldExporterWrite implements AutoCloseable {
     private void respond(HttpExchange exchange) {
         try {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            JsonNode document = JsonMapper.builderWithJackson2Defaults().build()
-                    .readTree(body.lines().skip(1L).findFirst().orElseThrow());
+            JsonMapper mapper = JsonMapper.builderWithJackson2Defaults().build();
+            List<String> lines = body.lines().toList();
+            JsonNode document = mapper.readTree(lines.get(1));
             boolean log = heldEventType.equals(document.path("event").path("type").asString());
             if (log) {
+                List<String> summaries = new java.util.ArrayList<>();
+                for (int i = 1; i < lines.size(); i += 2) {
+                    summaries.add(mapper.readTree(lines.get(i)).path("event").path("summary").asString(""));
+                }
+                logBatches.add(List.copyOf(summaries));
                 logReceived.countDown();
                 if (!release.await(10L, TimeUnit.SECONDS)) {
                     throw new IllegalStateException("Held log was not released");
@@ -115,10 +140,12 @@ public final class HeldExporterWrite implements AutoCloseable {
             }
             int logAttempt = log ? logRequests.incrementAndGet() : 0;
             int status = log && !logSucceeds && !(recoverLogOnRetry && logAttempt > 1) ? 400 : 201;
-            byte[] response = ("{\"items\":[{\"index\":{\"status\":" + status
+            String item = "{\"index\":{\"status\":" + status
                     + (status == 201 ? ",\"result\":\"created\""
-                            : ",\"error\":{\"type\":\"fixture_rejection\"}")
-                    + "}}]}").getBytes(StandardCharsets.UTF_8);
+                            : ",\"error\":{\"type\":\"" + rejectionType + "\"}")
+                    + "}}";
+            byte[] response = ("{\"items\":[" + String.join(",",
+                    java.util.Collections.nCopies(lines.size() / 2, item)) + "]}").getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, response.length);
             try (var output = exchange.getResponseBody()) {
                 output.write(response);

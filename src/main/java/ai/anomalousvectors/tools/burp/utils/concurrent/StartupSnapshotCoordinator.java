@@ -407,7 +407,12 @@ public final class StartupSnapshotCoordinator {
      * The DEBUG summary includes cumulative worker times for this slice's bulk permit waits
      * and HTTP calls when present. Engine turns also report serialized estimation and memory
      * admission, summed worker preparation and fitting, queue timeouts, final chunk size
-     * and time spent draining outstanding deliveries.
+     * and time spent draining outstanding deliveries. Proxy History breaks down its
+     * estimate time by accessor; those times are already included in {@code estimateMs}.
+     * An expired estimate covers a slot that missed admission and will be estimated first
+     * on continuation. Partial queue waits are split by outstanding flush ownership;
+     * {@code noFlushTimeoutMs} counts only the portion without a flush in polls that
+     * timed out. Other sources and destination pacing can still be active during that time.
      * These overlapping durations do not affect scheduling.</p>
      *
      * @param lane startup source lane

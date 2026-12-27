@@ -150,7 +150,8 @@ public final class IndexingRetryCoordinator {
     private record DrainInFlight(
             String indexName,
             String indexKey,
-            List<PreparedExportDocument> documents) {
+            List<PreparedExportDocument> documents,
+            LogDelivery diagnostics) {
     }
 
     /** Stop-local scheduling never retains payloads or delays another index's first attempt. */
@@ -231,28 +232,66 @@ public final class IndexingRetryCoordinator {
                 () -> pushAcceptedDocument(baseUrl, document, ownership));
     }
 
+    /** Checks the original admission again after Files, before either kind of one-shot write. */
+    private boolean canPushAccepted(RetryOwnership ownership, List<PreparedExportDocument> documents) {
+        if (!ExportRunContext.allowsRunMutation() || !isRetryOwnershipCurrent(ownership)) {
+            return false;
+        }
+        String indexKey = documents.getFirst().indexKey();
+        if ((!RuntimeConfig.isExportReady() && !RuntimeConfig.isExportStopping())
+                || !RuntimeConfig.isSearchExportEnabled()) {
+            recordCurrentPermanentDrops(indexKey, documents, "search destination not ready");
+            return false;
+        }
+        if (!canContinueSingleDelivery()) {
+            recordCurrentPermanentDrops(indexKey, documents, "export stopped before initial push");
+            return false;
+        }
+        ensureDrainThreadStarted();
+        return true;
+    }
+
+    /** Log events share a request, but never train payload growth or earn extra inline attempts. */
+    void pushAcceptedLogBatch(String baseUrl, List<PreparedExportDocument> documents) {
+        RetryOwnership ownership = captureRetryOwnership();
+        if (!canPushAccepted(ownership, documents)) return;
+        PreparedExportDocument first = documents.getFirst();
+        String indexKey = first.indexKey();
+        if (isAuthorizationRecoveryPaused()) {
+            ExportStats.recordFailure(indexKey, documents.size());
+            ExportStats.recordLastError(indexKey, "Authorization recovery paused");
+            queueAcceptedRetry(ownership, first, documents);
+            return;
+        }
+        String activeBaseUrl = resolveBaseUrlForOperation(baseUrl);
+        var result = pushOnceWithCompleteOutcomes(activeBaseUrl, first.indexName(), documents);
+        if (!ExportRunContext.allowsRunMutation() || !isRetryOwnershipCurrent(ownership)) return;
+        ExportStats.recordBulkBreakdown(indexKey, result.breakdown());
+        if (result.successCount() > 0) {
+            consecutiveFailures.set(0);
+            ExportStats.recordDatabaseSuccess();
+            long bytes = 0L;
+            for (var document : documents) bytes += document.estimatedBulkBytes();
+            for (var failure : result.failedItems) bytes -= documents.get(failure.index()).estimatedBulkBytes();
+            for (int noop : result.noopIndexes) bytes -= documents.get(noop).estimatedBulkBytes();
+            ExportStats.recordExportedBytes(indexKey, bytes);
+        }
+        if (result.breakdown().failed() > 0) {
+            ExportStats.recordLastError(indexKey, result.failedItems.getFirst().reason());
+            handleAcceptedFailures(ownership, activeBaseUrl, documents, result.failedItems, result.successCount());
+        }
+    }
+
     /** Finishes one admitted initial attempt before its facade releases delivery ownership. */
     private SearchClientWrapper.SingleDocPushResult pushAcceptedDocument(
             String baseUrl, PreparedExportDocument document, RetryOwnership ownership) {
-        if (!ExportRunContext.allowsRunMutation() || !isRetryOwnershipCurrent(ownership)) {
+        if (!canPushAccepted(ownership, List.of(document))) {
             return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
         }
-        if ((!RuntimeConfig.isExportReady() && !RuntimeConfig.isExportStopping())
-                || !RuntimeConfig.isSearchExportEnabled()) {
-            recordCurrentPermanentDrops(
-                    document.indexKey(), List.of(document), "search destination not ready");
-            return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
-        }
-        if (!canContinueSingleDelivery()) {
-            recordCurrentPermanentDrops(
-                    document.indexKey(), List.of(document), "export stopped before initial push");
-            return new SearchClientWrapper.SingleDocPushResult(false, BulkOutcomeBreakdown.empty(), null);
-        }
-        ensureDrainThreadStarted();
         if (isAuthorizationRecoveryPaused()) {
             SingleDocOutcomeRecorder.record(
                     document.indexKey(), false, true, "Authorization recovery paused");
-            queueAcceptedSingleRetry(ownership, document, List.of(document));
+            queueAcceptedRetry(ownership, document, List.of(document));
             return new SearchClientWrapper.SingleDocPushResult(
                     false,
                     BulkOutcomeBreakdown.empty(),
@@ -277,29 +316,35 @@ public final class IndexingRetryCoordinator {
         if (result.breakdown().failed() == 0) return result;
         SingleDocOutcomeRecorder.record(
                 document.indexKey(), false, true, result.failureDetail());
-        ExportStats.recordDatabaseFailure();
+        handleAcceptedFailures(ownership, activeBaseUrl, List.of(document), result.failedItems, 0);
+        return result;
+    }
+
+    private void handleAcceptedFailures(RetryOwnership ownership, String activeBaseUrl,
+            List<PreparedExportDocument> documents, List<SearchClientWrapper.FailedItem> failures, int successes) {
+        if (successes == 0) ExportStats.recordDatabaseFailure();
+        PreparedExportDocument document = documents.getFirst();
         List<PreparedExportDocument> retry = filterCurrentFailures(ownership,
-                List.of(document), result.failedItems, 0, document.indexName(), document.indexKey());
-        if (retry.isEmpty()) return result;
+                documents, failures, successes, document.indexName(), document.indexKey());
+        if (retry.isEmpty()) return;
         if (RuntimeConfig.isExportRunning()) {
             if (BulkRateLimitBackoff.isCoolingDown()) {
                 enterSoftCapacityOutageFromBulk();
-            } else {
+            } else if (successes == 0) {
                 int fails = consecutiveFailures.incrementAndGet();
                 if (maybeEnterOutageMode(activeBaseUrl, fails)) {
                     recordCurrentPermanentDrops(
                             document.indexKey(), retry, "search destination auto-disabled");
-                    return result;
+                    return;
                 }
             }
         }
 
-        queueAcceptedSingleRetry(ownership, document, retry);
-        return result;
+        queueAcceptedRetry(ownership, document, retry);
     }
 
-    /** Applies the same remaining-budget and ownership checks to both single-document retry paths. */
-    private void queueAcceptedSingleRetry(RetryOwnership ownership,
+    /** Applies the same remaining-budget and ownership checks to singles and grouped log events. */
+    private void queueAcceptedRetry(RetryOwnership ownership,
             PreparedExportDocument document, List<PreparedExportDocument> retry) {
         if (!ExportRunContext.allowsRunMutation() || !isRetryOwnershipCurrent(ownership)) return;
         boolean deliveryAllowed = canContinueSingleDelivery();
@@ -664,8 +709,9 @@ public final class IndexingRetryCoordinator {
      *
      * <p>Call after {@link #stopDrainThread()} so this method owns the queue without racing the
      * background drain. Bypasses {@link RuntimeConfig#isExportReady()} because Stop has already
-     * cleared the running flag. Honors {@code timeoutMs} as a wall-clock budget (including any
-     * rate-limit cooldown waits). Remaining documents are left queued for
+     * cleared the running flag. The background worker returns unresolved operations from its
+     * last accepted batch to the same queue before it exits. Honors {@code timeoutMs} as a
+     * wall-clock budget including cooldown waits. Remaining documents are left queued for
      * {@link #clearPendingWork()} to discard and warn about.</p>
      *
      * <p>Repeated transient failures back off per index within the same deadline. First attempts
@@ -753,12 +799,19 @@ public final class IndexingRetryCoordinator {
             List<PreparedExportDocument> batch = polled.documents();
             attempted += batch.size();
             String indexKey = batch.get(0).indexKey();
-            noteRetryDrainPush(indexKey, indexName, batch.size());
-            SearchClientWrapper.BulkResult result =
-                    SearchClientWrapper.doPushPreparedBulkWithDetails(baseUrl, indexName, batch);
-            if (!isRetryOwnershipCurrent(ownership)) break;
-            FailurePartition partition = partitionFailures(batch, result.failedItems, result.successCount());
-            int requeued = completeRetryBatch(ownership, polled, partition);
+            int requeued;
+            var scope = polled.diagnostics().install();
+            try (scope) {
+                noteRetryDrainPush(indexKey, indexName, batch.size());
+                var result = pushOnceWithCompleteOutcomes(baseUrl, indexName, batch);
+                requeued = settleStopRetry(ownership, polled, result);
+                if (requeued >= 0) {
+                    recovered += result.successCount();
+                    if (result.successCount() == 0) {
+                        logRetryDrainFailure(indexKey, indexName, batch.size(), requeued, result);
+                    }
+                }
+            }
             if (requeued < 0) break;
             if (requeued == 0) {
                 retryDelays.remove(indexName);
@@ -769,25 +822,6 @@ public final class IndexingRetryCoordinator {
                 retryDelays.put(indexName, new StopRetryDelay(failures,
                         System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMs)));
             }
-            int sent = result.successCount();
-            if (sent > 0) {
-                recovered += sent;
-                if (sent == batch.size()) {
-                    noteFullPayloadBulkSuccess(indexKey, result.maxSuccessfulRequestBytes());
-                } else {
-                    BulkByteBudget.recordFailure();
-                }
-                recordRetryRecovery(indexKey, batch, result);
-                logRetryRecovery(indexKey, indexName, batch.size(), requeued, result);
-                // Successes only: failures were already counted when first queued.
-                ExportStats.recordRetryDrainBulkSuccess(indexKey, result.breakdown());
-                ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
-                ExportStats.recordDatabaseSuccess();
-                if (sent == batch.size() && queue.size(indexName) == 0) {
-                    ExportStats.clearLastError(indexKey);
-                }
-            }
-            if (sent == 0) logRetryDrainFailure(indexKey, indexName, batch.size(), requeued, result);
         }
         if (!isRetryOwnershipCurrent(ownership)) {
             return new StopDrainResult(attempted, recovered, 0);
@@ -802,6 +836,52 @@ public final class IndexingRetryCoordinator {
                         : "")
                 + ".");
         return new StopDrainResult(attempted, recovered, remaining);
+    }
+
+    private static SearchClientWrapper.BulkResult pushOnceWithCompleteOutcomes(
+            String baseUrl, String indexName, List<PreparedExportDocument> documents) {
+        var result = SearchClientWrapper.doPushPreparedBulkWithDetails(baseUrl, indexName, documents);
+        // Stop can cancel a later part of a split request. Without a complete set of outcomes
+        // the partitioner retries all original IDs, so crediting a prefix would count it twice.
+        if (result.successCount() + result.breakdown().failed() != documents.size()) {
+            return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.empty(), List.of());
+        }
+        return result;
+    }
+
+    /** Settles one accepted batch for either Stop owner. A retired owner returns {@code -1}. */
+    private int settleStopRetry(RetryOwnership ownership, DrainInFlight inFlight,
+            SearchClientWrapper.BulkResult result) {
+        if (!isRetryOwnershipCurrent(ownership)) return -1;
+        List<PreparedExportDocument> batch = inFlight.documents();
+        int sent = result.successCount();
+        FailurePartition partition = partitionFailures(batch, result.failedItems, sent);
+        int requeued = completeRetryBatch(ownership, inFlight, partition);
+        if (requeued < 0 || sent == 0) return requeued;
+        if (!isRetryOwnershipCurrent(ownership)) return -1;
+        recordSettledRecovery(inFlight, result, requeued);
+        return requeued;
+    }
+
+    private void recordSettledRecovery(DrainInFlight inFlight, SearchClientWrapper.BulkResult result, int requeued) {
+        List<PreparedExportDocument> batch = inFlight.documents();
+        int sent = result.successCount();
+        String indexKey = inFlight.indexKey();
+        String indexName = inFlight.indexName();
+        if (sent == batch.size()) {
+            noteFullPayloadBulkSuccess(indexKey, result.maxSuccessfulRequestBytes());
+        } else {
+            BulkByteBudget.recordFailure();
+        }
+        recordRetryRecovery(indexKey, batch, result);
+        logRetryRecovery(indexKey, indexName, batch.size(), requeued, result);
+        // Successes only: failures were already counted when first queued.
+        ExportStats.recordRetryDrainBulkSuccess(indexKey, result.breakdown());
+        ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
+        ExportStats.recordDatabaseSuccess();
+        if (sent == batch.size() && queue.size(indexName) == 0) {
+            ExportStats.clearLastError(indexKey);
+        }
     }
 
     /** Polls only cancellation/ownership state while keeping failed work in the existing queue. */
@@ -1620,72 +1700,60 @@ public final class IndexingRetryCoordinator {
             maybeLogDestinationChange(baseUrl);
 
             for (String indexKey : fairDrainIndexKeys()) {
+                if (!RuntimeConfig.isExportRunActive(token)) return;
                 String indexName = indexNameFromKey(indexKey);
                 int batchSize = BatchSizeController.getInstance().getCurrentBatchSize();
                 // Cap retry bulks by the live byte budget so Hosted Soft Outage recovery cannot
                 // reassemble dozens of large traffic docs into a multi-MiB HTTP body.
                 DrainInFlight inFlight = takeRetryBatch(ownership, indexName, batchSize);
-                if (inFlight == null) continue;
-                List<PreparedExportDocument> batch = inFlight.documents();
-                noteRetryDrainPush(indexKey, indexName, batch.size());
-                SearchClientWrapper.BulkResult result =
-                        SearchClientWrapper.doPushPreparedBulkWithDetails(baseUrl, indexName, batch);
-                if (!RuntimeConfig.isExportRunActive(token)
-                        || !isRetryOwnershipCurrent(ownership)) {
-                    return;
-                }
-                noteAuthorizationFailureFromResult(baseUrl, result);
-                if (authorizationRecoveryPaused.get()) {
-                    if (!completeRetryBatch(ownership, inFlight, batch)) return;
-                    continue;
-                }
-                int sent = result.successCount();
-                FailurePartition partition = partitionFailures(batch, result.failedItems, sent);
-                int requeued = completeRetryBatch(ownership, inFlight, partition);
-                if (requeued < 0) return;
-                if (isOnlyDocumentTooLargeOutcome(batch, result)) {
-                    if (sent > 0) {
-                        BatchSizeController.getInstance().recordSuccess(sent);
-                        BulkByteBudget.recordFailure();
-                        recordRetryRecovery(indexKey, batch, result);
-                        logRetryRecovery(indexKey, indexName, batch.size(), requeued, result);
-                        ExportStats.recordRetryDrainBulkSuccess(indexKey, result.breakdown());
-                        ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
-                        ExportStats.recordDatabaseSuccess();
-                    }
-                    continue;
-                }
-                if (sent == batch.size()) {
-                    BatchSizeController.getInstance().recordSuccess(sent);
-                    noteFullPayloadBulkSuccess(indexKey, result.maxSuccessfulRequestBytes());
-                    recordRetryRecovery(indexKey, batch, result);
-                    logRetryRecovery(indexKey, indexName, batch.size(), requeued, result);
-                    // Successes only: failures were already counted when first queued.
-                    ExportStats.recordRetryDrainBulkSuccess(indexKey, result.breakdown());
-                    ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
-                    ExportStats.recordDatabaseSuccess();
-                    if (queue.size(indexName) == 0) {
-                        ExportStats.clearLastError(indexKey);
-                    }
-                } else if (sent > 0) {
-                    BatchSizeController.getInstance().recordPartialSuccess(sent, batch.size());
-                    BulkByteBudget.recordFailure();
-                    recordRetryRecovery(indexKey, batch, result);
-                    logRetryRecovery(indexKey, indexName, batch.size(), requeued, result);
-                    // Do not recordBulkBreakdown here — that would re-count still-failed items.
-                    ExportStats.recordRetryDrainBulkSuccess(indexKey, result.breakdown());
-                    ExportStats.recordExportedBytes(indexKey, estimateSuccessfulBytes(batch, result.breakdown().exportedCount()));
-                    ExportStats.recordDatabaseSuccess();
-                } else {
-                    if (!SearchPushCancellation.shouldSuppressFailureAccounting()) {
-                        BatchSizeController.getInstance().recordFailure(batch.size());
-                        BulkByteBudget.recordFailure();
-                        ExportStats.recordDatabaseFailure();
-                    }
-                    logRetryDrainFailure(indexKey, indexName, batch.size(), requeued, result);
-                }
+                if (inFlight != null && !drainActiveBatch(ownership, inFlight, baseUrl)) return;
             }
         }
+    }
+
+    /** Returns false when the background worker has lost ownership or handed off to Stop. */
+    private boolean drainActiveBatch(RetryOwnership ownership, DrainInFlight inFlight, String baseUrl) {
+        var scope = inFlight.diagnostics().install();
+        try (scope) {
+            return pushAndSettleActiveBatch(ownership, inFlight, baseUrl);
+        }
+    }
+
+    private boolean pushAndSettleActiveBatch(RetryOwnership ownership, DrainInFlight inFlight, String baseUrl) {
+        ExportRunToken token = ownership.token();
+        String indexName = inFlight.indexName();
+        String indexKey = inFlight.indexKey();
+        List<PreparedExportDocument> batch = inFlight.documents();
+        noteRetryDrainPush(indexKey, indexName, batch.size());
+        var result = pushOnceWithCompleteOutcomes(baseUrl, indexName, batch);
+        if (!RuntimeConfig.isExportRunActive(token)) {
+            // Stop joins this worker before draining the queue. Leaving this batch published
+            // would prevent every subsequent dequeue, even on other indexes.
+            ExportRunContext.callForDrain(token, () -> settleStopRetry(ownership, inFlight, result));
+            return false;
+        }
+        if (!isRetryOwnershipCurrent(ownership)) return false;
+        noteAuthorizationFailureFromResult(baseUrl, result);
+        if (authorizationRecoveryPaused.get()) return completeRetryBatch(ownership, inFlight, batch);
+        int sent = result.successCount();
+        FailurePartition partition = partitionFailures(batch, result.failedItems, sent);
+        int requeued = completeRetryBatch(ownership, inFlight, partition);
+        if (requeued < 0) return false;
+        boolean onlyTooLarge = isOnlyDocumentTooLargeOutcome(batch, result);
+        if (sent == 0) {
+            if (onlyTooLarge) return true;
+            if (!SearchPushCancellation.shouldSuppressFailureAccounting()) {
+                BatchSizeController.getInstance().recordFailure(batch.size());
+                BulkByteBudget.recordFailure();
+                ExportStats.recordDatabaseFailure();
+            }
+            logRetryDrainFailure(indexKey, indexName, batch.size(), requeued, result);
+            return true;
+        }
+        if (sent == batch.size() || onlyTooLarge) BatchSizeController.getInstance().recordSuccess(sent);
+        else BatchSizeController.getInstance().recordPartialSuccess(sent, batch.size());
+        recordSettledRecovery(inFlight, result, requeued);
+        return true;
     }
 
     /**
@@ -2255,7 +2323,9 @@ public final class IndexingRetryCoordinator {
             if (!ownsRetryAdmission(ownership)
                     || (completed != null && !drainInFlight.compareAndSet(completed, null))) return -1;
             documents.removeIf(document -> !isRetrySourceSelected(document));
-            added = queue.offerAll(indexName, documents);
+            LogDelivery diagnostics = completed != null ? completed.diagnostics()
+                    : "exporter".equals(indexKey) ? LogDelivery.capture() : LogDelivery.ORIGINAL;
+            added = queue.offerAll(indexName, documents, diagnostics);
             if (partition != null) accountFailurePartition(partition, indexKey);
         }
         if (!isRetryOwnershipCurrent(ownership)) return added;
@@ -2274,21 +2344,14 @@ public final class IndexingRetryCoordinator {
         synchronized (retryOwnershipLock) {
             if (!ownsRetryAdmission(ownership) || drainInFlight.get() != null) return null;
             while (ownsRetryAdmission(ownership)) {
-                String batchIndex = indexName;
-                List<PreparedExportDocument> documents;
-                if (batchIndex == null) {
-                    RetryQueue.PolledBatch polled = queue.pollNextBatch(maxSize, BulkByteBudget.currentMaxBytes());
-                    if (polled == null) return null;
-                    batchIndex = polled.indexName();
-                    documents = new ArrayList<>(polled.documents());
-                } else {
-                    documents = queue.pollBatch(batchIndex, maxSize, BulkByteBudget.currentMaxBytes());
-                }
-                if (documents.isEmpty()) return null;
+                var polled = queue.pollForDelivery(indexName, maxSize, BulkByteBudget.currentMaxBytes());
+                if (polled == null) return null;
+                List<PreparedExportDocument> documents = polled.documents();
                 documents.removeIf(document -> !isRetrySourceSelected(document));
                 // A disabled-only batch must not hide later selected work or another index.
                 if (documents.isEmpty()) continue;
-                DrainInFlight batch = new DrainInFlight(batchIndex, documents.get(0).indexKey(), documents);
+                DrainInFlight batch = new DrainInFlight(
+                        polled.indexName(), documents.getFirst().indexKey(), documents, polled.diagnostics());
                 drainInFlight.set(batch);
                 return batch;
             }

@@ -337,6 +337,28 @@ class IndexingRetryCoordinatorRunOwnershipTest {
     }
 
     @Test
+    void canceledSplitRetryDoesNotCreditAResultThatCannotBeAttributed() {
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            var batch = List.of(document("first"), document("second"));
+            fixture.queue().offerAll(INDEX, batch);
+            ExportStats.recordFailure("traffic", batch.size());
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(URL, INDEX, batch))
+                    .thenAnswer(invocation -> {
+                        RuntimeConfig.requestExportStopForceAbort();
+                        return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 1), List.of());
+                    });
+
+            assertThat(fixture.coordinator.drainPendingRetriesDuringShutdown(1_000))
+                    .isEqualTo(new IndexingRetryCoordinator.StopDrainResult(2, 0, 2));
+            assertThat(fixture.queue().snapshotDocuments(INDEX)).containsExactlyElementsOf(batch);
+            assertThat(ExportStats.getRecoveredFailureCount("traffic")).isZero();
+            assertThat(ExportStats.getExportedCount("traffic")).isZero();
+        }
+    }
+
+    @Test
     void stopRecoveryBeforeFinalDiscardPreservesThePreparedOperation() {
         try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
             RuntimeConfig.setExportStopping(true);
@@ -356,6 +378,37 @@ class IndexingRetryCoordinatorRunOwnershipTest {
             assertThat(result.remaining()).isZero();
             assertThat(fixture.queue().totalBytesEstimate()).isZero();
             assertThat(Reflect.get(fixture.coordinator, "drainInFlight", AtomicReference.class).get()).isNull();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void stopHandoffSettlesOnlyTheOriginalRunsRetryRemainder(boolean restart) {
+        try (Fixture fixture = new Fixture()) {
+            var batch = List.of(document("acknowledged"), document("permanent"), document("retry"));
+            fixture.queue().offerAll(INDEX, batch);
+            ExportStats.recordFailure("traffic", batch.size());
+            Object ownership = Reflect.call(fixture.coordinator, "captureRetryOwnership");
+            Object pending = Reflect.call(fixture.coordinator, "takeRetryBatch", ownership, INDEX, 10);
+            var outcome = new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 3), List.of(
+                    new SearchClientWrapper.FailedItem(1, "mapper_parsing_exception", "invalid"),
+                    new SearchClientWrapper.FailedItem(2, "unavailable_shards_exception", "retry")));
+            var fresh = document("replacement");
+            if (restart) {
+                fixture.discard(true);
+                ExportStats.resetForTests();
+                fixture.queue().offer(INDEX, fresh);
+            } else {
+                RuntimeConfig.setExportStopping(true);
+                RuntimeConfig.setExportRunning(false);
+            }
+            Supplier<Object> settle = () -> ExportRunContext.callForDrain(fixture.token,
+                    () -> Reflect.call(fixture.coordinator, "settleStopRetry", ownership, pending, outcome));
+            assertThat(settle.get()).isEqualTo(restart ? -1 : 1);
+            assertThat(settle.get()).isEqualTo(-1);
+            assertThat(fixture.queue().snapshotDocuments(INDEX)).containsExactly(restart ? fresh : batch.get(2));
+            assertThat(ExportStats.getRecoveredFailureCount("traffic")).isEqualTo(restart ? 0 : 1);
+            assertThat(ExportStats.getPermanentDrops("traffic")).isEqualTo(restart ? 0 : 1);
         }
     }
 

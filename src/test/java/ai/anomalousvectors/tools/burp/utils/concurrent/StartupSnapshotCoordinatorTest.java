@@ -370,11 +370,19 @@ class StartupSnapshotCoordinatorTest {
         try {
             BulkHttpTiming.runStep(token, () -> {
                 var slice = BulkHttpTiming.sliceTiming(token);
-                slice.admission(2_600_000L, 3_600_000L);
-                slice.admission(1_600_000L, 1_600_000L);
+                slice.admission(0, 2_600_000L, 3_600_000L, false);
+                slice.admission(1, 1_600_000L, 1_600_000L, true);
                 slice.prepared(8_000_000L);
                 slice.prepared(6_000_000L);
-                slice.partialPoll();
+                slice.beginPartialPoll();
+                slice.partialWait(3_000_000L, false);
+                slice.beginPartialPoll();
+                slice.partialWait(60_000_000L, true);
+                slice.partialWait(40_000_000L, false);
+                slice.partialTimeout(false);
+                slice.beginPartialPoll();
+                slice.partialWait(100_000_000L, true);
+                slice.partialTimeout(true);
                 slice.finalChunk(1);
                 slice.completedFlushPoll(true);
                 slice.completedFlushPoll(false);
@@ -400,8 +408,10 @@ class StartupSnapshotCoordinatorTest {
                         .contains("permits=2 permitWaitMs=3 httpRequests=2 httpBytes=300 httpMs=6",
                                 "bulkProtocol=HTTP/1.1,HTTP/2",
                                 "estimateMs=4 maxEstimateMs=2 admissionMs=5 prepareMs=14 maxPrepareMs=8 fitMs=3",
-                                "buildWallMs=110 chunks=2 partialPolls=1 readyPolls=1 completedDuringPoll=2",
-                                "finalChunkDocs=1 drainMs=4");
+                                "buildWallMs=110 chunks=2 partialPolls=2 readyPolls=1 completedDuringPoll=2",
+                                "finalChunkDocs=1 drainMs=4",
+                                "firstEstimateUs=2600 expiredEstimates=1 expiredEstimateUs=1600 expiredAdmissionMs=1",
+                                "partialPendingMs=160 partialNoFlushMs=43 noFlushTimeouts=1 noFlushTimeoutMs=40");
                 SnapshotFlushExecutor.supplyFlushAsync(token, () -> {
                     release.join();
                     BulkHttpTiming.recordFit(10_000_000L);
@@ -417,7 +427,9 @@ class StartupSnapshotCoordinatorTest {
                         new SnapshotExportEngine.Result(0, 0, 0, 0, 0L, 0L, 0L, 0L, 1, 1), 0L);
                 assertThat(BulkHttpTiming.summary())
                         .contains("permits=1 permitWaitMs=0 httpRequests=0 httpBytes=0 httpMs=0 bulkProtocol=-",
-                                "estimateMs=0 maxEstimateMs=0 admissionMs=0 prepareMs=0 maxPrepareMs=0 fitMs=0");
+                                "estimateMs=0 maxEstimateMs=0 admissionMs=0 prepareMs=0 maxPrepareMs=0 fitMs=0",
+                                "firstEstimateUs=0 expiredEstimates=0 expiredEstimateUs=0 expiredAdmissionMs=0",
+                                "partialPendingMs=0 partialNoFlushMs=0 noFlushTimeouts=0 noFlushTimeoutMs=0");
             });
             assertThat(BulkHttpTiming.summary()).isEmpty();
         } finally {

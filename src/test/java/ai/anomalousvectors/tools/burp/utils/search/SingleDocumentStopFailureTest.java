@@ -1,18 +1,22 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,10 +29,12 @@ import ai.anomalousvectors.tools.burp.testutils.HeldExporterWrite;
 import ai.anomalousvectors.tools.burp.testutils.Reflect;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.export.BulkOutcomeBreakdown;
+import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
 
 /** Exercises initial single-document failures inside their accepted delivery ownership. */
 class SingleDocumentStopFailureTest {
@@ -52,6 +58,121 @@ class SingleDocumentStopFailureTest {
         ExportReporterLifecycle.resetForTests();
         RuntimeConfig.updateState(previous);
         Logger.resetState();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void alternatingFailuresStopAtBothSinksAndRestoreThePreviousContext(boolean filesFirst) {
+        RuntimeConfig.updateState(new ConfigState.State(List.of(ConfigKeys.SRC_EXPORTER),
+                ConfigKeys.SCOPE_ALL, List.of(),
+                new ConfigState.Sinks(true, "build/tmp", false, true, true, "http://127.0.0.1:1", "", "", false),
+                ConfigState.DEFAULT_SETTINGS_SUB, ConfigState.DEFAULT_TRAFFIC_TOOL_TYPES,
+                ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
+        RuntimeConfig.setExportRunning(true);
+        var parent = filesFirst ? new LogDelivery(1, 2) : new LogDelivery(2, 1);
+        List<LogDelivery> observed = new ArrayList<>();
+        parent.run(() -> {
+            assertThat(LogDelivery.capture().hasDestination()).isTrue();
+            Runnable failure = () -> {
+                observed.add(LogDelivery.capture());
+                assertThat(LogDelivery.capture().hasDestination()).isFalse();
+                throw new IllegalStateException("test write failed");
+            };
+            assertThatThrownBy(() -> {
+                parent.writeFiles(failure);
+                parent.writeSearch(failure);
+            }).hasMessage("test write failed");
+            assertThat(LogDelivery.capture()).isEqualTo(parent);
+        });
+        assertThat(observed).containsExactly(new LogDelivery(2, 2));
+        assertThat(LogDelivery.capture()).isEqualTo(LogDelivery.ORIGINAL);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retryKeepsDiagnosticOriginAndSeparatesOrdinaryEventsAcrossRequeue(boolean stopping) {
+        String url = "http://127.0.0.1:1";
+        start(url);
+        var coordinator = IndexingRetryCoordinator.getInstance();
+        var token = RuntimeConfig.currentExportRunToken();
+        List<LogDelivery> origins = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        try (var client = mockStatic(SearchClientWrapper.class, CALLS_REAL_METHODS)) {
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(anyString(), anyString(), anyList()))
+                    .thenAnswer(invocation -> {
+                        List<PreparedExportDocument> batch = invocation.getArgument(2);
+                        assertThat(batch).hasSize(1);
+                        ids.add(batch.getFirst().operationId());
+                        origins.add(LogDelivery.capture());
+                        if (ids.size() <= 3) {
+                            var failure = new SearchClientWrapper.FailedItem(
+                                    0, "unavailable_shards_exception", "retry");
+                            return new SearchClientWrapper.BulkResult(
+                                    BulkOutcomeBreakdown.classified(0, 1), List.of(failure));
+                        }
+                        return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 1), List.of());
+                    });
+            var first = new LogDelivery(0, 1);
+            var recursive = new LogDelivery(0, 2);
+            ExportRunContext.run(token, () -> {
+                SearchClientWrapper.pushExporterLogs(List.of(document()), first);
+                SearchClientWrapper.pushExporterLogs(List.of(document()), LogDelivery.ORIGINAL);
+            });
+            assertThat(coordinator.stopDrainThread(1_000)).isTrue();
+            if (stopping) {
+                beginStop();
+                assertThat(coordinator.drainPendingRetriesDuringShutdown(3_000).recovered()).isEqualTo(2);
+            } else {
+                Object ownership = Reflect.call(coordinator, "captureRetryOwnership");
+                for (int i = 0; i < 3; i++) {
+                    Object batch = Reflect.call(coordinator, "takeRetryBatch", ownership, INDEX, 10);
+                    assertThat(Reflect.call(coordinator, "drainActiveBatch", ownership, batch, url))
+                            .isEqualTo(true);
+                }
+            }
+            assertThat(origins).containsExactly(recursive, first, recursive, first, recursive);
+            assertThat(ids.getFirst()).isNotEqualTo(ids.get(1));
+            assertThat(ids).containsExactly(ids.getFirst(), ids.get(1), ids.getFirst(), ids.get(1), ids.getFirst());
+            assertThat(LogDelivery.capture()).isEqualTo(LogDelivery.ORIGINAL);
+            assertThat(coordinator.getTotalQueueSize()).isZero();
+            assertThat(ExportStats.getRecoveredFailureCount("exporter")).isEqualTo(2);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void groupedLogAcknowledgementsKeepExactRetryIdentityAndStopOwnership(boolean restart) {
+        start("http://127.0.0.1:1");
+        var token = RuntimeConfig.currentExportRunToken();
+        var sent = new AtomicReference<List<PreparedExportDocument>>();
+        try (var client = mockStatic(SearchClientWrapper.class, CALLS_REAL_METHODS)) {
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(anyString(), anyString(), anyList()))
+                    .thenAnswer(invocation -> {
+                        sent.set(invocation.getArgument(2));
+                        assertThat(SearchClientWrapper.awaitPendingSingleDocuments(token, 0L)).isFalse();
+                        beginStop();
+                        if (restart) {
+                            RuntimeConfig.setExportStopping(false);
+                            RuntimeConfig.setExportRunning(true);
+                        }
+                        return new SearchClientWrapper.BulkResult(new BulkOutcomeBreakdown(1, 0, 1, 2), List.of(
+                                new SearchClientWrapper.FailedItem(2, "mapper_parsing_exception", "invalid"),
+                                new SearchClientWrapper.FailedItem(3, "unavailable_shards_exception", "retry")),
+                                0L, List.of(1));
+                    });
+            ExportRunContext.run(token, () -> SearchClientWrapper.pushExporterLogs(
+                    List.of(document(), document(), document(), document()), LogDelivery.ORIGINAL));
+            assertThat(sent.get()).extracting(entry -> entry.operationId()).doesNotHaveDuplicates();
+            assertThat(SearchClientWrapper.awaitPendingSingleDocuments(token, 0L)).isTrue();
+            assertThat(ExportStats.getExportedCount("exporter")).isEqualTo(restart ? 0 : 1);
+            assertThat(ExportStats.getExportedBytes("exporter"))
+                    .isEqualTo(restart ? 0 : sent.get().getFirst().estimatedBulkBytes());
+            assertThat(ExportStats.getNoopCount("exporter")).isEqualTo(restart ? 0 : 1);
+            assertThat(ExportStats.getFailureCount("exporter")).isEqualTo(restart ? 0 : 2);
+            assertThat(ExportStats.getPermanentDrops("exporter")).isEqualTo(restart ? 0 : 1);
+            assertThat(IndexingRetryCoordinator.getInstance().snapshotQueuedDocuments(INDEX))
+                    .containsExactlyElementsOf(restart ? List.of() : List.of(sent.get().getLast()));
+        }
     }
 
     @ParameterizedTest

@@ -605,7 +605,7 @@ public final class SnapshotExportEngine {
                     // Builders may be waiting for this partial chunk's reservations. Do not
                     // require a full chunk or worker completion before releasing it to delivery.
                     if (!chunk.isEmpty() && isLive(token, cancellation)) {
-                        if (timing != null && taken == null) timing.partialPoll();
+                        if (timing != null && taken == null) timing.partialTimeout(flushCoordinator.hasPending());
                         flushCoordinator.submit(chunk, chunkReservations);
                         chunk = new ArrayList<>(flushCoordinator.chunkTarget());
                         chunkReservations = new ArrayList<>();
@@ -826,7 +826,9 @@ public final class SnapshotExportEngine {
                     reservation = cursor.acquire(estimatedBytes,
                             () -> isLive(token, cancellation) && cursor.allowsNext(items.size()), queue);
                     if (cursor.timing != null) {
-                        cursor.timing.admission(admissionStart - estimateStart, System.nanoTime() - admissionStart);
+                        // Under the cursor a live slot can lose admission only to the turn budget.
+                        cursor.timing.admission(index, admissionStart - estimateStart, System.nanoTime() - admissionStart,
+                                reservation == null && isLive(token, cancellation));
                     }
                     if (reservation == null) break;
                     cursor.consumed.incrementAndGet();
@@ -1106,17 +1108,23 @@ public final class SnapshotExportEngine {
         }
 
         void awaitPending() {
-            if (!inFlight.isEmpty() && isLive(token, cancellation)) awaitOldest();
+            if (hasPending() && isLive(token, cancellation)) awaitOldest();
+        }
+
+        boolean hasPending() {
+            return !inFlight.isEmpty();
         }
 
         boolean oldestDone() {
-            return !inFlight.isEmpty() && inFlight.get(0).future.isDone();
+            return hasPending() && inFlight.get(0).future.isDone();
         }
 
         /** Accepts ready outcomes in order without extending the partial chunk's timeout. */
         Object pollNext(long started, SourceCursor cursor, List<SnapshotMemoryBudget.Reservation> chunk)
                 throws InterruptedException {
             long timeout = TimeUnit.MILLISECONDS.toNanos(QUEUE_POLL_MS);
+            StartupSliceTiming partial = chunk.isEmpty() ? null : cursor.timing;
+            if (partial != null) partial.beginPartialPoll();
             while (isLive(token, cancellation)) {
                 Object next = queue.poll();
                 if (next != null && next != WAKEUP) return next;
@@ -1126,10 +1134,12 @@ public final class SnapshotExportEngine {
                     awaitOldest();
                     continue;
                 }
-                if (inFlight.isEmpty() && cursor.requiresFlush(chunk)) return FLUSH_PARTIAL;
-                long remaining = timeout - (System.nanoTime() - started);
+                if (!hasPending() && cursor.requiresFlush(chunk)) return FLUSH_PARTIAL;
+                long waitStart = System.nanoTime();
+                long remaining = timeout - (waitStart - started);
                 if (remaining <= 0L) return null;
                 next = queue.poll(remaining, TimeUnit.NANOSECONDS);
+                if (partial != null) partial.partialWait(System.nanoTime() - waitStart, hasPending());
                 if (next != WAKEUP) return next;
             }
             return null;

@@ -94,9 +94,78 @@ class StartupSliceAdmissionTest {
             assertThat(slice.consumed()).isEqualTo(4);
             assertThat(slice.result().success()).isEqualTo(4);
             assertThat(batches).containsExactly(2, 2);
-            assertThat(BulkHttpTiming.summary()).contains("partialPolls=0", "finalChunkDocs=2");
+            assertThat(BulkHttpTiming.summary()).contains("partialPolls=0", "finalChunkDocs=2",
+                    "noFlushTimeouts=0 noFlushTimeoutMs=0");
             assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
         });
+    }
+
+    @Test
+    void stalledBuilderLeavesPartialBatchWaitingWithoutOutstandingDelivery() {
+        configure();
+        var token = RuntimeConfig.currentExportRunToken();
+        String index = IndexNaming.indexNameForShortName("traffic");
+        CountDownLatch submitted = new CountDownLatch(1);
+        try (var flush = mockStatic(SnapshotFlushExecutor.class)) {
+            flush.when(() -> SnapshotFlushExecutor.beginRun(token)).thenReturn(true);
+            flush.when(() -> SnapshotFlushExecutor.supplyFlushAsync(eq(token), any()))
+                    .thenAnswer(call -> {
+                        submitted.countDown();
+                        Supplier<?> work = call.getArgument(1);
+                        return CompletableFuture.completedFuture(work.get());
+                    });
+            BulkHttpTiming.runStep(token, () -> {
+                var slice = SnapshotExportEngine.runStartupSlice(token, List.of(1, 2), 1, 1_048_576L,
+                        10, null, null, "", index, "traffic",
+                        SnapshotExportEngine.ItemPreparer.estimated(item -> {
+                            if (item == 2) awaitFixture(submitted);
+                            return 512L;
+                        }, item -> preparedTrafficDoc(index, item, 512L)), null);
+                assertThat(slice.result().success()).isEqualTo(2);
+                assertThat(BulkHttpTiming.summary()).contains("partialPolls=1", "noFlushTimeouts=1");
+                assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+            });
+        }
+    }
+
+    @Test
+    void expiredEstimateIsRetriedOnContinuationWithoutDuplicatePreparation() {
+        configure();
+        var token = RuntimeConfig.currentExportRunToken();
+        String index = IndexNaming.indexNameForShortName("traffic");
+        AtomicLong clock = new AtomicLong();
+        List<Integer> estimates = new CopyOnWriteArrayList<>();
+        List<Integer> prepared = new CopyOnWriteArrayList<>();
+        var preparer = SnapshotExportEngine.ItemPreparer.<Integer>estimated(item -> {
+            estimates.add(item);
+            if (estimates.size() == 2) {
+                clock.set(TimeUnit.MILLISECONDS.toNanos(StartupSnapshotCoordinator.TARGET_SLICE_MS));
+            }
+            return 512L;
+        }, item -> {
+            prepared.add(item);
+            return preparedTrafficDoc(index, item, 512L);
+        });
+        try (var coordinator = mockStatic(StartupSnapshotCoordinator.class, CALLS_REAL_METHODS)) {
+            coordinator.when(StartupSnapshotCoordinator::startSlice)
+                    .thenAnswer(invocation -> new StartupSnapshotCoordinator.SliceBudget(clock::get));
+            BulkHttpTiming.runStep(token, () -> {
+                var first = SnapshotExportEngine.runStartupSlice(token, List.of(1, 2), 4, 1_048_576L,
+                        10, null, null, "", index, "traffic", preparer, null);
+                assertThat(first.consumed()).isOne();
+                assertThat(first.result().success()).isOne();
+                assertThat(BulkHttpTiming.summary()).contains("expiredEstimates=1");
+            });
+            BulkHttpTiming.runStep(token, () -> {
+                var next = SnapshotExportEngine.runStartupSlice(token, List.of(2), 4, 1_048_576L,
+                        10, null, null, "", index, "traffic", preparer, null);
+                assertThat(next.result().success()).isOne();
+                assertThat(BulkHttpTiming.summary()).contains("expiredEstimates=0 expiredEstimateUs=0");
+            });
+        }
+        assertThat(estimates).containsExactly(1, 2, 2);
+        assertThat(prepared).containsExactly(1, 2);
+        assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
     }
 
     @Test
@@ -112,7 +181,7 @@ class StartupSliceAdmissionTest {
                     .contains("prepareMs=" + slice.result().buildCpuMs(),
                             "buildWallMs=" + slice.result().buildWallMs(), "chunks=1 partialPolls=0",
                             "finalChunkDocs=1 drainMs=")
-                    .doesNotContain("httpRequests=", "permitWaitMs=");
+                    .doesNotContain("httpRequests=", "permitWaitMs=", "firstRequestMs=");
             RuntimeConfig.setExportRunning(false);
             RuntimeConfig.setExportRunning(true);
             assertThat(BulkHttpTiming.sliceTiming(RuntimeConfig.currentExportRunToken())).isNull();

@@ -249,6 +249,44 @@ public class SearchClientWrapper {
     }
 
     /**
+     * Delivers one bounded group of independent log events from the forwarder's worker.
+     *
+     * <p>Requires the originating run context. Delivery may block on Files or search I/O;
+     * Stop waits for admitted groups through the same registration as individual writes.
+     * Preparation exceptions propagate after releasing registration. Empty groups are ignored.</p>
+     *
+     * @param documents same-run events in queue order, each filtered and identified separately
+     * @param delivery shared diagnostic origin captured by the forwarder for this group
+     */
+    public static void pushExporterLogs(List<Map<String, Object>> documents, LogDelivery delivery) {
+        var token = ExportRunContext.currentToken();
+        if (documents.isEmpty() || !RuntimeConfig.isExportRunActive(token)) return;
+        String indexName = RuntimeConfig.indexNameForKey("exporter");
+        String baseUrl = RuntimeConfig.searchBaseUrl();
+        if (!SingleDocumentDelivery.begin(token, false)) return;
+        try {
+            ExportRunContext.callForDrain(token, () -> {
+                if (ExportRunContext.isStale()) return null;
+                List<PreparedExportDocument> prepared = new ArrayList<>(documents.size());
+                for (var document : documents) {
+                    prepared.add(ExportDocumentIdentity.prepare(indexName, "exporter", document));
+                }
+                delivery.writeFiles(() -> {
+                    if (prepared.size() == 1) FileExportService.emit(prepared.getFirst());
+                    else FileExportService.emitPreparedChunk(prepared);
+                });
+                if (baseUrl != null && !baseUrl.isBlank()) {
+                    delivery.writeSearch(() ->
+                            IndexingRetryCoordinator.getInstance().pushAcceptedLogBatch(baseUrl, prepared));
+                }
+                return null;
+            });
+        } finally {
+            SingleDocumentDelivery.finish(token);
+        }
+    }
+
+    /**
      * Pushes one document during export Stop or unload when {@code exportRunning} is already false.
      *
      * <p>Uses a one-shot database index attempt (no retry queue) so final exporter stats can be
@@ -292,7 +330,7 @@ public class SearchClientWrapper {
     }
 
     /**
-     * Awaits already-started single-document delivery and its acknowledgement accounting.
+     * Awaits already-started single-document and grouped log delivery, including accounting.
      *
      * <p>Caller must run off the EDT after closing normal run admission and joining diagnostic
      * producers. Waits only for the supplied run, within both {@code timeoutMs} and the remaining
@@ -301,7 +339,7 @@ public class SearchClientWrapper {
      *
      * @param token run whose accepted writes must settle before final statistics are built
      * @param timeoutMs maximum wait in milliseconds; nonpositive values never wait
-     * @return {@code true} when no single-document writes remain for this run
+     * @return {@code true} when no such writes remain for this run
      */
     public static boolean awaitPendingSingleDocuments(RuntimeConfig.ExportRunToken token, long timeoutMs) {
         return SingleDocumentDelivery.awaitIdle(token, timeoutMs);

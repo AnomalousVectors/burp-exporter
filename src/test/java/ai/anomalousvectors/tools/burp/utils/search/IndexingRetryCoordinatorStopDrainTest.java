@@ -7,7 +7,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import com.sun.net.httpserver.HttpServer;
 
@@ -224,6 +226,83 @@ class IndexingRetryCoordinatorStopDrainTest {
         assertThat(ExportStats.getTrafficToolTypePermanentDrops("REPEATER")).isEqualTo(1);
         assertThat(ExportStats.getTrafficDisplaySourceQueueSize("PROXY_HISTORY")).isZero();
         assertThat(ExportStats.getTrafficDisplaySourceQueueSize("REPEATER")).isZero();
+    }
+
+    @Test
+    void stopRecoversRetryWaitingForRequestSlotAndStillDrainsAnotherIndex() throws Exception {
+        var previous = RuntimeConfig.getState();
+        var coordinator = new IndexingRetryCoordinator();
+        var waiting = new CountDownLatch(1);
+        var governor = OfferedLoadGovernor.createForTests(System::nanoTime, new OfferedLoadGovernor.WaitStrategy() {
+            @Override public void park(long nanos) { LockSupport.parkNanos(nanos); }
+
+            @Override public void awaitSlot(Object monitor, long nanos) throws InterruptedException {
+                waiting.countDown();
+                // The join interrupts this wait only after Stop has invalidated the token.
+                OfferedLoadGovernor.WaitStrategy.super.awaitSlot(monitor, TimeUnit.SECONDS.toNanos(15));
+            }
+        }, RuntimeConfig::isExportStopping, () -> 0L);
+        var requests = new CopyOnWriteArrayList<String>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                requests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                byte[] body = "{\"errors\":false,\"items\":[{\"index\":{\"status\":201,\"result\":\"created\"}}]}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        try {
+            server.start();
+            RuntimeConfig.updateState(new ConfigState.State(List.of("traffic", "sitemap"), "all", List.of(),
+                    new ConfigState.Sinks(false, "", true,
+                            "http://127.0.0.1:" + server.getAddress().getPort(), "", "", false),
+                    ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
+                    ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
+            RuntimeConfig.setExportRunning(true);
+            OfferedLoadGovernor.setSharedForTests(governor);
+            var traffic = ExportDocumentIdentity.prepareWithTrafficRoute(
+                    "tool-burp-traffic", "traffic", Map.of(), "PROXY");
+            var sitemap = ExportDocumentIdentity.prepare("tool-burp-sitemap", "sitemap", Map.of());
+            ExportStats.recordFailure("traffic", 1);
+            ExportStats.recordFailure("sitemap", 1);
+            var occupied = governor.acquirePermit(1);
+            try (occupied) {
+                assertThat(coordinator.enqueueFailedPreparedDocuments(
+                        traffic.indexName(), "traffic", List.of(traffic), List.of(), 0)).isOne();
+                assertThat(waiting.await(10, TimeUnit.SECONDS)).isTrue();
+                assertThat(coordinator.enqueueFailedPreparedDocuments(
+                        sitemap.indexName(), "sitemap", List.of(sitemap), List.of(), 0)).isOne();
+                RuntimeConfig.setExportStopping(true);
+                RuntimeConfig.setExportRunning(false);
+                assertThat(coordinator.stopDrainThread(2_000)).isTrue();
+                assertThat(requests).isEmpty();
+                assertThat(coordinator.getTotalQueueSize()).isEqualTo(2);
+            }
+            assertThat(coordinator.drainPendingRetriesDuringShutdown(3_000))
+                    .isEqualTo(new IndexingRetryCoordinator.StopDrainResult(2, 2, 0));
+            assertThat(requests).containsExactlyInAnyOrder(
+                    new String(traffic.bulkNdjsonBytes(), StandardCharsets.UTF_8),
+                    new String(sitemap.bulkNdjsonBytes(), StandardCharsets.UTF_8));
+            coordinator.clearPendingWork();
+            for (String key : List.of("traffic", "sitemap")) {
+                assertThat(ExportStats.getRecoveredFailureCount(key)).isOne();
+                assertThat(ExportStats.getPermanentDrops(key)).isZero();
+                assertThat(ExportStats.getRetryQueueDrops(key)).isZero();
+            }
+        } finally {
+            coordinator.stopDrainThread(2_000);
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            coordinator.clearPendingWork();
+            OfferedLoadGovernor.restoreProductionForTests();
+            SearchConnector.closeAll();
+            server.stop(0);
+            RuntimeConfig.setExportStopping(false);
+            RuntimeConfig.updateState(previous);
+        }
     }
 
     @ParameterizedTest

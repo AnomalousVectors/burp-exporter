@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -71,6 +72,44 @@ public final class Logger {
          * @param message non-null message text
          */
         void onLog(String level, String message);
+    }
+
+    /** A direct listener that can finish previously queued events before Stop retires the run. */
+    public interface BufferedLogListener extends LogListener {
+        /**
+         * Waits off the EDT for events preceding this call, without closing later admission.
+         *
+         * @param timeoutNanos positive wait allowance within the shared Stop deadline
+         * @throws InterruptedException if Stop is interrupted
+         */
+        void awaitPending(long timeoutNanos) throws InterruptedException;
+    }
+
+    /**
+     * Gives buffered destinations a shared, bounded opportunity to drain before run invalidation.
+     *
+     * <p>Call on the Stop worker after producers settle. No logging lock is held while waiting.
+     * Interruption ends the wait and preserves the interrupt flag.</p>
+     *
+     * @param timeoutMs time available in milliseconds; nonpositive values skip the wait
+     */
+    public static void awaitPendingLogs(long timeoutMs) {
+        if (timeoutMs <= 0L) return;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        for (LogListener listener : LISTENERS) {
+            if (listener instanceof BufferedLogListener buffered) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0L) return;
+                try {
+                    buffered.awaitPending(remaining);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (RuntimeException failure) {
+                    internalDebug("Log drain failed: " + DiagnosticText.exceptionMessage(failure));
+                }
+            }
+        }
     }
 
     private static final String INTERNAL_LOGGER_NAME = "ai.anomalousvectors.tools.burp";

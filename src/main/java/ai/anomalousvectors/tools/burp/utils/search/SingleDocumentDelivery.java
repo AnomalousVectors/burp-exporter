@@ -8,7 +8,7 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig.ExportRunToken;
 
-/** Tracks in-flight single-document delivery without retaining document payloads. */
+/** Tracks in-flight singles and groups of log events without retaining document payloads. */
 final class SingleDocumentDelivery {
 
     private static final Map<ExportRunToken, Integer> IN_FLIGHT = new HashMap<>();
