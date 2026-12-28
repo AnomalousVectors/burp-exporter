@@ -8,9 +8,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
+import ai.anomalousvectors.tools.burp.sinks.SnapshotExportFingerprints.FindingIdentity;
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -55,6 +59,9 @@ import burp.api.montoya.scanner.audit.issues.AuditIssueSeverity;
  * With New alone the initial snapshot only establishes those keys. Null and false-positive
  * severities never export and count as {@code skipped_non_exportable} during backlog export.</p>
  *
+ * <p>With Existing selected, unavailable issue types or descriptions use best-effort output.
+ * A later poll can export a corrected copy. New-only requires complete comparisons.</p>
+ *
  * <p>Does not start a new run while the previous push is still in progress.</p>
  */
 public final class FindingsIndexReporter {
@@ -74,6 +81,7 @@ public final class FindingsIndexReporter {
     private static final PeriodicExportSeenKeys PERIODIC_EXPORT_SEEN_KEYS =
             new PeriodicExportSeenKeys();
     private static final AtomicBoolean issuesAccessFailureLogged = new AtomicBoolean();
+    private static final AtomicReference<ExportRunToken> incompleteIdentityRun = new AtomicReference<>();
     private static final Object STARTUP_BACKLOG_LOCK = new Object();
     private static volatile StartupBacklogState startupBacklog;
     private static final ReporterRunActivity RUN_ACTIVITY = new ReporterRunActivity();
@@ -149,6 +157,7 @@ public final class FindingsIndexReporter {
     public static void stop() {
         SCHEDULER.stopAfterAcceptedWork();
         issuesAccessFailureLogged.set(false);
+        incompleteIdentityRun.set(null);
         RUN_ACTIVITY.clear();
         POLLING.clear();
         clearStartupBacklog();
@@ -203,7 +212,7 @@ public final class FindingsIndexReporter {
         }
     }
 
-    private record FindingWorkItem(AuditIssue issue, boolean burpInScope) {
+    private record FindingWorkItem(AuditIssue issue, String url, boolean burpInScope) {
     }
 
     /**
@@ -559,18 +568,19 @@ public final class FindingsIndexReporter {
             skippedNonExportable.incrementAndGet();
             return null;
         }
-        String issueUrl = issue.baseUrl() != null ? issue.baseUrl() : "";
+        String issueUrl = SnapshotExportFingerprints.findingUrl(issue);
         boolean burpInScope = scopeCache.isInScope(issueUrl);
         if (!ScopeFilter.shouldExport(state, issueUrl, burpInScope)) {
             skippedScope.incrementAndGet();
             return null;
         }
-        return new FindingWorkItem(issue, burpInScope);
+        return new FindingWorkItem(issue, issueUrl, burpInScope);
     }
 
     private static PreparedExportDocument prepareStartupFinding(String indexName, FindingWorkItem work) {
-        String key = SnapshotExportFingerprints.findingItemKey(work.issue());
-        Map<String, Object> doc = buildFindingDoc(work.issue(), work.burpInScope());
+        FindingIdentity identity = SnapshotExportFingerprints.findingIdentity(work.issue(), work.url(), false);
+        String key = identity.key();
+        Map<String, Object> doc = buildFindingDoc(work, identity);
         PreparedExportDocument prepared = ExportDocumentIdentity.prepare(indexName, "findings", doc);
         PERIODIC_EXPORT_SEEN_KEYS.recordSeen(key);
         return prepared;
@@ -578,9 +588,9 @@ public final class FindingsIndexReporter {
 
     private static FindingWorkItem toPeriodicWorkItem(MontoyaApi api, ConfigState.State state, AuditIssue issue) {
         if (!eligible(issue)) return null;
-        String url = nullToEmpty(issue.baseUrl());
+        String url = SnapshotExportFingerprints.findingUrl(issue);
         boolean burpInScope = safeBurpInScope(api, url);
-        return ScopeFilter.shouldExport(state, url, burpInScope) ? new FindingWorkItem(issue, burpInScope) : null;
+        return ScopeFilter.shouldExport(state, url, burpInScope) ? new FindingWorkItem(issue, url, burpInScope) : null;
     }
 
     private static void pushIncrementalIssues(
@@ -588,6 +598,7 @@ public final class FindingsIndexReporter {
             List<AuditIssue> issues,
             ConfigState.State state) {
         int batchSize = BatchSizeController.getInstance().getCurrentBatchSize();
+        boolean requireComplete = !state.snapshotOptions().issues().contains("existing");
         int checked = 0;
 
         try (var batch = new PreparedSnapshotBatch(batchSize, PERIODIC_EXPORT_SEEN_KEYS,
@@ -603,12 +614,10 @@ public final class FindingsIndexReporter {
                 checked++;
                 batch.prepare(
                         SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.finding(issue)),
-                        () -> SnapshotExportFingerprints.findingItemKey(issue,
-                                !state.snapshotOptions().issues().contains("existing")),
-                        () -> {
-                            Map<String, Object> doc = buildFindingDoc(issue, work.burpInScope());
-                            return doc == null ? null : ExportDocumentIdentity.prepare(findingsIndexName(), "findings", doc);
-                        });
+                        () -> SnapshotExportFingerprints.findingIdentity(issue, work.url(), requireComplete),
+                        identity -> identity.key(),
+                        identity -> ExportDocumentIdentity.prepare(
+                                findingsIndexName(), "findings", buildFindingDoc(work, identity)));
             }
             batch.finish("Findings", "issue", checked);
         } catch (InterruptedException interrupted) {
@@ -675,17 +684,18 @@ public final class FindingsIndexReporter {
      * @return document map before field filtering and bulk prepare
      */
     static Map<String, Object> buildFindingDoc(AuditIssue issue) {
-        return buildFindingDoc(issue, false);
+        String url = SnapshotExportFingerprints.findingUrl(issue);
+        return buildFindingDoc(new FindingWorkItem(issue, url, false),
+                SnapshotExportFingerprints.findingIdentity(issue, url, false));
     }
 
-    private static Map<String, Object> buildFindingDoc(
-            AuditIssue issue,
-            boolean burpInScope) {
+    private static Map<String, Object> buildFindingDoc(FindingWorkItem work, FindingIdentity identity) {
+        AuditIssue issue = work.issue();
         Map<String, Object> doc = new LinkedHashMap<>();
         HttpService svc = issue.httpService();
-        doc.put("burp", buildRootBurpDoc(burpInScope));
-        doc.put("issue", buildIssueDoc(issue));
-        doc.put("target", buildTargetDoc(issue, svc));
+        doc.put("burp", buildRootBurpDoc(work.burpInScope()));
+        doc.put("issue", buildIssueDoc(issue, identity));
+        doc.put("target", buildTargetDoc(identity.url(), svc));
 
         List<HttpRequestResponse> reqResList = issue.requestResponses();
         boolean missingReqRes = reqResList == null || reqResList.isEmpty();
@@ -732,45 +742,52 @@ public final class FindingsIndexReporter {
         return burp;
     }
 
-    private static Map<String, Object> buildIssueDoc(AuditIssue issue) {
+    private static Map<String, Object> buildIssueDoc(AuditIssue issue, FindingIdentity identity) {
         Map<String, Object> issueDoc = new LinkedHashMap<>();
-        issueDoc.put("name", nullToEmpty(issue.name()));
+        issueDoc.put("name", identity.name());
         AuditIssueSeverity severity = issue.severity();
         issueDoc.put("severity", severity != null ? severity.name() : "");
         AuditIssueConfidence confidence = issue.confidence();
         issueDoc.put("confidence", confidence != null ? confidence.name() : "");
 
         Map<String, Object> remediation = new LinkedHashMap<>();
-        try {
-            var def = issue.definition();
-            if (def != null) {
-                issueDoc.put("type_id", def.typeIndex());
-                AuditIssueSeverity typical = def.typicalSeverity();
-                issueDoc.put("typical_severity", typical != null ? typical.name() : "");
-                issueDoc.put("background", nullToEmpty(def.background()));
-                remediation.put("background", nullToEmpty(def.remediation()));
-            } else {
-                issueDoc.put("type_id", 0);
-                issueDoc.put("typical_severity", "");
-                issueDoc.put("background", "");
-                remediation.put("background", "");
-            }
-        } catch (RuntimeException e) {
-            issueDoc.put("type_id", 0);
-            issueDoc.put("typical_severity", "");
-            issueDoc.put("background", "");
-            remediation.put("background", "");
-        }
-
-        issueDoc.put("description", nullToEmpty(issue.detail()));
+        if (identity.typeId() == null || identity.detail() == null) warnIncompleteIdentityOnce();
+        var def = identity.definition();
+        issueDoc.put("type_id", identity.typeId() == null ? 0 : identity.typeId());
+        AuditIssueSeverity typical = def == null ? null : optionalMetadata(def::typicalSeverity);
+        issueDoc.put("typical_severity", typical != null ? typical.name() : "");
+        issueDoc.put("background", def == null ? "" : nullToEmpty(optionalMetadata(def::background)));
+        remediation.put("background", def == null ? "" : nullToEmpty(optionalMetadata(def::remediation)));
+        issueDoc.put("description", nullToEmpty(identity.detail()));
         remediation.put("detail", nullToEmpty(issue.remediation()));
         issueDoc.put("remediation", remediation);
         return issueDoc;
     }
 
-    private static Map<String, Object> buildTargetDoc(AuditIssue issue, HttpService svc) {
+    private static <T> T optionalMetadata(Supplier<T> reader) {
+        try {
+            return reader.get();
+        } catch (RuntimeException failure) {
+            if (failure instanceof CancellationException || Thread.currentThread().isInterrupted()
+                    || ExportRunContext.isStale()) throw failure;
+            return null;
+        }
+    }
+
+    private static void warnIncompleteIdentityOnce() {
+        ExportRunToken token = ExportRunContext.captureToken();
+        var previous = incompleteIdentityRun.getAndUpdate(value ->
+                RuntimeConfig.isExportRunActive(token) ? token : value);
+        if (RuntimeConfig.isExportRunActive(token) && !token.equals(previous)) {
+            Logger.logWarnPanelOnly("[Findings] Issue type or description unavailable after retry; "
+                    + "using 0 for unavailable types and empty text for unavailable descriptions. "
+                    + "A later poll may export a corrected copy.");
+        }
+    }
+
+    private static Map<String, Object> buildTargetDoc(String url, HttpService svc) {
         Map<String, Object> target = new LinkedHashMap<>();
-        target.put("url", nullToEmpty(issue.baseUrl()));
+        target.put("url", url);
         target.put("host", svc != null ? svc.host() : "");
         target.put("port", svc != null ? svc.port() : 0);
 

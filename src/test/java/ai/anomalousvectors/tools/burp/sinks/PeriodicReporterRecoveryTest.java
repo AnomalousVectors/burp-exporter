@@ -3,6 +3,8 @@ package ai.anomalousvectors.tools.burp.sinks;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
@@ -14,6 +16,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
@@ -47,6 +50,7 @@ import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.scanner.audit.issues.AuditIssue;
 import burp.api.montoya.scanner.audit.issues.AuditIssueConfidence;
+import burp.api.montoya.scanner.audit.issues.AuditIssueDefinition;
 import burp.api.montoya.scanner.audit.issues.AuditIssueSeverity;
 import burp.api.montoya.sitemap.SiteMap;
 
@@ -98,6 +102,168 @@ class PeriodicReporterRecoveryTest {
         when(map.issues()).thenReturn(List.of(old, added, stopped, later));
         FindingsIndexReporter.pushNewIssuesOnly();
         assertThat(Files.readString(output("findings"))).contains("\"later\"").doesNotContain("while-stopped");
+    }
+
+    @Test
+    void startupAndPeriodicComparisonsRetryTransientIdentityFailuresWithoutDuplicates() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var issue = issue("stable");
+        var def = mock(AuditIssueDefinition.class);
+        when(def.typeIndex()).thenReturn(7);
+        when(issue.definition()).thenThrow(new IllegalStateException(FAILURE)).thenReturn(def);
+        when(issue.detail()).thenReturn("original");
+        when(map.issues()).thenReturn(List.of(issue));
+        configure(api);
+        captureBoth();
+        assertThat(Files.readString(output("findings"))).contains("\"type_id\":7", "\"description\":\"original\"");
+        verify(issue, times(2)).definition();
+        verify(issue).name();
+        verify(issue).baseUrl();
+
+        when(def.typeIndex()).thenThrow(new IllegalStateException(FAILURE)).thenReturn(7);
+        // The estimator reads the detail separately before admission.
+        when(issue.detail()).thenReturn("original").thenThrow(new IllegalStateException(FAILURE)).thenReturn("original");
+        FindingsIndexReporter.pushNewIssuesOnly();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(FileExportStats.getWrittenCount("findings")).isOne();
+
+        when(issue.detail()).thenReturn("edited", "edited", "next");
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(Files.readAllLines(output("findings")).get(3)).contains("\"description\":\"edited\"");
+        FindingsIndexReporter.pushNewIssuesOnly();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(Files.readAllLines(output("findings"))).hasSize(6).last().asString()
+                .contains("\"description\":\"next\"");
+        assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void persistentIdentityFailuresPreserveRowsBesideRealZeroOrBlankAndWarnOnce(boolean missingType)
+            throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var sibling = issue("same");
+        var target = issue("same");
+        var unavailable = new AtomicBoolean(true);
+        var zero = mock(AuditIssueDefinition.class);
+        var seven = mock(AuditIssueDefinition.class);
+        when(seven.typeIndex()).thenReturn(7);
+        when(sibling.definition()).thenReturn(missingType ? zero : seven);
+        when(sibling.detail()).thenReturn(missingType ? "original" : "");
+        when(sibling.remediation()).thenReturn("sibling");
+        when(target.remediation()).thenReturn("target-fix");
+        when(target.definition()).thenAnswer(call -> {
+            if (missingType && unavailable.get()) throw new IllegalStateException(FAILURE);
+            return seven;
+        });
+        when(target.detail()).thenAnswer(call -> {
+            if (!missingType && unavailable.get()) throw new IllegalStateException(FAILURE);
+            return "original";
+        });
+        when(map.issues()).thenReturn(List.of(sibling)).thenReturn(List.of(sibling, target, target));
+        configure(api);
+        captureBoth();
+        List<String> warnings = new CopyOnWriteArrayList<>();
+        Logger.LogListener listener = (level, message) -> {
+            if (level.equals("WARN") && message.startsWith("[Findings]")) warnings.add(message);
+        };
+        Logger.registerListener(listener);
+        try {
+            FindingsIndexReporter.pushNewIssuesOnly();
+            FindingsIndexReporter.pushNewIssuesOnly();
+            var rows = Files.readAllLines(output("findings"));
+            assertThat(rows).hasSize(4);
+            assertThat(rows.get(1)).contains("sibling");
+            assertThat(rows.get(3)).contains("target-fix", missingType ? "\"type_id\":0" : "\"description\":\"\"");
+            unavailable.set(false);
+            FindingsIndexReporter.pushNewIssuesOnly();
+            FindingsIndexReporter.pushNewIssuesOnly();
+            var recovered = Files.readAllLines(output("findings"));
+            assertThat(recovered).hasSize(6);
+            assertThat(recovered.get(5)).contains("target-fix", "\"type_id\":7", "\"description\":\"original\"");
+            javax.swing.SwingUtilities.invokeAndWait(() -> { });
+            assertThat(warnings).singleElement().asString().contains("corrected copy").doesNotContain("private-marker");
+            assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+        } finally {
+            Logger.unregisterListener(listener);
+        }
+    }
+
+    @Test
+    void existingOnlyKeepsPartialFindingAndEnablingNewAllowsOneCorrection() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var issue = issue("retained");
+        var def = mock(AuditIssueDefinition.class);
+        when(def.typeIndex()).thenThrow(new IllegalStateException(FAILURE))
+                .thenThrow(new IllegalStateException(FAILURE)).thenReturn(7);
+        when(def.background()).thenThrow(new IllegalStateException(FAILURE));
+        when(def.remediation()).thenReturn("available");
+        when(issue.definition()).thenReturn(def);
+        when(map.issues()).thenReturn(List.of(issue));
+        configure(api, new ConfigState.SnapshotOptions(List.of(), List.of("existing")));
+        captureBoth();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(Files.readString(output("findings"))).contains("\"type_id\":0", "available");
+        var state = RuntimeConfig.getState();
+        RuntimeConfig.updateState(new ConfigState.State(state.dataSources(), state.scopeType(), state.customEntries(),
+                state.sinks(), state.settingsSub(), state.trafficToolTypes(), ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
+        FindingsIndexReporter.refreshScheduleForCurrentState();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        var rows = Files.readAllLines(output("findings"));
+        assertThat(rows).hasSize(4);
+        assertThat(rows.get(3)).contains("\"type_id\":7", "available");
+    }
+
+    @Test
+    void retiredRunDoesNotRetryFailedDefinitionOrClaimTheReplacementFinding() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var issue = issue("replacement");
+        var def = mock(AuditIssueDefinition.class);
+        when(def.typeIndex()).thenReturn(7);
+        when(issue.definition()).thenAnswer(call -> {
+            RuntimeConfig.setExportRunning(false);
+            RuntimeConfig.setExportRunning(true);
+            throw new IllegalStateException(FAILURE);
+        }).thenReturn(def);
+        when(map.issues()).thenReturn(List.of(issue));
+        configure(api);
+        FindingsIndexReporter.pushNewIssuesOnly();
+        verify(issue).definition();
+        assertThat(output("findings")).doesNotExist();
+        assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(Files.readString(output("findings"))).containsOnlyOnce("\"replacement\"").contains("\"type_id\":7");
+    }
+
+    @Test
+    void newOnlyNeverExportsAnIncompleteComparisonOfABaselineIssue() {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var issue = issue("baseline");
+        var def = mock(AuditIssueDefinition.class);
+        when(def.typeIndex()).thenReturn(7);
+        when(issue.definition()).thenThrow(new IllegalStateException(FAILURE)).thenReturn(def);
+        when(map.issues()).thenReturn(List.of(issue));
+        configure(api, new ConfigState.SnapshotOptions(List.of(), List.of("new")));
+        captureBoth();
+        assertThat(StartupSnapshotCoordinator.startupStatus()).containsEntry(Lane.FINDINGS, Status.FINISHED);
+        when(issue.definition()).thenThrow(new IllegalStateException(FAILURE))
+                .thenThrow(new IllegalStateException(FAILURE)).thenReturn(def);
+        FindingsIndexReporter.pushNewIssuesOnly();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(output("findings")).doesNotExist();
+        assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
     }
 
     @Test

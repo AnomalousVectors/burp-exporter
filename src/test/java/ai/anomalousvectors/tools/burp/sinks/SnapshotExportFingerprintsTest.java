@@ -1,11 +1,14 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
 import static org.mockito.ArgumentMatchers.anyString;
+
+import java.util.concurrent.CancellationException;
 
 import org.junit.jupiter.api.Test;
 
@@ -46,6 +49,27 @@ class SnapshotExportFingerprintsTest {
         String expected = "1|XSS|https://example.com/|"
                 + "34881c1f99c492197997d9d736bcedc95e0c3494e0d523b8e060b4a1360eeb63";
         assertThat(SnapshotExportFingerprints.findingItemKey(issue)).isEqualTo(expected);
+    }
+
+    @Test
+    void successfulMissingValuesKeepTheNormalKeyAndDoNotTriggerRetries() {
+        AuditIssue issue = mock(AuditIssue.class);
+        when(issue.detail()).thenReturn("  ");
+        assertThat(SnapshotExportFingerprints.findingItemKey(issue, true)).isEqualTo("0|||");
+        verify(issue).definition();
+        verify(issue).detail();
+        when(issue.detail()).thenReturn(null);
+        assertThat(SnapshotExportFingerprints.findingItemKey(issue)).isEqualTo("0|||");
+    }
+
+    @Test
+    void cancelledIdentityReadNeverRetriesOrSubstitutesAFallback() {
+        AuditIssue issue = mock(AuditIssue.class);
+        when(issue.definition()).thenThrow(new CancellationException());
+        assertThatThrownBy(() -> SnapshotExportFingerprints.findingItemKey(issue))
+                .isInstanceOf(CancellationException.class);
+        verify(issue).definition();
+        verify(issue, never()).detail();
     }
 
     @Test

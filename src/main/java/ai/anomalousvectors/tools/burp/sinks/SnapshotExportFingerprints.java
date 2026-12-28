@@ -4,7 +4,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.concurrent.CancellationException;
+import java.util.function.Supplier;
 
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.HighlightColor;
 import burp.api.montoya.http.message.HttpRequestResponse;
@@ -63,45 +66,60 @@ final class SnapshotExportFingerprints {
         return findingItemKey(issue, false);
     }
 
-    // A partial key could make an unchanged issue look new when an accessor recovers.
     static String findingItemKey(AuditIssue issue, boolean requireComplete) {
-        if (issue == null) {
-            return "";
-        }
-        int typeId = 0;
-        try {
-            AuditIssueDefinition definition = issue.definition();
-            if (definition != null) {
-                typeId = definition.typeIndex();
-            }
-        } catch (RuntimeException ignored) {
-            if (requireComplete) throw ignored;
-            // Burp lifecycle races can transiently reject definition access.
-        }
-        return typeId
-                + "|"
-                + nullToEmpty(issue.name())
-                + "|"
-                + nullToEmpty(issue.baseUrl())
-                + "|"
-                + detailFingerprint(issue, requireComplete);
+        return issue == null ? "" : findingIdentity(issue, findingUrl(issue), requireComplete).key();
     }
 
     /**
-     * Stable SHA-256 fingerprint for {@link AuditIssue#detail()} so distinct issues that share
-     * type/name/base URL are not collapsed during periodic deduplication.
+     * Shares one admitted read between comparison and document construction. Only the key
+     * survives preparation. Null type or detail denotes a failed read; a successful missing
+     * value is normalized to zero or empty before constructing the identity.
      */
-    private static String detailFingerprint(AuditIssue issue, boolean requireComplete) {
-        try {
-            String detail = issue.detail();
-            if (detail == null || detail.isBlank()) {
-                return "";
+    record FindingIdentity(AuditIssueDefinition definition, Integer typeId, String name, String url, String detail) {
+        String key() {
+            // Neither an integer nor a hex digest can contain '?'.
+            String digest = detail == null ? "?" : detail.isBlank() ? "" : sha256HexUtf8(detail);
+            return (typeId == null ? "?" : typeId.toString()) + "|" + name + "|" + url + "|" + digest;
+        }
+    }
+
+    static String findingUrl(AuditIssue issue) {
+        return nullToEmpty(readField(issue::baseUrl, true));
+    }
+
+    static FindingIdentity findingIdentity(AuditIssue issue, String url, boolean requireComplete) {
+        AuditIssueDefinition definition = null;
+        Integer typeId = null;
+        // Reacquire the definition as well if its type accessor rejected a stale object.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                definition = issue.definition();
+                typeId = definition == null ? 0 : definition.typeIndex();
+                break;
+            } catch (RuntimeException failure) {
+                checkFailure(failure, attempt, requireComplete);
             }
-            return sha256HexUtf8(detail);
-        } catch (RuntimeException ignored) {
-            if (requireComplete) throw ignored;
-            // Burp lifecycle races can transiently reject detail access.
-            return "";
+        }
+        String name = nullToEmpty(readField(issue::name, true));
+        String detail = readField(() -> nullToEmpty(issue.detail()), requireComplete);
+        return new FindingIdentity(definition, typeId, name, url, detail);
+    }
+
+    private static String readField(Supplier<String> reader, boolean required) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                return reader.get();
+            } catch (RuntimeException failure) {
+                checkFailure(failure, attempt, required);
+            }
+        }
+        return null;
+    }
+
+    private static void checkFailure(RuntimeException failure, int attempt, boolean required) {
+        if (failure instanceof CancellationException || Thread.currentThread().isInterrupted()
+                || ExportRunContext.isStale() || (attempt == 1 && required)) {
+            throw failure;
         }
     }
 

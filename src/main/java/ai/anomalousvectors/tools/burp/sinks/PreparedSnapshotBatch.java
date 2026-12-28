@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
@@ -59,6 +60,12 @@ final class PreparedSnapshotBatch implements AutoCloseable {
 
     boolean prepare(long estimate, Supplier<String> fingerprint, Supplier<PreparedExportDocument> preparer)
             throws InterruptedException {
+        return prepare(estimate, fingerprint, Function.identity(), ignored -> preparer.get());
+    }
+
+    /** Keeps the identity local to this reservation, including when the key is already known. */
+    <T> boolean prepare(long estimate, Supplier<T> reader, Function<T, String> fingerprint,
+            Function<T, PreparedExportDocument> preparer) throws InterruptedException {
         SnapshotMemoryBudget budget = SnapshotMemoryBudget.shared();
         SnapshotMemoryBudget.Reservation reservation = budget.tryAcquire(estimate, active);
         if (reservation == null) {
@@ -69,9 +76,11 @@ final class PreparedSnapshotBatch implements AutoCloseable {
         boolean retained = false;
         try {
             if (!active.getAsBoolean()) return false;
-            String key = readItem(fingerprint);
+            T identity = readItem(reader);
+            if (identity == null) return false;
+            String key = readItem(() -> fingerprint.apply(identity));
             if (key == null || pending.containsKey(key) || !seenKeys.isNew(key)) return false;
-            PreparedExportDocument document = readItem(preparer);
+            PreparedExportDocument document = readItem(() -> preparer.apply(identity));
             if (document == null || !active.getAsBoolean()) return false;
             long preparedBytes = document.resolvedBulkBytes();
             reservation.accountPreparedBytes(preparedBytes > Long.MAX_VALUE / 2L
