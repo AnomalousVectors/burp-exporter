@@ -490,13 +490,15 @@ public final class SitemapIndexReporter {
             skippedScope.incrementAndGet();
             return null;
         }
-        PERIODIC_EXPORT_SEEN_KEYS.recordSeen(SnapshotExportFingerprints.sitemapEntryFingerprint(item));
         return new SitemapWorkItem(item, burpInScope);
     }
 
     private static PreparedExportDocument prepareSitemapWorkItem(String indexName, SitemapWorkItem work) {
+        String key = SnapshotExportFingerprints.sitemapEntryFingerprint(work.item());
         Map<String, Object> doc = buildSitemapDoc(work.item(), work.burpInScope());
-        return ExportDocumentIdentity.prepare(indexName, "sitemap", doc);
+        PreparedExportDocument prepared = ExportDocumentIdentity.prepare(indexName, "sitemap", doc);
+        PERIODIC_EXPORT_SEEN_KEYS.recordSeen(key);
+        return prepared;
     }
 
     private static void pushIncrementalItems(MontoyaApi api, List<HttpRequestResponse> items) {
@@ -506,7 +508,6 @@ public final class SitemapIndexReporter {
         String indexName = sitemapIndexName();
         int processed = 0;
         int checked = 0;
-        int exported = 0;
 
         try (var batch = new PreparedSnapshotBatch(batchTarget, PERIODIC_EXPORT_SEEN_KEYS,
                 () -> RuntimeConfig.isExportRunning() && !ExportRunContext.isStale(),
@@ -518,37 +519,23 @@ public final class SitemapIndexReporter {
                 }
                 SnapshotPacing.paceItem(processed);
                 processed++;
-                SitemapWorkItem work = toWorkItem(item, state, scopeCache);
+                SitemapWorkItem work = batch.readItem(() -> toWorkItem(item, state, scopeCache));
                 if (work == null) {
                     continue;
                 }
                 checked++;
-                boolean added = batch.prepare(
+                batch.prepare(
                         SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.exchange(work.item())),
                         () -> SnapshotExportFingerprints.sitemapEntryFingerprint(work.item()),
                         () -> {
                             Map<String, Object> doc = buildSitemapDoc(work.item(), work.burpInScope());
                             return doc == null ? null : ExportDocumentIdentity.prepare(indexName, "sitemap", doc);
                         });
-                if (added) exported++;
             }
-            batch.flush();
+            batch.finish("Sitemap", "item", checked);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
-        logPeriodicExportSummary(checked, exported);
-    }
-
-    private static void logPeriodicExportSummary(int checked, int exported) {
-        if (checked <= 0) {
-            return;
-        }
-        if (exported > 0) {
-            Logger.logInfoPanelOnly("[PeriodicExport] Sitemap: " + exported
-                    + " new item(s); " + checked + " in-scope checked.");
-            return;
-        }
-        Logger.logDebug("[PeriodicExport] Sitemap: no new items; " + checked + " in-scope checked.");
     }
 
     private static SitemapWorkItem toWorkItem(

@@ -101,7 +101,7 @@ class PeriodicReporterRecoveryTest {
     }
 
     @Test
-    void findingsRetryDiscardedRowsWhenTheyReappearAfterAPreparationFailure() throws Exception {
+    void findingsDeliverHealthyRowsBeforeTheyDisappearAndRetryOnlyTheFailedRow() throws Exception {
         var api = mock(MontoyaApi.class);
         var map = mock(SiteMap.class);
         when(api.siteMap()).thenReturn(map);
@@ -109,19 +109,22 @@ class PeriodicReporterRecoveryTest {
         var last = issue("last-recovered");
         var recovered = last.httpService();
         when(last.httpService()).thenThrow(new IllegalStateException(FAILURE)).thenReturn(recovered);
-        var rows = List.of(first, first, last);
+        var after = issue("after-failure");
+        var rows = List.of(first, first, last, after);
         when(map.issues()).thenReturn(List.of()).thenReturn(rows).thenReturn(List.of(last)).thenReturn(rows);
         configure(api, new ConfigState.SnapshotOptions(List.of(), List.of("new")));
         captureBoth();
 
         FindingsIndexReporter.pushNewIssuesOnly();
-        assertThat(output("findings")).doesNotExist();
+        assertThat(FileExportStats.getWrittenCount("findings")).isEqualTo(2);
+        assertThat(Files.readString(output("findings")))
+                .contains("first-pending", "after-failure").doesNotContain("last-recovered");
         assertThat(ExportStats.getSnapshotBuildAheadReservedBytes()).isZero();
         FindingsIndexReporter.pushNewIssuesOnly();
-        assertThat(FileExportStats.getWrittenCount("findings")).isEqualTo(1);
+        assertThat(FileExportStats.getWrittenCount("findings")).isEqualTo(3);
         FindingsIndexReporter.pushNewIssuesOnly();
         FindingsIndexReporter.pushNewIssuesOnly();
-        assertThat(FileExportStats.getWrittenCount("findings")).isEqualTo(2);
+        assertThat(FileExportStats.getWrittenCount("findings")).isEqualTo(3);
         assertThat(Files.readString(output("findings")))
                 .containsOnlyOnce("\"first-pending\"").containsOnlyOnce("\"last-recovered\"");
         assertThat(ExportStats.getSnapshotBuildAheadReservedBytes()).isZero();
@@ -139,24 +142,116 @@ class PeriodicReporterRecoveryTest {
         var wire = request.toByteArray();
         when(request.toByteArray()).thenThrow(new IllegalStateException(FAILURE))
                 .thenThrow(new IllegalStateException(FAILURE)).thenReturn(wire);
-        when(map.requestResponses()).thenReturn(List.of(initial)).thenReturn(List.of(initial, first, first, last));
+        var after = exchange("after");
+        when(map.requestResponses()).thenReturn(List.of(initial)).thenReturn(List.of(initial, first, first, last, after));
         configure(api, new ConfigState.SnapshotOptions(List.of("existing", "new"), List.of()));
         captureBoth();
 
         for (int i = 0; i < 2; i++) {
             SitemapIndexReporter.pushNewItemsOnly();
-            assertThat(FileExportStats.getWrittenCount("sitemap")).isEqualTo(1);
+            assertThat(FileExportStats.getWrittenCount("sitemap")).isEqualTo(3);
             assertThat(ExportStats.getSnapshotBuildAheadReservedBytes()).isZero();
         }
         SitemapIndexReporter.pushNewItemsOnly();
         SitemapIndexReporter.pushNewItemsOnly();
-        assertThat(FileExportStats.getWrittenCount("sitemap")).isEqualTo(3);
+        assertThat(FileExportStats.getWrittenCount("sitemap")).isEqualTo(4);
         var lines = Files.readAllLines(output("sitemap"));
-        assertThat(lines).hasSize(6);
+        assertThat(lines).hasSize(8);
         assertThat(lines.get(1)).contains("example.invalid/initial");
         assertThat(lines.get(3)).contains("example.invalid/pending");
-        assertThat(lines.get(5)).contains("example.invalid/last");
+        assertThat(lines.get(5)).contains("example.invalid/after");
+        assertThat(lines.get(7)).contains("example.invalid/last");
         assertThat(ExportStats.getSnapshotBuildAheadReservedBytes()).isZero();
+    }
+
+    @Test
+    void startupPreparationFailuresStayEligibleWithoutReplayingSuccessfulSiblings() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var brokenIssue = issue("failed-issue");
+        var brokenItem = exchange("failed-item");
+        var service = service();
+        when(brokenIssue.httpService()).thenThrow(new IllegalStateException(FAILURE)).thenReturn(service);
+        when(brokenItem.httpService()).thenThrow(new IllegalStateException(FAILURE)).thenReturn(service);
+        var goodIssue = issue("good-issue");
+        var goodItem = exchange("good-item");
+        when(map.issues()).thenReturn(List.of(goodIssue, brokenIssue));
+        when(map.requestResponses()).thenReturn(List.of(goodItem, brokenItem));
+        configure(api);
+        captureBoth();
+
+        assertThat(Files.readString(output("findings"))).contains("good-issue").doesNotContain("failed-issue");
+        assertThat(Files.readString(output("sitemap"))).contains("/good-item").doesNotContain("/failed-item");
+        for (int pass = 0; pass < 2; pass++) {
+            FindingsIndexReporter.pushNewIssuesOnly();
+            SitemapIndexReporter.pushNewItemsOnly();
+            assertThat(FileExportStats.getWrittenCount("findings")).isEqualTo(2);
+            assertThat(FileExportStats.getWrittenCount("sitemap")).isEqualTo(2);
+            assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+        }
+        assertThat(Files.readString(output("findings"))).containsOnlyOnce("\"failed-issue\"");
+        assertThat(Files.readAllLines(output("sitemap")).get(3)).contains("example.invalid/failed-item");
+        assertThat(FileExportStats.getTotalFailureCount()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void periodicSelectionAndPreparationFailuresShareOneSafeWarningPerPass(boolean findings) throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        if (findings) {
+            var selection = issue("selection");
+            var preparation = issue("preparation");
+            var healthy = issue("healthy");
+            when(selection.severity()).thenThrow(new IllegalStateException(FAILURE));
+            when(preparation.httpService()).thenThrow(new IllegalStateException("second failure"));
+            when(map.issues()).thenReturn(List.of(selection, preparation, healthy));
+        } else {
+            var selection = exchange("selection");
+            var preparation = exchange("preparation");
+            var healthy = exchange("healthy");
+            when(selection.request()).thenThrow(new IllegalStateException(FAILURE));
+            when(preparation.httpService()).thenThrow(new IllegalStateException("second failure"));
+            when(map.requestResponses()).thenReturn(List.of(selection, preparation, healthy));
+        }
+        configure(api);
+        List<String> events = runTwoPasses(findings ? FindingsIndexReporter.class : SitemapIndexReporter.class,
+                findings ? FindingsIndexReporter::pushNewIssuesOnly : SitemapIndexReporter::pushNewItemsOnly,
+                findings ? FindingsIndexReporter::stop : SitemapIndexReporter::stop);
+        String source = findings ? "Findings" : "Sitemap";
+        String prefix = "[PeriodicExport] " + source + ": ";
+        assertSafeFailure(events, prefix + "skipped 2 row(s)");
+        assertThat(events).filteredOn(line -> line.startsWith("WARN:" + prefix)).hasSize(2);
+        assertThat(events).noneMatch(line -> line.contains("second failure") || line.contains(prefix + "no new"));
+        assertThat(events).filteredOn(line -> line.contains(prefix + "1 new")).hasSize(1);
+        assertThat(Files.readAllLines(output(findings ? "findings" : "sitemap"))).hasSize(2)
+                .anyMatch(line -> line.contains("healthy"));
+        assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+    }
+
+    @Test
+    void failedIterationStillDiscardsPendingWorkWithoutRememberingItsKey() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        var first = issue("pending");
+        when(api.siteMap()).thenReturn(map);
+        List<AuditIssue> interrupted = new AbstractList<>() {
+            @Override public AuditIssue get(int index) {
+                if (index == 0) return first;
+                throw new IllegalStateException(FAILURE);
+            }
+            @Override public int size() { return 2; }
+        };
+        when(map.issues()).thenReturn(interrupted).thenReturn(List.of(first));
+        configure(api);
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(output("findings")).doesNotExist();
+        assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(Files.readString(output("findings"))).containsOnlyOnce("\"pending\"");
     }
 
     @Test

@@ -4,16 +4,19 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
+import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotMemoryBudget;
 import ai.anomalousvectors.tools.burp.utils.export.PreparedExportDocument;
 import ai.anomalousvectors.tools.burp.utils.search.BulkByteBudget;
 
 /**
- * Owns background snapshot reservations through synchronous batch delivery.
+ * Owns reservations and delivery batches for one periodic poll.
  *
  * <p>One background thread owns each instance. Flush held documents before waiting for more
  * capacity, since an oversized next item could otherwise wait on its own partial batch.
@@ -28,6 +31,9 @@ final class PreparedSnapshotBatch implements AutoCloseable {
     private final Map<String, PreparedExportDocument> pending = new LinkedHashMap<>();
     private final List<SnapshotMemoryBudget.Reservation> reservations = new ArrayList<>();
     private long bytes;
+    private int handedOff;
+    private int failedItems;
+    private String firstFailure;
 
     PreparedSnapshotBatch(int target, PeriodicExportSeenKeys seenKeys, BooleanSupplier active,
             Consumer<List<PreparedExportDocument>> sender) {
@@ -35,6 +41,20 @@ final class PreparedSnapshotBatch implements AutoCloseable {
         this.seenKeys = seenKeys;
         this.active = active;
         this.sender = sender;
+    }
+
+    /**
+     * Isolates work on one source row. Enumeration, admission and delivery failures must
+     * escape to the reporter because the remainder of the pass may no longer be safe.
+     */
+    <T> T readItem(Supplier<T> reader) {
+        try {
+            return reader.get();
+        } catch (RuntimeException failure) {
+            if (failure instanceof CancellationException || Thread.currentThread().isInterrupted()) throw failure;
+            if (++failedItems == 1) firstFailure = DiagnosticText.exceptionMessage(failure);
+            return null;
+        }
     }
 
     boolean prepare(long estimate, Supplier<String> fingerprint, Supplier<PreparedExportDocument> preparer)
@@ -49,9 +69,9 @@ final class PreparedSnapshotBatch implements AutoCloseable {
         boolean retained = false;
         try {
             if (!active.getAsBoolean()) return false;
-            String key = fingerprint.get();
-            if (pending.containsKey(key) || !seenKeys.isNew(key)) return false;
-            PreparedExportDocument document = preparer.get();
+            String key = readItem(fingerprint);
+            if (key == null || pending.containsKey(key) || !seenKeys.isNew(key)) return false;
+            PreparedExportDocument document = readItem(preparer);
             if (document == null || !active.getAsBoolean()) return false;
             long preparedBytes = document.resolvedBulkBytes();
             reservation.accountPreparedBytes(preparedBytes > Long.MAX_VALUE / 2L
@@ -73,9 +93,28 @@ final class PreparedSnapshotBatch implements AutoCloseable {
             // Once delivery starts, Files may have written and search may own retries,
             // even if the sender throws. Never return those keys to a later poll.
             pending.keySet().removeIf(key -> !seenKeys.claimNew(key));
-            if (!pending.isEmpty()) sender.accept(List.copyOf(pending.values()));
+            if (!pending.isEmpty()) {
+                sender.accept(List.copyOf(pending.values()));
+                handedOff += pending.size();
+            }
         } finally {
             close();
+        }
+    }
+
+    /** Reports the entire poll, including any earlier capacity-triggered flushes. */
+    void finish(String source, String noun, int checked) {
+        flush();
+        if (!active.getAsBoolean()) return;
+        String prefix = "[PeriodicExport] " + source + ": ";
+        if (failedItems > 0) {
+            Logger.logWarnPanelOnly(prefix + "skipped " + failedItems
+                    + " row(s) during selection or preparation; first error: " + firstFailure);
+        }
+        if (handedOff > 0) {
+            Logger.logInfoPanelOnly(prefix + handedOff + " new " + noun + "(s); " + checked + " in-scope checked.");
+        } else if (checked > 0 && failedItems == 0) {
+            Logger.logDebug(prefix + "no new " + noun + "s; " + checked + " in-scope checked.");
         }
     }
 

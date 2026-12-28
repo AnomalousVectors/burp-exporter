@@ -342,11 +342,7 @@ public final class FindingsIndexReporter {
                             state.processed,
                             state.skippedNonExportable,
                             state.skippedScope);
-                    if (work == null) {
-                        return null;
-                    }
-                    Map<String, Object> doc = buildFindingDoc(work.issue(), work.burpInScope());
-                    return ExportDocumentIdentity.prepare(indexName, "findings", doc);
+                    return work == null ? null : prepareStartupFinding(indexName, work);
                 }),
                 (chunk, outcome, nextChunkTarget) ->
                         BulkOutcomeRecorder.record(
@@ -509,11 +505,7 @@ public final class FindingsIndexReporter {
                             processed,
                             skippedNonExportable,
                             skippedScope);
-                    if (work == null) {
-                        return null;
-                    }
-                    Map<String, Object> doc = buildFindingDoc(work.issue(), work.burpInScope());
-                    return ExportDocumentIdentity.prepare(indexName, "findings", doc);
+                    return work == null ? null : prepareStartupFinding(indexName, work);
                 }),
                 (chunk, outcome, nextChunkTarget) ->
                         BulkOutcomeRecorder.record(
@@ -573,8 +565,22 @@ public final class FindingsIndexReporter {
             skippedScope.incrementAndGet();
             return null;
         }
-        PERIODIC_EXPORT_SEEN_KEYS.recordSeen(SnapshotExportFingerprints.findingItemKey(issue));
         return new FindingWorkItem(issue, burpInScope);
+    }
+
+    private static PreparedExportDocument prepareStartupFinding(String indexName, FindingWorkItem work) {
+        String key = SnapshotExportFingerprints.findingItemKey(work.issue());
+        Map<String, Object> doc = buildFindingDoc(work.issue(), work.burpInScope());
+        PreparedExportDocument prepared = ExportDocumentIdentity.prepare(indexName, "findings", doc);
+        PERIODIC_EXPORT_SEEN_KEYS.recordSeen(key);
+        return prepared;
+    }
+
+    private static FindingWorkItem toPeriodicWorkItem(MontoyaApi api, ConfigState.State state, AuditIssue issue) {
+        if (!eligible(issue)) return null;
+        String url = nullToEmpty(issue.baseUrl());
+        boolean burpInScope = safeBurpInScope(api, url);
+        return ScopeFilter.shouldExport(state, url, burpInScope) ? new FindingWorkItem(issue, burpInScope) : null;
     }
 
     private static void pushIncrementalIssues(
@@ -583,7 +589,6 @@ public final class FindingsIndexReporter {
             ConfigState.State state) {
         int batchSize = BatchSizeController.getInstance().getCurrentBatchSize();
         int checked = 0;
-        int exported = 0;
 
         try (var batch = new PreparedSnapshotBatch(batchSize, PERIODIC_EXPORT_SEEN_KEYS,
                 () -> RuntimeConfig.isExportRunning() && !ExportRunContext.isStale(),
@@ -593,42 +598,22 @@ public final class FindingsIndexReporter {
                         || ExportRunContext.isStale() || !POLLING.canPoll()) {
                     break;
                 }
-                if (!eligible(issue)) {
-                    continue;
-                }
-                String issueUrl = issue.baseUrl() != null ? issue.baseUrl() : "";
-                boolean burpInScope = safeBurpInScope(api, issueUrl);
-                if (!ScopeFilter.shouldExport(state, issueUrl, burpInScope)) {
-                    continue;
-                }
+                FindingWorkItem work = batch.readItem(() -> toPeriodicWorkItem(api, state, issue));
+                if (work == null) continue;
                 checked++;
-                boolean added = batch.prepare(
+                batch.prepare(
                         SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.finding(issue)),
                         () -> SnapshotExportFingerprints.findingItemKey(issue,
                                 !state.snapshotOptions().issues().contains("existing")),
                         () -> {
-                            Map<String, Object> doc = buildFindingDoc(issue, burpInScope);
+                            Map<String, Object> doc = buildFindingDoc(issue, work.burpInScope());
                             return doc == null ? null : ExportDocumentIdentity.prepare(findingsIndexName(), "findings", doc);
                         });
-                if (added) exported++;
             }
-            batch.flush();
+            batch.finish("Findings", "issue", checked);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
-        logPeriodicExportSummary(checked, exported);
-    }
-
-    private static void logPeriodicExportSummary(int checked, int exported) {
-        if (checked <= 0) {
-            return;
-        }
-        if (exported > 0) {
-            Logger.logInfoPanelOnly("[PeriodicExport] Findings: " + exported
-                    + " new issue(s); " + checked + " in-scope checked.");
-            return;
-        }
-        Logger.logDebug("[PeriodicExport] Findings: no new issues; " + checked + " in-scope checked.");
     }
 
     /** Returns current Burp issues, tolerating transient lifecycle nulls. */

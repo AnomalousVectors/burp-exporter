@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -81,14 +82,40 @@ class PreparedSnapshotBatchTest {
         })) {
             assertThat(batch.prepare(1L, () -> "one", () -> null)).isFalse();
             assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
-            assertThatThrownBy(() -> batch.prepare(1L, () -> "one", () -> {
+            assertThat(batch.prepare(1L, () -> "one", () -> {
                 throw new IllegalStateException("preparation fixture");
-            })).isInstanceOf(IllegalStateException.class);
+            })).isFalse();
+            assertThat(keys.isNew("one")).isTrue();
             assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
             batch.prepare(1L, () -> "one", () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L));
             assertThatThrownBy(batch::flush).isInstanceOf(IllegalStateException.class);
             assertThat(keys.isNew("one")).isFalse();
             assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
+        }
+    }
+
+    @Test
+    void cancellationEscapesWithoutFlushingEarlierRows() {
+        assertThatThrownBy(() -> {
+            try (var batch = new PreparedSnapshotBatch(10, keys, () -> true, docs -> {
+                throw new AssertionError("cancelled poll");
+            })) {
+                batch.prepare(1L, () -> "one", () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L));
+                batch.prepare(1L, () -> "two", () -> { throw new CancellationException(); });
+            }
+        }).isInstanceOf(CancellationException.class);
+        assertThat(keys.trackedCount()).isZero();
+    }
+
+    @Test
+    void senderFailureDuringAutomaticFlushEscapesWithClaimIntact() {
+        try (var batch = new PreparedSnapshotBatch(1, keys, () -> true, docs -> {
+            throw new IllegalStateException("automatic delivery");
+        })) {
+            assertThatThrownBy(() -> batch.prepare(1L, () -> "one",
+                    () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L)))
+                    .isInstanceOf(IllegalStateException.class).hasMessage("automatic delivery");
+            assertThat(keys.isNew("one")).isFalse();
         }
     }
 
