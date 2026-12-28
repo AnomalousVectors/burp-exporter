@@ -22,6 +22,8 @@ import ai.anomalousvectors.tools.burp.utils.concurrent.SnapshotMemoryBudget;
 /** Exercises shared background admission with tiny documents and large estimates, not load. */
 @Timeout(15)
 class PreparedSnapshotBatchTest {
+    private final PeriodicExportSeenKeys keys = new PeriodicExportSeenKeys();
+
     @AfterEach
     void released() {
         assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
@@ -30,13 +32,15 @@ class PreparedSnapshotBatchTest {
     @Test
     void flushesPartialBatchBeforeWaitingForAnExclusiveNextItem() throws Exception {
         List<Integer> sent = new ArrayList<>();
-        try (var batch = new PreparedSnapshotBatch(100, () -> true, docs -> {
+        try (var batch = new PreparedSnapshotBatch(100, keys, () -> true, docs -> {
             assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isPositive();
             docs.forEach(doc -> sent.add(((Number) doc.document().get("sequence")).intValue()));
         })) {
-            batch.prepare(1L, () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L));
-            batch.prepare(Long.MAX_VALUE, () -> preparedTrafficDoc("tool-burp-traffic", 2, 100L));
+            batch.prepare(1L, () -> "one", () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L));
+            batch.prepare(Long.MAX_VALUE, () -> "two", () -> preparedTrafficDoc("tool-burp-traffic", 2, 100L));
             assertThat(sent).containsExactly(1);
+            assertThat(keys.isNew("one")).isFalse();
+            assertThat(keys.isNew("two")).isTrue();
             batch.flush();
         }
         assertThat(sent).containsExactly(1, 2);
@@ -50,11 +54,11 @@ class PreparedSnapshotBatchTest {
         try (var held = SnapshotMemoryBudget.shared().acquire(Long.MAX_VALUE, () -> true);
                 var worker = Executors.newSingleThreadExecutor()) {
             var pending = worker.submit(() -> {
-                try (var batch = new PreparedSnapshotBatch(10, () -> {
+                try (var batch = new PreparedSnapshotBatch(10, keys, () -> {
                     entered.countDown();
                     return active.get();
                 }, docs -> { throw new AssertionError("Cancelled batch must not send"); })) {
-                    return batch.prepare(1L, () -> {
+                    return batch.prepare(1L, () -> "one", () -> {
                         builds.incrementAndGet();
                         return preparedTrafficDoc("tool-burp-traffic", 1, 100L);
                     });
@@ -71,17 +75,19 @@ class PreparedSnapshotBatchTest {
 
     @Test
     void unchangedPreparationAndBothFailureStagesReleaseTheirOwnership() throws Exception {
-        try (var batch = new PreparedSnapshotBatch(10, () -> true, docs -> {
+        try (var batch = new PreparedSnapshotBatch(10, keys, () -> true, docs -> {
+            assertThat(keys.isNew("one")).isFalse();
             throw new IllegalStateException("delivery fixture");
         })) {
-            assertThat(batch.prepare(1L, () -> null)).isFalse();
+            assertThat(batch.prepare(1L, () -> "one", () -> null)).isFalse();
             assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
-            assertThatThrownBy(() -> batch.prepare(1L, () -> {
+            assertThatThrownBy(() -> batch.prepare(1L, () -> "one", () -> {
                 throw new IllegalStateException("preparation fixture");
             })).isInstanceOf(IllegalStateException.class);
             assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
-            batch.prepare(1L, () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L));
+            batch.prepare(1L, () -> "one", () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L));
             assertThatThrownBy(batch::flush).isInstanceOf(IllegalStateException.class);
+            assertThat(keys.isNew("one")).isFalse();
             assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
         }
     }
@@ -89,10 +95,35 @@ class PreparedSnapshotBatchTest {
     @Test
     void underestimatedPreparationIsReconciledAndCloseDoesNotSend() throws Exception {
         AtomicInteger sent = new AtomicInteger();
-        try (var batch = new PreparedSnapshotBatch(10, () -> true, docs -> sent.addAndGet(docs.size()))) {
-            batch.prepare(1L, () -> preparedTrafficDoc("tool-burp-traffic", 1, 100_000L));
+        try (var batch = new PreparedSnapshotBatch(10, keys, () -> true, docs -> sent.addAndGet(docs.size()))) {
+            batch.prepare(1L, () -> "one", () -> preparedTrafficDoc("tool-burp-traffic", 1, 100_000L));
             assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isEqualTo(4);
         }
         assertThat(sent.get()).isZero();
+        assertThat(keys.isNew("one")).isTrue();
+    }
+
+    @Test
+    void onlyHandedOffKeysSurviveCancellationAndDuplicatesNeverReachPreparation() throws Exception {
+        AtomicBoolean active = new AtomicBoolean(true);
+        List<Integer> sent = new ArrayList<>();
+        try (var batch = new PreparedSnapshotBatch(2, keys, active::get,
+                docs -> docs.forEach(doc -> sent.add(((Number) doc.document().get("sequence")).intValue())))) {
+            batch.prepare(1L, () -> "b", () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L));
+            assertThat(batch.prepare(1L, () -> "b", () -> {
+                throw new AssertionError("pending duplicate");
+            })).isFalse();
+            assertThat(keys.trackedCount()).isZero();
+            batch.prepare(1L, () -> "a", () -> preparedTrafficDoc("tool-burp-traffic", 2, 100L));
+            assertThat(batch.prepare(1L, () -> "b", () -> {
+                throw new AssertionError("already sent");
+            })).isFalse();
+            batch.prepare(1L, () -> "c", () -> preparedTrafficDoc("tool-burp-traffic", 3, 100L));
+            active.set(false);
+            batch.flush();
+        }
+        assertThat(sent).containsExactly(1, 2);
+        assertThat(keys.trackedCount()).isEqualTo(2);
+        assertThat(keys.isNew("c")).isTrue();
     }
 }

@@ -26,6 +26,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import ai.anomalousvectors.tools.burp.testutils.LazySchedulers;
 import ai.anomalousvectors.tools.burp.testutils.Reflect;
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.MontoyaApiProvider;
 import ai.anomalousvectors.tools.burp.utils.SystemMetrics;
@@ -97,6 +98,65 @@ class PeriodicReporterRecoveryTest {
         when(map.issues()).thenReturn(List.of(old, added, stopped, later));
         FindingsIndexReporter.pushNewIssuesOnly();
         assertThat(Files.readString(output("findings"))).contains("\"later\"").doesNotContain("while-stopped");
+    }
+
+    @Test
+    void findingsRetryDiscardedRowsWhenTheyReappearAfterAPreparationFailure() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var first = issue("first-pending");
+        var last = issue("last-recovered");
+        var recovered = last.httpService();
+        when(last.httpService()).thenThrow(new IllegalStateException(FAILURE)).thenReturn(recovered);
+        var rows = List.of(first, first, last);
+        when(map.issues()).thenReturn(List.of()).thenReturn(rows).thenReturn(List.of(last)).thenReturn(rows);
+        configure(api, new ConfigState.SnapshotOptions(List.of(), List.of("new")));
+        captureBoth();
+
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(output("findings")).doesNotExist();
+        assertThat(ExportStats.getSnapshotBuildAheadReservedBytes()).isZero();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(FileExportStats.getWrittenCount("findings")).isEqualTo(1);
+        FindingsIndexReporter.pushNewIssuesOnly();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        assertThat(FileExportStats.getWrittenCount("findings")).isEqualTo(2);
+        assertThat(Files.readString(output("findings")))
+                .containsOnlyOnce("\"first-pending\"").containsOnlyOnce("\"last-recovered\"");
+        assertThat(ExportStats.getSnapshotBuildAheadReservedBytes()).isZero();
+    }
+
+    @Test
+    void sitemapRecoversOnlyUnsentItemsAfterRepeatedFingerprintFailures() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var initial = exchange("initial");
+        var first = exchange("pending");
+        var last = exchange("last");
+        var request = last.request();
+        var wire = request.toByteArray();
+        when(request.toByteArray()).thenThrow(new IllegalStateException(FAILURE))
+                .thenThrow(new IllegalStateException(FAILURE)).thenReturn(wire);
+        when(map.requestResponses()).thenReturn(List.of(initial)).thenReturn(List.of(initial, first, first, last));
+        configure(api, new ConfigState.SnapshotOptions(List.of("existing", "new"), List.of()));
+        captureBoth();
+
+        for (int i = 0; i < 2; i++) {
+            SitemapIndexReporter.pushNewItemsOnly();
+            assertThat(FileExportStats.getWrittenCount("sitemap")).isEqualTo(1);
+            assertThat(ExportStats.getSnapshotBuildAheadReservedBytes()).isZero();
+        }
+        SitemapIndexReporter.pushNewItemsOnly();
+        SitemapIndexReporter.pushNewItemsOnly();
+        assertThat(FileExportStats.getWrittenCount("sitemap")).isEqualTo(3);
+        var lines = Files.readAllLines(output("sitemap"));
+        assertThat(lines).hasSize(6);
+        assertThat(lines.get(1)).contains("example.invalid/initial");
+        assertThat(lines.get(3)).contains("example.invalid/pending");
+        assertThat(lines.get(5)).contains("example.invalid/last");
+        assertThat(ExportStats.getSnapshotBuildAheadReservedBytes()).isZero();
     }
 
     @Test

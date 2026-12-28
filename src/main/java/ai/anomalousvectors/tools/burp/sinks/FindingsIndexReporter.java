@@ -585,7 +585,7 @@ public final class FindingsIndexReporter {
         int checked = 0;
         int exported = 0;
 
-        try (var batch = new PreparedSnapshotBatch(batchSize,
+        try (var batch = new PreparedSnapshotBatch(batchSize, PERIODIC_EXPORT_SEEN_KEYS,
                 () -> RuntimeConfig.isExportRunning() && !ExportRunContext.isStale(),
                 FindingsIndexReporter::flushPreparedBatch)) {
             for (AuditIssue issue : issues) {
@@ -603,14 +603,12 @@ public final class FindingsIndexReporter {
                 }
                 checked++;
                 boolean added = batch.prepare(
-                        SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.finding(issue)), () -> {
-                            String itemKey = SnapshotExportFingerprints.findingItemKey(issue,
-                                    !state.snapshotOptions().issues().contains("existing"));
-                            if (!PERIODIC_EXPORT_SEEN_KEYS.isNew(itemKey)) return null;
+                        SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.finding(issue)),
+                        () -> SnapshotExportFingerprints.findingItemKey(issue,
+                                !state.snapshotOptions().issues().contains("existing")),
+                        () -> {
                             Map<String, Object> doc = buildFindingDoc(issue, burpInScope);
-                            if (doc == null) return null;
-                            PreparedExportDocument prepared = ExportDocumentIdentity.prepare(findingsIndexName(), "findings", doc);
-                            return PERIODIC_EXPORT_SEEN_KEYS.claimNew(itemKey) ? prepared : null;
+                            return doc == null ? null : ExportDocumentIdentity.prepare(findingsIndexName(), "findings", doc);
                         });
                 if (added) exported++;
             }

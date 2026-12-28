@@ -508,7 +508,7 @@ public final class SitemapIndexReporter {
         int checked = 0;
         int exported = 0;
 
-        try (var batch = new PreparedSnapshotBatch(batchTarget,
+        try (var batch = new PreparedSnapshotBatch(batchTarget, PERIODIC_EXPORT_SEEN_KEYS,
                 () -> RuntimeConfig.isExportRunning() && !ExportRunContext.isStale(),
                 SitemapIndexReporter::flushBatch)) {
             for (HttpRequestResponse item : items) {
@@ -524,13 +524,11 @@ public final class SitemapIndexReporter {
                 }
                 checked++;
                 boolean added = batch.prepare(
-                        SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.exchange(work.item())), () -> {
-                            String itemKey = SnapshotExportFingerprints.sitemapEntryFingerprint(work.item());
-                            if (!PERIODIC_EXPORT_SEEN_KEYS.isNew(itemKey)) return null;
+                        SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.exchange(work.item())),
+                        () -> SnapshotExportFingerprints.sitemapEntryFingerprint(work.item()),
+                        () -> {
                             Map<String, Object> doc = buildSitemapDoc(work.item(), work.burpInScope());
-                            if (doc == null) return null;
-                            PreparedExportDocument prepared = ExportDocumentIdentity.prepare(indexName, "sitemap", doc);
-                            return PERIODIC_EXPORT_SEEN_KEYS.claimNew(itemKey) ? prepared : null;
+                            return doc == null ? null : ExportDocumentIdentity.prepare(indexName, "sitemap", doc);
                         });
                 if (added) exported++;
             }
