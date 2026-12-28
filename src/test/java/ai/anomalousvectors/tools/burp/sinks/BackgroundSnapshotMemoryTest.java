@@ -64,8 +64,7 @@ class BackgroundSnapshotMemoryTest {
         when(issue.severity()).thenReturn(AuditIssueSeverity.HIGH);
         when(issue.baseUrl()).thenReturn("https://example.test/memory");
         when(issue.name()).thenReturn("Fixture finding");
-        when(issue.detail()).thenReturn("retained detail");
-        when(issue.requestResponses()).thenAnswer(call -> { estimated.countDown(); return List.of(); });
+        when(issue.detail()).thenAnswer(call -> { estimated.countDown(); return "retained detail"; });
         when(siteMap.issues()).thenReturn(List.of(issue));
         HttpRequest request = mock(HttpRequest.class);
         HttpService service = mock(HttpService.class);
@@ -92,8 +91,13 @@ class BackgroundSnapshotMemoryTest {
             try (var held = SnapshotMemoryBudget.shared().acquire(Long.MAX_VALUE, () -> true)) {
                 pending = worker.submit(push);
                 assertThat(estimated.await(2, TimeUnit.SECONDS)).isTrue();
-                if (findings) verify(issue, never()).definition();
-                else verify(wire, never()).getBytes();
+                if (findings) {
+                    verify(issue, never()).definition();
+                    verify(issue, never()).requestResponses();
+                    verify(issue, never()).collaboratorInteractions();
+                } else {
+                    verify(wire, never()).getBytes();
+                }
                 if (restart) {
                     RuntimeConfig.setExportRunning(false);
                     RuntimeConfig.setExportRunning(true);

@@ -48,6 +48,53 @@ class PreparedSnapshotBatchTest {
     }
 
     @Test
+    void exclusiveEvidenceRechecksTheIdentityAfterFlushingAndSkipsTheNewlyClaimedKey() throws Exception {
+        List<Integer> sent = new ArrayList<>();
+        AtomicInteger reads = new AtomicInteger();
+        try (var batch = new PreparedSnapshotBatch(10, keys, () -> true, docs -> {
+            assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isOne();
+            sent.add(docs.size());
+        })) {
+            batch.prepare(1L, () -> "first", () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L));
+            assertThat(batch.prepare(1L, () -> reads.incrementAndGet() == 1 ? "temporary" : "first",
+                    value -> value, value -> Long.MAX_VALUE, value -> {
+                        throw new AssertionError("identity now matches the handed-off row");
+                    })).isFalse();
+            assertThat(reads.get()).isEqualTo(2);
+            assertThat(sent).containsExactly(1);
+            assertThat(keys.isNew("temporary")).isTrue();
+            assertThat(keys.isNew("first")).isFalse();
+        }
+    }
+
+    @Test
+    void exclusiveEvidenceWaitReleasesKeyCapacityAndRetirementLeavesTheRowUnclaimed() throws Exception {
+        AtomicBoolean active = new AtomicBoolean(true);
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicBoolean estimated = new AtomicBoolean();
+        try (var worker = Executors.newSingleThreadExecutor();
+                var held = SnapshotMemoryBudget.shared().acquire(1L, () -> true)) {
+            assertThat(held).isNotNull();
+            var result = worker.submit(() -> {
+                try (var batch = new PreparedSnapshotBatch(10, keys, () -> {
+                    if (estimated.get() && ExportStats.getSnapshotBuildAheadReservedPermits() == 1) waiting.countDown();
+                    return active.get();
+                }, docs -> { throw new AssertionError("retired sender"); })) {
+                    return batch.prepare(1L, () -> "new", value -> value, value -> {
+                        estimated.set(true);
+                        return Long.MAX_VALUE;
+                    }, value -> { throw new AssertionError("exclusive capacity unavailable"); });
+                }
+            });
+            assertThat(waiting.await(2, TimeUnit.SECONDS)).isTrue();
+            active.set(false);
+            assertThat(result.get(2, TimeUnit.SECONDS)).isFalse();
+            assertThat(ExportStats.getSnapshotBuildAheadReservedPermits()).isOne();
+            assertThat(keys.isNew("new")).isTrue();
+        }
+    }
+
+    @Test
     void competingOwnerPreventsPreparationAndCancellationDoesNotStealItsReservation() throws Exception {
         AtomicBoolean active = new AtomicBoolean(true);
         AtomicInteger builds = new AtomicInteger();
@@ -102,6 +149,20 @@ class PreparedSnapshotBatchTest {
             })) {
                 batch.prepare(1L, () -> "one", () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L));
                 batch.prepare(1L, () -> "two", () -> { throw new CancellationException(); });
+            }
+        }).isInstanceOf(CancellationException.class);
+        assertThat(keys.trackedCount()).isZero();
+    }
+
+    @Test
+    void cancelledEvidenceEstimateCannotForceAnEarlyFlush() {
+        assertThatThrownBy(() -> {
+            try (var batch = new PreparedSnapshotBatch(10, keys, () -> true, docs -> {
+                throw new AssertionError("cancelled poll");
+            })) {
+                batch.prepare(1L, () -> "one", () -> preparedTrafficDoc("tool-burp-traffic", 1, 100L));
+                batch.prepare(1L, () -> "two", value -> value, value -> { throw new CancellationException(); },
+                        value -> { throw new AssertionError("cancelled preparation"); });
             }
         }).isInstanceOf(CancellationException.class);
         assertThat(keys.trackedCount()).isZero();

@@ -62,7 +62,7 @@ public final class SitemapIndexReporter {
     private static final AtomicReference<ExportRunToken> sourceReadFailureRun = new AtomicReference<>();
     private static final PeriodicSnapshotPolling<HttpRequestResponse> POLLING = new PeriodicSnapshotPolling<>(
             StartupSnapshotCoordinator.Lane.SITEMAP, "Sitemap", SCHEDULER, SitemapIndexReporter::pushNewItemsOnly,
-            siteMap -> siteMap.requestResponses(), SnapshotMemoryEstimate::exchange,
+            siteMap -> siteMap.requestResponses(), item -> true, SnapshotMemoryEstimate::exchange,
             item -> {
                 if (item.request() == null) throw new IllegalStateException("Missing Sitemap baseline request.");
                 return SnapshotExportFingerprints.sitemapEntryFingerprint(item);
@@ -525,7 +525,7 @@ public final class SitemapIndexReporter {
                 }
                 checked++;
                 batch.prepare(
-                        SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.exchange(work.item())),
+                        SnapshotMemoryEstimate.periodic(() -> SnapshotMemoryEstimate.exchange(work.item())),
                         () -> SnapshotExportFingerprints.sitemapEntryFingerprint(work.item()),
                         () -> {
                             Map<String, Object> doc = buildSitemapDoc(work.item(), work.burpInScope());

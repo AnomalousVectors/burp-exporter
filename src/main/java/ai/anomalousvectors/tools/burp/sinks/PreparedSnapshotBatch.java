@@ -9,6 +9,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 
 import ai.anomalousvectors.tools.burp.utils.DiagnosticText;
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -60,39 +61,60 @@ final class PreparedSnapshotBatch implements AutoCloseable {
 
     boolean prepare(long estimate, Supplier<String> fingerprint, Supplier<PreparedExportDocument> preparer)
             throws InterruptedException {
-        return prepare(estimate, fingerprint, Function.identity(), ignored -> preparer.get());
+        return prepare(estimate, fingerprint, Function.identity(), ignored -> estimate, ignored -> preparer.get());
     }
 
-    /** Keeps the identity local to this reservation, including when the key is already known. */
-    <T> boolean prepare(long estimate, Supplier<T> reader, Function<T, String> fingerprint,
-            Function<T, PreparedExportDocument> preparer) throws InterruptedException {
+    private SnapshotMemoryBudget.Reservation reserve(long estimate) throws InterruptedException {
         SnapshotMemoryBudget budget = SnapshotMemoryBudget.shared();
         SnapshotMemoryBudget.Reservation reservation = budget.tryAcquire(estimate, active);
-        if (reservation == null) {
-            flush();
-            reservation = budget.acquire(estimate, active);
-        }
-        if (reservation == null) return false;
-        boolean retained = false;
-        try {
-            if (!active.getAsBoolean()) return false;
-            T identity = readItem(reader);
-            if (identity == null) return false;
-            String key = readItem(() -> fingerprint.apply(identity));
-            if (key == null || pending.containsKey(key) || !seenKeys.isNew(key)) return false;
-            PreparedExportDocument document = readItem(() -> preparer.apply(identity));
-            if (document == null || !active.getAsBoolean()) return false;
-            long preparedBytes = document.resolvedBulkBytes();
-            reservation.accountPreparedBytes(preparedBytes > Long.MAX_VALUE / 2L
-                    ? Long.MAX_VALUE : preparedBytes * 2L);
-            pending.put(key, document);
-            reservations.add(reservation);
-            retained = true;
-            bytes += preparedBytes;
-            if (pending.size() >= target || bytes >= BulkByteBudget.currentMaxBytes()) flush();
-            return true;
-        } finally {
-            if (!retained) reservation.close();
+        if (reservation != null) return reservation;
+        flush();
+        return budget.acquire(estimate, active);
+    }
+
+    /**
+     * Checks the key under admission before estimating evidence for an unseen document.
+     * Reuse the identity on immediate admission. If the larger reservation cannot fit,
+     * discard the identity before flushing or waiting, then recheck under full admission.
+     * Only the final comparison supplies the document and its pending key.
+     */
+    <T> boolean prepare(long keyEstimate, Supplier<T> reader, Function<T, String> fingerprint,
+            ToLongFunction<T> documentEstimate, Function<T, PreparedExportDocument> preparer)
+            throws InterruptedException {
+        long estimate = keyEstimate;
+        while (true) {
+            SnapshotMemoryBudget.Reservation reservation = reserve(estimate);
+            if (reservation == null) return false;
+            boolean retained = false;
+            try {
+                if (!active.getAsBoolean()) return false;
+                T identity = readItem(reader);
+                if (identity == null) return false;
+                String key = readItem(() -> fingerprint.apply(identity));
+                if (key == null || pending.containsKey(key) || !seenKeys.isNew(key)) return false;
+                if (estimate == keyEstimate) {
+                    estimate = SnapshotMemoryEstimate.periodic(() -> documentEstimate.applyAsLong(identity));
+                    if (estimate > keyEstimate) {
+                        reservation.close();
+                        reservation = SnapshotMemoryBudget.shared().tryAcquire(estimate, active);
+                        if (reservation == null) continue;
+                    }
+                }
+                if (!active.getAsBoolean()) return false;
+                PreparedExportDocument document = readItem(() -> preparer.apply(identity));
+                if (document == null || !active.getAsBoolean()) return false;
+                long preparedBytes = document.resolvedBulkBytes();
+                reservation.accountPreparedBytes(preparedBytes > Long.MAX_VALUE / 2L
+                        ? Long.MAX_VALUE : preparedBytes * 2L);
+                pending.put(key, document);
+                reservations.add(reservation);
+                retained = true;
+                bytes += preparedBytes;
+                if (pending.size() >= target || bytes >= BulkByteBudget.currentMaxBytes()) flush();
+                return true;
+            } finally {
+                if (!retained && reservation != null) reservation.close();
+            }
         }
     }
 

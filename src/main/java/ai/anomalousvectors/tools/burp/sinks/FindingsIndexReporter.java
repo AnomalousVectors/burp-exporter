@@ -87,9 +87,8 @@ public final class FindingsIndexReporter {
     private static final ReporterRunActivity RUN_ACTIVITY = new ReporterRunActivity();
     private static final PeriodicSnapshotPolling<AuditIssue> POLLING = new PeriodicSnapshotPolling<>(
             StartupSnapshotCoordinator.Lane.FINDINGS, "Findings", SCHEDULER, FindingsIndexReporter::pushNewIssuesOnly,
-            siteMap -> siteMap.issues(), SnapshotMemoryEstimate::finding,
-            issue -> eligible(issue) ? SnapshotExportFingerprints.findingItemKey(issue, true) : null,
-            PERIODIC_EXPORT_SEEN_KEYS);
+            siteMap -> siteMap.issues(), FindingsIndexReporter::eligible, SnapshotMemoryEstimate::findingKey,
+            issue -> SnapshotExportFingerprints.findingItemKey(issue, true), PERIODIC_EXPORT_SEEN_KEYS);
 
     private FindingsIndexReporter() {}
 
@@ -613,9 +612,10 @@ public final class FindingsIndexReporter {
                 if (work == null) continue;
                 checked++;
                 batch.prepare(
-                        SnapshotMemoryEstimate.conservative(() -> SnapshotMemoryEstimate.finding(issue)),
+                        SnapshotMemoryEstimate.periodic(() -> SnapshotMemoryEstimate.findingKey(issue)),
                         () -> SnapshotExportFingerprints.findingIdentity(issue, work.url(), requireComplete),
                         identity -> identity.key(),
+                        identity -> SnapshotMemoryEstimate.finding(issue, identity::detail),
                         identity -> ExportDocumentIdentity.prepare(
                                 findingsIndexName(), "findings", buildFindingDoc(work, identity)));
             }

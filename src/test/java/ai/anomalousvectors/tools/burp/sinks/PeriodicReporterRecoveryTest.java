@@ -3,6 +3,7 @@ package ai.anomalousvectors.tools.burp.sinks;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -102,6 +103,44 @@ class PeriodicReporterRecoveryTest {
         when(map.issues()).thenReturn(List.of(old, added, stopped, later));
         FindingsIndexReporter.pushNewIssuesOnly();
         assertThat(Files.readString(output("findings"))).contains("\"later\"").doesNotContain("while-stopped");
+    }
+
+    @Test
+    void newOnlyComparesEligibleDetailsAcrossScopeChangesWithoutReadingKnownEvidence() throws Exception {
+        var api = mock(MontoyaApi.class);
+        var map = mock(SiteMap.class);
+        when(api.siteMap()).thenReturn(map);
+        var retained = issue("retained");
+        var excluded = issue("excluded");
+        var added = issue("added");
+        when(excluded.severity()).thenReturn(AuditIssueSeverity.FALSE_POSITIVE);
+        String large = "界".repeat(128 * 1024);
+        when(retained.detail()).thenReturn(large);
+        when(retained.definition()).thenAnswer(call -> {
+            assertThat(ExportStats.getSnapshotBuildAheadReservedBytes())
+                    .isGreaterThanOrEqualTo(large.getBytes(StandardCharsets.UTF_8).length);
+            return null;
+        });
+        when(map.issues()).thenReturn(List.of(retained, excluded))
+                .thenReturn(List.of(retained, excluded, added, added));
+        configure(api, new ConfigState.SnapshotOptions(List.of(), List.of("new")));
+        var all = RuntimeConfig.getState();
+        RuntimeConfig.updateState(new ConfigState.State(all.dataSources(), ConfigKeys.SCOPE_CUSTOM, List.of(),
+                all.sinks(), all.settingsSub(), all.trafficToolTypes(), all.snapshotOptions(), null));
+        captureBoth();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        verify(added, never()).detail();
+        RuntimeConfig.updateState(all);
+        FindingsIndexReporter.pushNewIssuesOnly();
+        FindingsIndexReporter.pushNewIssuesOnly();
+        verify(excluded, never()).detail();
+        verify(retained, times(3)).definition();
+        verify(retained, never()).requestResponses();
+        verify(retained, never()).remediation();
+        verify(retained, never()).collaboratorInteractions();
+        verify(added, times(2)).requestResponses();
+        assertThat(Files.readAllLines(output("findings"))).hasSize(2).last().asString().contains("\"added\"");
+        assertThat(ExportStats.getSnapshotBuildAheadReservedBytes()).isZero();
     }
 
     @Test

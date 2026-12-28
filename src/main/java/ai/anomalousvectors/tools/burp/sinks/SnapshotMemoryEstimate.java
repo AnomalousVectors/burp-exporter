@@ -1,6 +1,8 @@
 package ai.anomalousvectors.tools.burp.sinks;
 
+import java.util.concurrent.CancellationException;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import ai.anomalousvectors.tools.burp.utils.concurrent.HistoryEstimateTiming;
 import ai.anomalousvectors.tools.burp.utils.concurrent.HistoryEstimateTiming.Phase;
@@ -20,9 +22,21 @@ final class SnapshotMemoryEstimate {
     private SnapshotMemoryEstimate() {}
 
     static long conservative(LongSupplier estimator) {
+        return conservative(estimator, false);
+    }
+
+    /** A canceled poll must not request exclusive capacity and flush pending rows. */
+    static long periodic(LongSupplier estimator) {
+        return conservative(estimator, true);
+    }
+
+    private static long conservative(LongSupplier estimator, boolean polling) {
         try {
             return estimator.getAsLong();
         } catch (RuntimeException unavailable) {
+            if (polling && (unavailable instanceof CancellationException || Thread.currentThread().isInterrupted())) {
+                throw unavailable;
+            }
             return SnapshotExportEngine.maxBuildAheadBytes();
         }
     }
@@ -46,13 +60,21 @@ final class SnapshotMemoryEstimate {
         return add(http(item.upgradeRequest(), null, null), scaled(payload == null ? 0L : payload.length()));
     }
 
+    /** Covers detail encoding for the key without inspecting evidence or Collaborator data. */
+    static long findingKey(AuditIssue issue) {
+        return add(BASE_BYTES, scaled(length(issue.detail())));
+    }
+
     static long finding(AuditIssue issue) {
-        if (issue == null) return BASE_BYTES;
+        return issue == null ? BASE_BYTES : finding(issue, issue::detail);
+    }
+
+    static long finding(AuditIssue issue, Supplier<String> detail) {
         // Collaborator data can contain additional raw messages outside requestResponses().
         // Keep that less predictable source exclusive rather than copying it for an estimate.
         var interactions = issue.collaboratorInteractions();
         if (interactions != null && !interactions.isEmpty()) return SnapshotExportEngine.maxBuildAheadBytes();
-        long bytes = add(BASE_BYTES, scaled(length(issue.detail()) + length(issue.remediation())));
+        long bytes = add(BASE_BYTES, scaled(length(detail.get()) + length(issue.remediation())));
         var exchanges = issue.requestResponses();
         if (exchanges != null) {
             for (HttpRequestResponse exchange : exchanges) bytes = add(bytes, exchange(exchange));

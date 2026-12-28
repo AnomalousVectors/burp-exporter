@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.ToLongFunction;
 
 import ai.anomalousvectors.tools.burp.utils.Logger;
@@ -25,6 +26,7 @@ final class PeriodicSnapshotPolling<T> {
     private final LazyScheduler scheduler;
     private final Runnable poll;
     private final Function<SiteMap, List<T>> read;
+    private final Predicate<T> eligible;
     private final ToLongFunction<T> estimate;
     private final Function<T, String> fingerprint;
     private final PeriodicExportSeenKeys keys;
@@ -33,13 +35,14 @@ final class PeriodicSnapshotPolling<T> {
     private ExportRunToken ready;
 
     PeriodicSnapshotPolling(Lane lane, String label, LazyScheduler scheduler, Runnable poll,
-            Function<SiteMap, List<T>> read, ToLongFunction<T> estimate, Function<T, String> fingerprint,
-            PeriodicExportSeenKeys keys) {
+            Function<SiteMap, List<T>> read, Predicate<T> eligible, ToLongFunction<T> estimate,
+            Function<T, String> fingerprint, PeriodicExportSeenKeys keys) {
         this.lane = lane;
         this.label = label;
         this.scheduler = scheduler;
         this.poll = poll;
         this.read = read;
+        this.eligible = eligible;
         this.estimate = estimate;
         this.fingerprint = fingerprint;
         this.keys = keys;
@@ -133,8 +136,9 @@ final class PeriodicSnapshotPolling<T> {
             for (int i = offset; i < end; i++) {
                 if (!RuntimeConfig.isExportRunActive(token)) return;
                 T item = items.get(i);
-                if (item == null) continue;
-                long bytes = SnapshotMemoryEstimate.conservative(() -> estimate.applyAsLong(item));
+                // Baseline all eligible entries, including ones outside the current scope.
+                if (item == null || !eligible.test(item)) continue;
+                long bytes = SnapshotMemoryEstimate.periodic(() -> estimate.applyAsLong(item));
                 try (var reservation = SnapshotMemoryBudget.shared().acquire(bytes,
                         () -> RuntimeConfig.isExportRunActive(token))) {
                     if (reservation == null) return;
