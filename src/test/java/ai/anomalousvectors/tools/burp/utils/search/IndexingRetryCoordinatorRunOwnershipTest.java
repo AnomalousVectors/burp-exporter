@@ -596,6 +596,137 @@ class IndexingRetryCoordinatorRunOwnershipTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"throttled", "mixed", "ordinary"})
+    void onlyFullyThrottledBatchesBypassInlineRetry(String kind) {
+        var controller = BatchSizeController.getInstance();
+        BatchSizeController.setInstance(BatchSizeController.isolatedController());
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            BulkRateLimitBackoff.resetForStart();
+            var batch = List.of(document("first"), document("second"));
+            var throttle = new SearchClientWrapper.FailedItem(0, "es_rejected_execution_exception", "busy");
+            var ordinary = new SearchClientWrapper.FailedItem(0, "unavailable_shards_exception", "retry");
+            boolean throttled = kind.equals("throttled");
+            var failure = new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(0, 2),
+                    List.of(kind.equals("ordinary") ? ordinary : throttle,
+                            throttled ? new SearchClientWrapper.FailedItem(1, "circuit_breaking_exception", "busy")
+                                    : ordinary.atIndex(1)));
+            var success = new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(2, 2), List.of());
+            var sends = new AtomicInteger();
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(URL, INDEX, batch))
+                    .thenAnswer(invocation -> sends.incrementAndGet() == 1 ? failure : success);
+            var coordinator = fixture.coordinator;
+            var result = coordinator.pushPreparedBulkWithResult(URL, INDEX, batch, "traffic");
+            assertThat(result.successCount()).isEqualTo(throttled ? 0 : 2);
+            assertThat(sends.get()).isEqualTo(throttled ? 1 : 2);
+            assertThat(ExportStats.getCapacityPressureEvents()).isEqualTo(throttled ? 1 : 0);
+            assertThat(BulkRateLimitBackoff.isCoolingDown(INDEX)).isEqualTo(throttled);
+            assertThat(BulkRateLimitBackoff.isCoolingDown("tool-burp-sitemap")).isFalse();
+            if (throttled) {
+                ExportStats.recordBulkBreakdown("traffic", result.breakdown());
+                assertThat(fixture.queue().snapshotDocuments(INDEX)).containsExactlyElementsOf(batch);
+                assertThat(ExportStats.getOutstandingFailureCount("traffic")).isEqualTo(2);
+                RuntimeConfig.setExportStopping(true);
+                RuntimeConfig.setExportRunning(false);
+                assertThat(coordinator.drainPendingRetriesDuringShutdown(200))
+                        .isEqualTo(new IndexingRetryCoordinator.StopDrainResult(0, 0, 2));
+                assertThat(sends.get()).isEqualTo(1);
+                BulkRateLimitBackoff.clearCooldownDeadline();
+                assertThat(coordinator.drainPendingRetriesDuringShutdown(2_000))
+                        .isEqualTo(new IndexingRetryCoordinator.StopDrainResult(2, 2, 0));
+                assertThat(sends.get()).isEqualTo(2);
+                assertThat(ExportStats.getRecoveredFailureCount("traffic")).isEqualTo(2);
+                assertThat(ExportStats.getOutstandingFailureCount("traffic")).isZero();
+            }
+            assertThat(fixture.queue().totalBytesEstimate()).isZero();
+            assertThat(ExportStats.getTotalPermanentDrops()).isZero();
+            assertThat(ExportStats.getTotalRetryQueueDrops()).isZero();
+        } finally {
+            BatchSizeController.setInstance(controller);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"prepared", "active", "stop", "single", "logs"})
+    void itemPressureReducesOnlyItsOwnBudgetAndRetainsOriginalOperations(String path) {
+        var controller = BatchSizeController.getInstance();
+        BatchSizeController.setInstance(BatchSizeController.isolatedController());
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            BulkRateLimitBackoff.resetForStart();
+            long ceiling = BulkByteBudget.ADAPTIVE_MAX_BYTES;
+            Reflect.getStatic(BulkByteBudget.class, "budgetBytes", AtomicLong.class).set(ceiling);
+            boolean logs = path.equals("logs");
+            String key = logs ? "exporter" : "traffic";
+            String index = RuntimeConfig.indexNameForKey(key);
+            var batch = logs ? List.of(
+                    new PreparedExportDocument("sent", index, key, Map.of(), 32, new byte[] {'{', '}'}),
+                    new PreparedExportDocument("retry", index, key, Map.of(), 32, new byte[] {'{', '}'}))
+                    : List.of(document("sent"), document("retry"));
+            var outcome = new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 2),
+                    List.of(new SearchClientWrapper.FailedItem(1, "es_rejected_execution_exception", "busy")));
+            var coordinator = fixture.coordinator;
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(URL, index, batch)).thenReturn(outcome);
+            switch (path) {
+                case "prepared" -> assertThat(coordinator.pushPreparedBulk(URL, index, batch, key)).isEqualTo(1);
+                case "logs" -> coordinator.pushAcceptedLogBatch(URL, batch);
+                case "single" -> {
+                    client.when(() -> SearchClientWrapper.doPushPreparedDocument(URL, batch.getLast()))
+                            .thenReturn(new SearchClientWrapper.SingleDocPushResult(false,
+                                    BulkOutcomeBreakdown.classified(0, 1), "busy",
+                                    List.of(outcome.failedItems.getFirst().atIndex(0))));
+                    assertThat(coordinator.pushPreparedDocumentWithResult(URL, batch.getLast()).success()).isFalse();
+                }
+                case "active", "stop" -> {
+                    fixture.queue().offerAll(index, batch);
+                    ExportStats.recordFailure(key, batch.size());
+                    if (path.equals("active")) {
+                        Object owner = Reflect.call(coordinator, "captureRetryOwnership");
+                        assertThat(Reflect.call(coordinator, "drainActivePass", owner, URL)).isEqualTo(true);
+                    } else {
+                        RuntimeConfig.setExportStopping(true);
+                        RuntimeConfig.setExportRunning(false);
+                        assertThat(coordinator.drainPendingRetriesDuringShutdown(250))
+                                .isEqualTo(new IndexingRetryCoordinator.StopDrainResult(2, 1, 1));
+                    }
+                    assertThat(ExportStats.getRecoveredFailureCount(key)).isEqualTo(1);
+                    assertThat(ExportStats.getOutstandingFailureCount(key)).isEqualTo(1);
+                }
+                default -> throw new AssertionError(path);
+            }
+            assertThat(fixture.queue().snapshotDocuments(index)).containsExactly(batch.getLast());
+            assertThat(fixture.queue().totalBytesEstimate()).isEqualTo(batch.getLast().estimatedBulkBytes());
+            assertThat(ExportStats.getTotalPermanentDrops()).isZero();
+            assertThat(ExportStats.getTotalRetryQueueDrops()).isZero();
+            assertThat(ExportStats.getCapacityPressureEvents()).isEqualTo(1);
+            assertThat(BulkRateLimitBackoff.isCoolingDown(index)).isTrue();
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(ceiling * 3 / 4);
+            BulkByteBudget.recordFailure();
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(ceiling * 3 / 8);
+        } finally {
+            BatchSizeController.setInstance(controller);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"document_too_large", "live_bulk_budget_exceeded"})
+    void sizeRejectionBesideSuccessPreservesTheBudgetAndRetryPolicy(String type) {
+        try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {
+            BulkRateLimitBackoff.resetForStart();
+            long before = BulkByteBudget.currentMaxBytes();
+            var batch = List.of(document("sent"), document("oversized"));
+            client.when(() -> SearchClientWrapper.doPushPreparedBulkWithDetails(URL, INDEX, batch))
+                    .thenReturn(new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.classified(1, 2),
+                            List.of(new SearchClientWrapper.FailedItem(1, type, "too large"))));
+            assertThat(fixture.coordinator.pushPreparedBulk(URL, INDEX, batch, "traffic")).isEqualTo(1);
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(before);
+            assertThat(ExportStats.getCapacityPressureEvents()).isZero();
+            boolean permanent = type.equals("document_too_large");
+            assertThat(ExportStats.getPermanentDrops("traffic")).isEqualTo(permanent ? 1 : 0);
+            assertThat(fixture.queue().snapshotDocuments(INDEX))
+                    .isEqualTo(permanent ? List.of() : List.of(batch.getLast()));
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"traffic-first", "sitemap-first", "mid-pass"})
     void activeDrainLeavesCoolingWorkQueuedAndResumesInAgeOrder(String order) {
         try (Fixture fixture = new Fixture(); var client = mockStatic(SearchClientWrapper.class)) {

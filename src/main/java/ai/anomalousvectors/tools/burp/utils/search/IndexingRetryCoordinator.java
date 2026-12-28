@@ -455,7 +455,8 @@ public final class IndexingRetryCoordinator {
      * Pushes prepared documents in bulk using pre-serialized NDJSON when available.
      *
      * <p>The method may block for retries and HTTP completion. Failed documents retain their
-     * prepared identity when accepted by the bounded retry queue.</p>
+     * prepared identity when accepted by the bounded retry queue. A batch consisting entirely
+     * of throttled items goes directly to that queue for retry after the index cooldown.</p>
      *
      * @param baseUrl destination URL; live runtime configuration takes precedence when available
      * @param indexName full target index name
@@ -521,7 +522,7 @@ public final class IndexingRetryCoordinator {
                 if (result.successCount() > 0) {
                     ExportStats.recordDatabaseSuccess();
                     BatchSizeController.getInstance().recordSuccess(result.successCount());
-                    BulkByteBudget.recordFailure();
+                    BulkByteBudget.recordFailure(result.failedItems);
                 }
                 filterCurrentFailures(ownership,
                         documents, result.failedItems, result.successCount(), indexName, indexKey);
@@ -537,7 +538,7 @@ public final class IndexingRetryCoordinator {
             }
             if (result.successCount() > 0) {
                 BatchSizeController.getInstance().recordPartialSuccess(result.successCount(), documents.size());
-                BulkByteBudget.recordFailure();
+                BulkByteBudget.recordFailure(result.failedItems);
                 consecutiveFailures.set(0);
                 ExportStats.recordDatabaseSuccess();
                 toQueue = filterCurrentFailures(ownership,
@@ -545,12 +546,14 @@ public final class IndexingRetryCoordinator {
                 failurePartitioned = true;
                 break;
             }
-            // Rate-limited whole-batch failures already set a shared cooldown. Queue immediately
-            // instead of stacking more prepared attempts on top of that wait.
-            if (BulkRateLimitBackoff.isCoolingDown() || attempt == maxAttempts) {
+            // HTTP pressure already set a shared cooldown. A fully throttled HTTP 200 needs
+            // partitioning now so the next attempt respects the index cooldown.
+            if (BulkRateLimitBackoff.isCoolingDown() || attempt == maxAttempts
+                    || (result.failedItems.size() == documents.size()
+                            && result.failedItems.stream().allMatch(item -> item.policy().retryableItemPressure()))) {
                 if (!SearchPushCancellation.shouldSuppressFailureAccounting()) {
                     BatchSizeController.getInstance().recordFailure(documents.size());
-                    BulkByteBudget.recordFailure();
+                    BulkByteBudget.recordFailure(result.failedItems);
                     ExportStats.recordDatabaseFailure();
                 }
                 toQueue = filterCurrentFailures(ownership,
@@ -885,7 +888,7 @@ public final class IndexingRetryCoordinator {
         if (sent == batch.size()) {
             noteFullPayloadBulkSuccess(indexKey, result.maxSuccessfulRequestBytes());
         } else {
-            BulkByteBudget.recordFailure();
+            BulkByteBudget.recordFailure(result.failedItems);
         }
         recordRetryRecovery(indexKey, batch, result);
         logRetryRecovery(indexKey, indexName, batch.size(), requeued, result);
@@ -1288,7 +1291,7 @@ public final class IndexingRetryCoordinator {
      *
      * <p>Live traffic, prepared snapshots, and retry drains use this method. Single exporter,
      * logging, Stats, and health-probe requests do not, so they cannot clear Soft Outage. A partial
-     * success must call {@link BulkByteBudget#recordFailure()} instead.</p>
+     * success must call {@link BulkByteBudget#recordFailure(List)} instead.</p>
      *
      * @param indexKey logical payload index key
      * @param bulkBytes successful NDJSON bytes
@@ -1775,7 +1778,7 @@ public final class IndexingRetryCoordinator {
             if (onlyTooLarge) return true;
             if (!SearchPushCancellation.shouldSuppressFailureAccounting()) {
                 BatchSizeController.getInstance().recordFailure(batch.size());
-                BulkByteBudget.recordFailure();
+                BulkByteBudget.recordFailure(result.failedItems);
                 ExportStats.recordDatabaseFailure();
             }
             logRetryDrainFailure(indexKey, indexName, batch.size(), requeued, result);
@@ -2070,8 +2073,8 @@ public final class IndexingRetryCoordinator {
      * Returns whether every unsuccessful document in {@code result} is a permanent local/server
      * size failure (no HTTP capacity signal).
      *
-     * <p>Search senders no longer emit size Permanent Drops locally; this still recognizes
-     * legacy or server-reported item failures of that type.</p>
+     * <p>A temporary live byte limit remains retryable. Only absolute fitting failures and
+     * permanent document size rejections qualify here.</p>
      */
     static boolean isOnlyDocumentTooLargeOutcome(
             List<PreparedExportDocument> documents,

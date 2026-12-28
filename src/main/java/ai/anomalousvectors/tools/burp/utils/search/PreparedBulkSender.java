@@ -281,7 +281,7 @@ public final class PreparedBulkSender {
                 // A retired permit waiter has no destination outcome. Stop owns any retry.
                 return new SearchClientWrapper.BulkResult(BulkOutcomeBreakdown.empty(), List.of());
             }
-            logPushFailure(indexName, e);
+            boolean hardPressure = logPushFailure(indexName, e);
             // Teardown cancellation has no destination outcome. Preserve that distinction before
             // diagnostic redaction, rather than inferring cancellation from a later error string.
             if (SearchPushCancellation.isUserStopInProgress()
@@ -291,7 +291,7 @@ public final class PreparedBulkSender {
             String reason = DiagnosticText.singleLine(
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                     1_024);
-            return failedBulkResult(fitted.size(), "transport_exception", reason);
+            return failedBulkResult(fitted.size(), "transport_exception", reason, hardPressure);
         }
     }
 
@@ -350,7 +350,8 @@ public final class PreparedBulkSender {
             detail += " Authentication rejected - verify credentials"
                     + " (bearer/API key/session token may have expired).";
         }
-        if (BulkRateLimitBackoff.isRateLimited(status)) {
+        boolean hardPressure = BulkRateLimitBackoff.isRateLimited(status);
+        if (hardPressure) {
             BulkRateLimitBackoff.noteRateLimited(status, response, indexName, "Prepared bulk");
         } else {
             Logger.logWarnPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
@@ -361,7 +362,7 @@ public final class PreparedBulkSender {
         return failedBulkResult(
                 attemptedCount,
                 "http_failure",
-                "Bulk HTTP request failed with status " + status);
+                "Bulk HTTP request failed with status " + status, hardPressure);
     }
 
     /**
@@ -397,10 +398,16 @@ public final class PreparedBulkSender {
 
     private static SearchClientWrapper.BulkResult failedBulkResult(
             int attemptedCount, String type, String reason) {
+        return failedBulkResult(attemptedCount, type, reason, false);
+    }
+
+    private static SearchClientWrapper.BulkResult failedBulkResult(
+            int attemptedCount, String type, String reason, boolean hardPressure) {
+        var policy = hardPressure ? BulkErrorClassification.HARD_PRESSURE : BulkErrorClassification.policy(type, reason);
         List<SearchClientWrapper.FailedItem> failedItems =
                 new ArrayList<>(Math.max(0, attemptedCount));
         for (int index = 0; index < attemptedCount; index++) {
-            failedItems.add(new SearchClientWrapper.FailedItem(index, type, reason));
+            failedItems.add(new SearchClientWrapper.FailedItem(index, type, reason, policy));
         }
         return new SearchClientWrapper.BulkResult(
                 BulkOutcomeBreakdown.classified(0, attemptedCount), failedItems);
@@ -450,14 +457,14 @@ public final class PreparedBulkSender {
                 + " absoluteMax=" + BulkByteBudget.ADAPTIVE_MAX_BYTES;
     }
 
-    private static void logPushFailure(String indexName, Exception e) {
+    private static boolean logPushFailure(String indexName, Exception e) {
         if (!ExportRunContext.allowsRunMutation()) {
-            return;
+            return false;
         }
         if (SearchPushCancellation.shouldSuppressPushFailure(e)) {
             Logger.logTrace(RuntimeConfig.searchDestinationLogPrefix() + " Prepared bulk cancelled for " + indexName + " ("
                     + SearchPushCancellation.cancelledPushLogSuffix(e) + ")");
-            return;
+            return false;
         }
         String msg = DiagnosticText.singleLine(
                 e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
@@ -465,7 +472,7 @@ public final class PreparedBulkSender {
         Logger.logWarnPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
                 + " Prepared bulk failed for " + indexName + ": " + msg);
         AmazonOpenSearchPressureLog.maybeNoteTransportPressure(msg, indexName, "Prepared bulk");
-        BulkRateLimitBackoff.noteTransportPressure(msg, indexName, "Prepared bulk");
+        return BulkRateLimitBackoff.noteTransportPressure(msg, indexName, "Prepared bulk");
     }
 
     private record RefittedPart(

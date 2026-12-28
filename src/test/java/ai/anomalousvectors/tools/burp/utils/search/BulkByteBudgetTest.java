@@ -217,6 +217,39 @@ class BulkByteBudgetTest {
     }
 
     @Test
+    void pressureCannotConsumeAnInterleavedFailureOrRepeatAfterRecovery() {
+        prepare();
+        try {
+            applyOpenSearchRuntime();
+            warmToCeiling();
+            var pressure = new SearchClientWrapper.FailedItem(0, "es_rejected_execution_exception", "busy");
+            var ordinary = new SearchClientWrapper.FailedItem(1, "unavailable_shards_exception", "retry");
+            BulkRateLimitBackoff.noteItemCapacityPressure("traffic", "Bulk item", "busy");
+            long reduced = BulkByteBudget.ADAPTIVE_MAX_BYTES * 3 / 4;
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(reduced);
+            BulkByteBudget.recordFailure(List.of(ordinary.atIndex(0)));
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(reduced / 2);
+            BulkByteBudget.recordFailure(List.of(pressure, ordinary));
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(reduced / 2);
+
+            BulkRateLimitBackoff.noteRateLimited(429, null, "traffic", "Prepared bulk");
+            var hard = new SearchClientWrapper.FailedItem(0, "http_failure", "redacted",
+                    BulkErrorClassification.HARD_PRESSURE);
+            BulkRateLimitBackoff.clearCooldownDeadline();
+            spacedSuccesses(OfferedLoadGovernor.RECOVERY_SUCCESS_STREAK);
+            stablePayloadWindows(1);
+            long grown = BulkByteBudget.currentMaxBytes();
+            assertThat(grown).isGreaterThan(BulkByteBudget.ADAPTIVE_MIN_BYTES);
+            BulkByteBudget.recordFailure(List.of(hard.atIndex(1)));
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(grown);
+            BulkByteBudget.recordFailure();
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(BulkByteBudget.ADAPTIVE_MIN_BYTES);
+        } finally {
+            restore();
+        }
+    }
+
+    @Test
     void unrelatedSuccessesCannotShortenAnIndexCooldownOrPrepayRecovery() {
         prepare();
         try {

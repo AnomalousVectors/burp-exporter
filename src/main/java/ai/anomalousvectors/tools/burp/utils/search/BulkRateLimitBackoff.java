@@ -249,17 +249,18 @@ public final class BulkRateLimitBackoff {
      * @param detail exception message or short cause; may be blank
      * @param indexName target index for the log line
      * @param pathLabel short path label such as {@code Prepared bulk} or {@code Chunked bulk}
+     * @return whether this failure signaled hard pressure, even under a longer active deadline
      */
-    static synchronized void noteTransportPressure(
+    static synchronized boolean noteTransportPressure(
             String detail, String indexName, String pathLabel) {
         if (!isTransientTransportDetail(detail)) {
-            return;
+            return false;
         }
         long delayMs = nextEscalatedBackoffMs(null);
         OfferedLoadGovernor.noteHardPressure();
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMs);
         if (!extendHardDeadline(deadlineNanos)) {
-            return;
+            return true;
         }
         String index = indexName == null || indexName.isBlank() ? "unknown" : indexName;
         String path = pathLabel == null || pathLabel.isBlank() ? "Bulk" : pathLabel;
@@ -271,6 +272,7 @@ public final class BulkRateLimitBackoff {
                 + " pressureStreak=" + PRESSURE_STREAK.get()
                 + " scope=cluster.");
         BulkByteBudget.applyRateLimitPressure(504, indexName, pathLabel, delayMs);
+        return true;
     }
 
     /**

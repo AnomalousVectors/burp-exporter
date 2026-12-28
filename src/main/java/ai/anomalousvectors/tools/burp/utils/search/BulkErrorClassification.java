@@ -61,12 +61,33 @@ public enum BulkErrorClassification {
     /**
      * Retry decisions derived before diagnostic text is redacted or shortened.
      * @param classification permanent or transient outcome
-     * @param sizeFailure whether only a local size limit rejected the document
+     * @param sizeFailure whether the document exceeded a size limit
      * @param maximumFit whether structural fitting exceeded the absolute search ceiling
-     * @param capacityPressure whether the existing type/reason policy identifies pressure
+     * @param capacityPressure whether the item type or reason indicates throttling
+     * @param hardPressure whether the transport already signaled cluster pressure
      */
     public record Policy(BulkErrorClassification classification, boolean sizeFailure,
-            boolean maximumFit, boolean capacityPressure) {}
+            boolean maximumFit, boolean capacityPressure, boolean hardPressure) {
+        /**
+         * Captures an item outcome without a request-level pressure signal.
+         *
+         * @param classification permanent or transient outcome
+         * @param sizeFailure whether the document exceeded a size limit
+         * @param maximumFit whether fitting exceeded the absolute ceiling
+         * @param capacityPressure whether the item indicates throttling
+         */
+        public Policy(BulkErrorClassification classification, boolean sizeFailure,
+                boolean maximumFit, boolean capacityPressure) {
+            this(classification, sizeFailure, maximumFit, capacityPressure, false);
+        }
+
+        boolean retryableItemPressure() {
+            return classification == TRANSIENT && capacityPressure;
+        }
+    }
+
+    // Propagates through split request position remapping without parsing diagnostic text.
+    static final Policy HARD_PRESSURE = new Policy(TRANSIENT, false, false, false, true);
 
     /**
      * Captures existing retry and pressure decisions without retaining raw error text.
@@ -76,7 +97,9 @@ public enum BulkErrorClassification {
      */
     public static Policy policy(String type, String reason) {
         boolean maximumFit = SEARCH_MAX_BUDGET_EXCEEDED_TYPE.equalsIgnoreCase(type);
-        return new Policy(of(type), maximumFit || DOCUMENT_TOO_LARGE_TYPE.equalsIgnoreCase(type),
+        boolean sizeFailure = maximumFit || DOCUMENT_TOO_LARGE_TYPE.equalsIgnoreCase(type)
+                || "live_bulk_budget_exceeded".equalsIgnoreCase(type);
+        return new Policy(of(type), sizeFailure,
                 maximumFit, BulkRateLimitBackoff.isItemCapacityPressure(type, reason));
     }
 }

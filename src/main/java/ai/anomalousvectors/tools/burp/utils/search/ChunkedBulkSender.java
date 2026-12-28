@@ -319,19 +319,20 @@ public final class ChunkedBulkSender {
                     Logger.logDebug(RuntimeConfig.searchDestinationLogPrefix()
                             + " ChunkedBulkSender push failed for " + indexName + ": " + reason);
                 }
-                result = failedResult(attemptedRef.get(), attemptedBytes, attemptedTrafficRoutes);
-                if (!ExportRunContext.allowsRunMutation()) {
-                    // Stale run: preserve the transport result without logs, retry, or pressure mutation.
-                } else if (SearchPushCancellation.shouldSuppressPushFailure(e)) {
+                boolean current = ExportRunContext.allowsRunMutation();
+                boolean cancelled = current && SearchPushCancellation.shouldSuppressPushFailure(e);
+                boolean hardPressure = current && !cancelled
+                        && BulkRateLimitBackoff.noteTransportPressure(reason, indexName, "Chunked bulk");
+                result = failedResult(attemptedRef.get(), attemptedBytes, attemptedTrafficRoutes, hardPressure);
+                if (cancelled) {
                     Logger.logTrace(RuntimeConfig.searchDestinationLogPrefix()
                             + " Chunked bulk cancelled for " + indexName + " ("
                             + SearchPushCancellation.cancelledPushLogSuffix(e) + ")");
-                } else {
+                } else if (current) {
                     Logger.logWarnPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
                             + " Chunked bulk push failed for " + indexName + ": " + reason
                             + formatFailureAttribution(result));
                     AmazonOpenSearchPressureLog.maybeNoteTransportPressure(reason, indexName, "Chunked bulk");
-                    BulkRateLimitBackoff.noteTransportPressure(reason, indexName, "Chunked bulk");
                 }
             } finally {
                 TrafficQueueEntry.emitFiles(ndjsonStream.acceptedEntriesForFileEmit);
@@ -491,7 +492,7 @@ public final class ChunkedBulkSender {
                     "Chunked NDJSON exceeded the live bulk budget before HTTP"
                             + " fittedBytes=" + body.length
                             + " liveBudget=" + liveBudget
-                            + " absoluteMax=" + BulkByteBudget.ADAPTIVE_MAX_BYTES);
+                            + " absoluteMax=" + BulkByteBudget.ADAPTIVE_MAX_BYTES, false);
         }
         return SearchBulkHttpExecutor.executeBulkPost(
                 baseUrl,
@@ -525,8 +526,9 @@ public final class ChunkedBulkSender {
                     IndexingRetryCoordinator.getInstance()
                             .noteHttpAuthorizationFailure(baseUrl, status);
                 }
-                Result failed = failedResult(attempted, attemptedBytes, attemptedTrafficRoutes);
-                if (BulkRateLimitBackoff.isRateLimited(status)) {
+                boolean hardPressure = BulkRateLimitBackoff.isRateLimited(status);
+                Result failed = failedResult(attempted, attemptedBytes, attemptedTrafficRoutes, hardPressure);
+                if (hardPressure) {
                     BulkRateLimitBackoff.noteRateLimited(status, response, indexName, "Chunked bulk");
                 } else {
                     Logger.logWarnPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
@@ -656,20 +658,26 @@ public final class ChunkedBulkSender {
             int attemptedCount,
             long attemptedBytes,
             List<TrafficRouteBucket.Route> attemptedTrafficRoutes) {
+        return failedResult(attemptedCount, attemptedBytes, attemptedTrafficRoutes, false);
+    }
+
+    private static Result failedResult(
+            int attemptedCount, long attemptedBytes,
+            List<TrafficRouteBucket.Route> attemptedTrafficRoutes, boolean hardPressure) {
         return failedResult(
                 attemptedCount,
                 attemptedBytes,
                 attemptedTrafficRoutes,
                 "transient_bulk_failure",
-                "Bulk request failed before exact item outcomes were available");
+                "Bulk request failed before exact item outcomes were available", hardPressure);
     }
 
     private static Result failedResult(
             int attemptedCount,
             long attemptedBytes,
             List<TrafficRouteBucket.Route> attemptedTrafficRoutes,
-            String type,
-            String reason) {
+            String type, String reason, boolean hardPressure) {
+        var policy = hardPressure ? BulkErrorClassification.HARD_PRESSURE : BulkErrorClassification.policy(type, reason);
         Map<String, Integer> toolTypeFailureCounts = new LinkedHashMap<>();
         Map<String, Integer> sourceFailureCounts = new LinkedHashMap<>();
         List<SearchClientWrapper.FailedItem> failedItems =
@@ -678,7 +686,7 @@ public final class ChunkedBulkSender {
             recordRouteCount(attemptedTrafficRoutes, i, toolTypeFailureCounts, sourceFailureCounts);
         }
         for (int index = 0; index < attemptedCount; index++) {
-            failedItems.add(new SearchClientWrapper.FailedItem(index, type, reason));
+            failedItems.add(new SearchClientWrapper.FailedItem(index, type, reason, policy));
         }
         return new Result(
                 0,

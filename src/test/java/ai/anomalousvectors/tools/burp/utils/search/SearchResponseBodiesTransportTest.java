@@ -11,14 +11,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPOutputStream;
 
 import com.sun.net.httpserver.HttpServer;
 import org.apache.hc.client5.http.async.methods.SimpleRequestBuilder;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.client5.http.impl.async.HttpAsyncClients;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.HttpHost;
+import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +31,10 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import ai.anomalousvectors.tools.burp.sinks.TrafficExportQueue;
+import ai.anomalousvectors.tools.burp.testutils.Reflect;
+import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.concurrent.ExportRunContext;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
 import ai.anomalousvectors.tools.burp.utils.config.RuntimeConfig;
 import ai.anomalousvectors.tools.burp.utils.export.ExportDocumentIdentity;
@@ -39,6 +47,8 @@ class SearchResponseBodiesTransportTest {
     private ConfigState.State previous;
     private String baseUrl;
     private volatile int status = 200;
+    private volatile int firstStatus;
+    private volatile String retryAfter;
     private volatile byte[] reply = new byte[0];
     private volatile boolean compressed;
     private final List<String> requests = new CopyOnWriteArrayList<>();
@@ -52,7 +62,8 @@ class SearchResponseBodiesTransportTest {
             byte[] response = reply;
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             if (compressed) exchange.getResponseHeaders().set("Content-Encoding", "gzip");
-            exchange.sendResponseHeaders(status, 0);
+            if (retryAfter != null) exchange.getResponseHeaders().set("Retry-After", retryAfter);
+            exchange.sendResponseHeaders(firstStatus != 0 && requests.size() == 1 ? firstStatus : status, 0);
             try (var output = exchange.getResponseBody()) {
                 output.write(response);
             } catch (java.io.IOException ignored) {
@@ -68,7 +79,7 @@ class SearchResponseBodiesTransportTest {
                 ConfigState.DEFAULT_SETTINGS_SUB, List.of("proxy"),
                 ConfigState.DEFAULT_SNAPSHOT_OPTIONS, null));
         RuntimeConfig.setExportRunning(true);
-        BulkByteBudget.resetForStart();
+        BulkRateLimitBackoff.resetForStart();
         SearchConnector.closeAll();
     }
 
@@ -77,7 +88,7 @@ class SearchResponseBodiesTransportTest {
         SearchConnector.closeAll();
         RuntimeConfig.setExportRunning(false);
         RuntimeConfig.updateState(previous);
-        BulkByteBudget.resetForStart();
+        BulkRateLimitBackoff.resetForStart();
         if (server != null) server.stop(0);
     }
 
@@ -101,6 +112,95 @@ class SearchResponseBodiesTransportTest {
         String body = read(channel, 1024);
         assertThat(body).startsWith("xxx").endsWith("[Database response preview truncated]");
         assertThat(body.length()).isLessThan(SearchResponseBodies.ERROR_PREVIEW_BYTES + 100);
+    }
+
+    @Test
+    void finalStatsGetsOneWireAttemptAndRecordsTheFirstGatewayFailure() {
+        firstStatus = 503;
+        retryAfter = "12";
+        reply = "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}}]}".getBytes(StandardCharsets.UTF_8);
+        var stats = ExportDocumentIdentity.prepare("tool-burp-exporter", "exporter", Map.of("event", Map.of()));
+        var coordinator = IndexingRetryCoordinator.getInstance();
+        var token = RuntimeConfig.currentExportRunToken();
+        ExportStats.resetForTests();
+        try {
+            RuntimeConfig.beginExportStop();
+            RuntimeConfig.setExportStopping(true);
+            RuntimeConfig.setExportRunning(false);
+            var result = ExportRunContext.callForDrain(token,
+                    () -> coordinator.pushPreparedDocumentDuringShutdown(baseUrl, stats));
+            assertThat(requests).singleElement().asString().contains(stats.operationId());
+            assertThat(result.success()).isFalse();
+            assertThat(result.failureDetail()).contains("503");
+            assertThat(BulkRateLimitBackoff.remainingHardCooldownMs()).isBetween(6_000L, 12_000L);
+            assertThat(ExportStats.getCapacityPressureEvents()).isEqualTo(1);
+            assertThat(ExportStats.getFailureCount("exporter")).isEqualTo(1);
+            assertThat(ExportStats.getPermanentDrops("exporter")).isEqualTo(1);
+            assertThat(coordinator.getTotalQueueSize()).isZero();
+        } finally {
+            RuntimeConfig.setExportStopping(false);
+            ExportStats.resetForTests();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CLASSIC,429,true", "CLASSIC,503,true", "ASYNC,429,true", "ASYNC,503,true",
+            "CLASSIC,503,false", "ASYNC,429,false"})
+    void onlyBulkPostsReturnTheFirstPressureResponse(Channel channel, int rejection, boolean bulk) throws Exception {
+        firstStatus = rejection;
+        String path = bulk ? "/tool-burp-traffic/_bulk" : "/tool-burp-traffic/_search";
+        var settings = SearchConnectionSettings.explicit(baseUrl, SearchAuth.none());
+        byte[] bytes = document().bulkNdjsonBytes();
+        int visible;
+        if (channel == Channel.CLASSIC) {
+            var request = new HttpPost(path);
+            request.setEntity(new ByteArrayEntity(bytes, ContentType.APPLICATION_JSON));
+            visible = SearchHttpExecutor.execute(settings, request, response -> response.getCode());
+        } else {
+            // Exercise the certificate transport's async response adapter on plain loopback.
+            var request = SimpleRequestBuilder.post(baseUrl + path).setBody(bytes, ContentType.APPLICATION_JSON).build();
+            visible = SearchHttpExecutor.executeCertificate(settings, request, 1024, response -> response.getCode());
+        }
+        assertThat(visible).isEqualTo(bulk ? rejection : 200);
+        assertThat(requests).hasSize(bulk ? 1 : 2).containsOnly(new String(bytes, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void liveWorkerAppliesOneItemReductionAndRetainsOnlyTheRejectedOperation() {
+        reply = """
+                {"errors":true,"items":[{"index":{"status":201,"result":"created"}},
+                  {"index":{"status":429,"error":{"type":"es_rejected_execution_exception","reason":"busy"}}}]}
+                """.getBytes(StandardCharsets.UTF_8);
+        var coordinator = IndexingRetryCoordinator.getInstance();
+        var controller = BatchSizeController.getInstance();
+        BatchSizeController.setInstance(BatchSizeController.isolatedController());
+        BulkRateLimitBackoff.resetForStart();
+        ExportStats.resetForTests();
+        long ceiling = BulkByteBudget.ADAPTIVE_MAX_BYTES;
+        Reflect.getStatic(BulkByteBudget.class, "budgetBytes", AtomicLong.class).set(ceiling);
+        try {
+            for (int i = 0; i < 2; i++) {
+                assertThat(TrafficExportQueue.offerAccepted(
+                        Map.of("burp", Map.of("reporting_tool", "Proxy"), "ordinal", i))).isTrue();
+            }
+            assertThat(TrafficExportQueue.awaitIdle(8_000)).isTrue();
+            assertThat(requests).hasSize(1);
+            assertThat(coordinator.snapshotQueuedDocuments("tool-burp-traffic")).singleElement().satisfies(doc ->
+                    assertThat(requests.getFirst().lines().toList().get(2)).contains(doc.operationId()));
+            assertThat(ExportStats.getExportedCount("traffic")).isEqualTo(1);
+            assertThat(ExportStats.getOutstandingFailureCount("traffic")).isEqualTo(1);
+            assertThat(ExportStats.getCapacityPressureEvents()).isEqualTo(1);
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(ceiling * 3 / 4);
+            BulkByteBudget.recordFailure();
+            assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(ceiling * 3 / 8);
+        } finally {
+            TrafficExportQueue.stopWorker();
+            TrafficExportQueue.clearPendingWork();
+            coordinator.stopDrainThread();
+            coordinator.clearPendingWork();
+            BatchSizeController.setInstance(controller);
+            ExportStats.resetForTests();
+        }
     }
 
     @Test

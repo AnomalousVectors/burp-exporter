@@ -150,10 +150,10 @@ class BulkRateLimitBackoffTest {
         resetCooldown();
         try {
             assertThat(BulkRateLimitBackoff.isCoolingDown()).isFalse();
-            BulkRateLimitBackoff.noteTransportPressure(
+            assertThat(BulkRateLimitBackoff.noteTransportPressure(
                     "NoHttpResponseException: host failed to respond",
                     "tool-burp-traffic",
-                    "Prepared bulk");
+                    "Prepared bulk")).isTrue();
             assertThat(BulkRateLimitBackoff.isCoolingDown()).isTrue();
         } finally {
             resetCooldown();
@@ -164,10 +164,10 @@ class BulkRateLimitBackoffTest {
     void noteTransportPressure_ignoresUnrelatedFailures() {
         resetCooldown();
         try {
-            BulkRateLimitBackoff.noteTransportPressure(
+            assertThat(BulkRateLimitBackoff.noteTransportPressure(
                     "mapper_parsing_exception",
                     "tool-burp-traffic",
-                    "Prepared bulk");
+                    "Prepared bulk")).isFalse();
             assertThat(BulkRateLimitBackoff.isCoolingDown()).isFalse();
         } finally {
             resetCooldown();

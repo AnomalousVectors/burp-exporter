@@ -17,6 +17,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.utils.ExportStats;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigKeys;
@@ -164,16 +165,25 @@ class PreparedBulkSenderTest {
         assertThat(prepared.bulkNdjsonBytes()).isNotEmpty();
     }
 
-    @Test
-    void push_splitPartsRemapsFailuresToOriginalDocumentIndexes() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void push_splitPartsRemapsFailuresToOriginalDocumentIndexes(boolean hardPressure) throws Exception {
         ConfigState.State previous = RuntimeConfig.getState();
         AtomicInteger requestCount = new AtomicInteger();
+        List<String> rejectedParts = new CopyOnWriteArrayList<>();
         List<Integer> requestItemCounts = new CopyOnWriteArrayList<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/tool-burp-settings/_bulk", exchange -> {
             int request = requestCount.incrementAndGet();
-            int itemCount = countBulkItems(exchange);
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            int itemCount = Math.toIntExact(body.lines().count() / 2L);
             requestItemCounts.add(itemCount);
+            if (request == 2 && hardPressure) {
+                rejectedParts.add(body);
+                exchange.sendResponseHeaders(429, -1);
+                exchange.close();
+                return;
+            }
             respondWithBulkItems(exchange, itemCount, request == 2 ? 0 : -1, request == 2 ? 1 : -1);
         });
         try {
@@ -208,7 +218,7 @@ class PreparedBulkSenderTest {
                     ConfigState.DEFAULT_SNAPSHOT_OPTIONS,
                     null));
             RuntimeConfig.setExportRunning(true);
-            BulkByteBudget.resetForStart();
+            BulkRateLimitBackoff.resetForStart();
             List<PreparedExportDocument> documents = java.util.stream.IntStream.range(0, 4)
                     .mapToObj(index -> ExportDocumentIdentity.prepareStreaming(
                             "tool-burp-settings",
@@ -233,6 +243,15 @@ class PreparedBulkSenderTest {
 
             assertThat(requestCount.get()).isEqualTo(2);
             assertThat(requestItemCounts).containsExactly(2, 2);
+            if (hardPressure) {
+                assertThat(rejectedParts.getFirst()).contains("stream-2", "split-stream").doesNotContain("stream-0");
+                assertThat(result.successCount()).isEqualTo(2);
+                assertThat(result.failedItems).extracting(item -> item.index()).containsExactly(2, 3);
+                assertThat(result.failedItems).allSatisfy(item -> assertThat(item.policy().hardPressure()).isTrue());
+                assertThat(BulkByteBudget.currentMaxBytes()).isEqualTo(BulkByteBudget.ADAPTIVE_MIN_BYTES);
+                assertThat(BulkRateLimitBackoff.pressureStreak()).isEqualTo(1);
+                return;
+            }
             assertThat(result.successCount()).isEqualTo(3);
             assertThat(result.noopIndexes).containsExactly(3);
             assertThat(result.breakdown().exportedCount()).isEqualTo(2);
@@ -243,17 +262,10 @@ class PreparedBulkSenderTest {
         } finally {
             RuntimeConfig.setExportRunning(false);
             RuntimeConfig.updateState(previous);
-            BulkByteBudget.resetForStart();
+            BulkRateLimitBackoff.resetForStart();
             SearchConnector.closeAll();
             server.stop(0);
         }
-    }
-
-    private static int countBulkItems(HttpExchange exchange) throws IOException {
-        String body = new String(
-                exchange.getRequestBody().readAllBytes(),
-                StandardCharsets.UTF_8);
-        return Math.toIntExact(body.lines().count() / 2L);
     }
 
     private static void respondWithBulkItems(

@@ -677,7 +677,7 @@ public final class TrafficExportQueue {
                                         : result.attemptedBytes);
                     } else {
                         batchController.recordFailure(result.attemptedCount);
-                        BulkByteBudget.recordFailure();
+                        BulkByteBudget.recordFailure(result.failedItems);
                     }
                 } finally {
                     activeDrainBatches.decrementAndGet();

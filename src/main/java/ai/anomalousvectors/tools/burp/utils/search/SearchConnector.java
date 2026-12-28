@@ -14,12 +14,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.DefaultHttpRequestRetryStrategy;
 import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBuilder;
+import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.core5.http.HttpHost;
+import org.apache.hc.core5.http.HttpResponse;
+import org.apache.hc.core5.http.protocol.HttpContext;
 import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.util.Timeout;
 import org.opensearch.client.json.JsonpMapper;
@@ -50,6 +54,21 @@ public final class SearchConnector {
     static final Timeout CLASSIC_CONNECTION_REQUEST_TIMEOUT = Timeout.ofSeconds(30);
     /** Bounds TCP connect / TLS handshake so classic bulks cannot hang indefinitely on dial. */
     static final Timeout CLASSIC_CONNECT_TIMEOUT = Timeout.ofSeconds(15);
+
+    // Each bulk POST needs a fresh permit. Let the sender see the first pressure response
+    // and its Retry-After header, including on one-shot shutdown writes.
+    static final DefaultHttpRequestRetryStrategy RETRY_STRATEGY = new DefaultHttpRequestRetryStrategy() {
+        @Override
+        public boolean retryRequest(HttpResponse response, int execCount, HttpContext context) {
+            if (context != null && (response.getCode() == 429 || response.getCode() == 503)) {
+                var request = HttpClientContext.cast(context).getRequest();
+                if (request != null && "POST".equals(request.getMethod()) && request.getPath().endsWith("/_bulk")) {
+                    return false;
+                }
+            }
+            return super.retryRequest(response, execCount, context);
+        }
+    };
 
     private static final ConcurrentHashMap<String, SearchAsyncResource<OpenSearchClient>> clientCache =
             new ConcurrentHashMap<>();
@@ -293,6 +312,7 @@ public final class SearchConnector {
             connManagerBuilder.setMaxConnTotal(16).setMaxConnPerRoute(8);
             var httpBuilder = HttpClients.custom()
                     .disableRedirectHandling()
+                    .setRetryStrategy(RETRY_STRATEGY)
                     .setConnectionManager(connManagerBuilder.build())
                     .evictExpiredConnections()
                     .evictIdleConnections(org.apache.hc.core5.util.TimeValue.ofSeconds(30L))

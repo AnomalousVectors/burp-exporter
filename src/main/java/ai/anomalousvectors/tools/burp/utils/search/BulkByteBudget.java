@@ -1,8 +1,9 @@
 package ai.anomalousvectors.tools.burp.utils.search;
 
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongUnaryOperator;
 
 import ai.anomalousvectors.tools.burp.utils.Logger;
 import ai.anomalousvectors.tools.burp.utils.config.ConfigState;
@@ -61,7 +62,6 @@ public final class BulkByteBudget {
     private static final AtomicLong budgetBytes = new AtomicLong(AMAZON_INITIAL_BYTES);
     private static final AtomicLong lastKnownGoodBytes = new AtomicLong(AMAZON_INITIAL_BYTES);
     private static final AtomicInteger maxInFlightFlushes = new AtomicInteger(DEFAULT_IN_FLIGHT_FLUSHES);
-    private static final AtomicBoolean rateLimitByteShrinkPending = new AtomicBoolean(false);
     private static final AtomicInteger successStreak = new AtomicInteger(0);
     private static final AtomicLong appliedGrowthGeneration = new AtomicLong(0L);
     private static final AtomicLong lastFloorLogNanos = new AtomicLong(0L);
@@ -198,7 +198,6 @@ public final class BulkByteBudget {
         if (!isAdaptiveDestination()) {
             return false;
         }
-        rateLimitByteShrinkPending.set(false);
         boolean underPressure = BulkRateLimitBackoff.isCoolingDown()
                 || BulkRateLimitBackoff.pressureStreak() > 0L
                 || OfferedLoadGovernor.isPressureActive()
@@ -249,26 +248,39 @@ public final class BulkByteBudget {
     }
 
     /**
-     * Shrinks the byte budget after a failed or partial bulk.
-     *
-     * <p>A pending capacity adjustment skips the next generic shrink. Hard pressure sets the
-     * budget to its floor; item pressure reduces it by at least one step, subject to that floor.</p>
+     * Records an independent bulk failure without a more specific cause.
      *
      * <p>Stale export-run observations are ignored.</p>
      */
     public static void recordFailure() {
+        recordFailure(List.of());
+    }
+
+    /**
+     * Applies the generic budget reduction only to a bulk without its own pressure adjustment.
+     *
+     * <p>Transport pressure floors the budget at detection. The retry partition applies the
+     * milder item reduction once per bulk. Size-only failures interrupt recovery without
+     * reducing the space available to fit the next request. Stale runs are ignored.</p>
+     *
+     * @param failures normalized failed items for this outcome; empty for an unclassified failure
+     */
+    public static void recordFailure(List<SearchClientWrapper.FailedItem> failures) {
         if (!ExportRunContext.allowsRunMutation()) {
             return;
+        }
+        boolean sizeOnly = !failures.isEmpty();
+        for (var failure : failures) {
+            var policy = failure.policy();
+            if (policy.hardPressure() || policy.retryableItemPressure()) return;
+            if (!policy.sizeFailure()) sizeOnly = false;
         }
         OfferedLoadGovernor.notePartialOrFailedPayload();
         if (!isAdaptiveDestination()) {
             return;
         }
         successStreak.set(0);
-        if (rateLimitByteShrinkPending.compareAndSet(true, false)) {
-            return;
-        }
-        shrinkBudget("failure");
+        if (!sizeOnly) shrinkBudget("failure", bytes -> Math.max(ADAPTIVE_MIN_BYTES, bytes / 2L));
     }
 
     /**
@@ -310,9 +322,8 @@ public final class BulkByteBudget {
     /**
      * Applies milder pressure for per-item capacity errors (HTTP 200 item throttle / circuit break).
      *
-     * <p>Shrinks the budget but keeps a slightly higher floor step and does not force flush
-     * serialization unless concurrency is already reduced — avoids treating one item failure like a
-     * gateway outage.</p>
+     * <p>Reduces the budget by a quarter or 512 KiB, whichever is larger, down to the
+     * shared floor. Leaves the current flush concurrency unchanged.</p>
      *
      * @param indexName target index
      * @param pathLabel prepared/chunked path label
@@ -327,14 +338,8 @@ public final class BulkByteBudget {
             return;
         }
         successStreak.set(0);
-        long prevBytes = budgetBytes.get();
-        // Mild: step down by 25% instead of half, still respect floor.
-        long next = Math.max(ADAPTIVE_MIN_BYTES, prevBytes - Math.max(GROW_STEP_BYTES, prevBytes / 4L));
-        if (budgetBytes.compareAndSet(prevBytes, next) && next != prevBytes) {
-            lastKnownGoodBytes.updateAndGet(known -> Math.min(known, next));
-            logBudgetChange("shrunk:item", prevBytes, next, -1L);
-        }
-        rateLimitByteShrinkPending.set(true);
+        long prevBytes = shrinkBudget("item",
+                bytes -> Math.max(ADAPTIVE_MIN_BYTES, bytes - Math.max(GROW_STEP_BYTES, bytes / 4L)));
         String index = indexName == null || indexName.isBlank() ? "unknown" : indexName;
         String path = pathLabel == null || pathLabel.isBlank() ? "Bulk" : pathLabel;
         Logger.logInfoPanelOnly(RuntimeConfig.searchDestinationLogPrefix()
@@ -361,9 +366,7 @@ public final class BulkByteBudget {
             return;
         }
         successStreak.set(0);
-        long prevBytes = budgetBytes.get();
-        shrinkBudget("rate_limit");
-        rateLimitByteShrinkPending.set(true);
+        long prevBytes = shrinkBudget("rate_limit", bytes -> ADAPTIVE_MIN_BYTES);
         int prevInFlight = maxInFlightFlushes.get();
         if (serializeFlushes) {
             maxInFlightFlushes.set(RATE_LIMITED_IN_FLIGHT_FLUSHES);
@@ -400,7 +403,6 @@ public final class BulkByteBudget {
         if (!isAdaptiveDestination()) {
             return;
         }
-        rateLimitByteShrinkPending.set(false);
         successStreak.set(0);
         // Stay serialized after Soft Outage; require a fresh success streak for concurrency.
         maxInFlightFlushes.set(RATE_LIMITED_IN_FLIGHT_FLUSHES);
@@ -431,7 +433,6 @@ public final class BulkByteBudget {
         budgetBytes.set(initial);
         lastKnownGoodBytes.set(initial);
         maxInFlightFlushes.set(INITIAL_IN_FLIGHT_FLUSHES);
-        rateLimitByteShrinkPending.set(false);
         successStreak.set(0);
         lastFloorLogNanos.set(0L);
         latencyEmaMs.set(0L);
@@ -492,18 +493,15 @@ public final class BulkByteBudget {
         return ema >= (long) (baseline * LATENCY_PRESSURE_RATIO);
     }
 
-    private static void shrinkBudget(String reason) {
-        long prev = budgetBytes.get();
-        // Hard gateway/transport pressure: floor immediately so the next send matches a small
-        // Hosted instance instead of yo-yoing through half-sized multi-MiB retries.
-        long next = "rate_limit".equals(reason)
-                ? ADAPTIVE_MIN_BYTES
-                : Math.max(ADAPTIVE_MIN_BYTES, prev / 2L);
-        if (budgetBytes.compareAndSet(prev, next) && next != prev) {
+    /** Concurrent senders each apply their reduction once. Only the committed change is logged. */
+    private static long shrinkBudget(String reason, LongUnaryOperator reduction) {
+        long prev = budgetBytes.getAndUpdate(reduction);
+        long next = reduction.applyAsLong(prev);
+        if (next != prev) {
             // Drop stale high-water marks so Soft Outage clear cannot jump back to pre-collapse size.
             lastKnownGoodBytes.updateAndGet(known -> Math.min(known, next));
             logBudgetChange("shrunk:" + reason, prev, next, -1L);
-        } else if (next == prev) {
+        } else if (!"item".equals(reason)) {
             long now = System.nanoTime();
             long previousLog = lastFloorLogNanos.get();
             if (now - previousLog >= FLOOR_LOG_INTERVAL_NANOS
@@ -513,6 +511,7 @@ public final class BulkByteBudget {
                         + " (" + reason + ")");
             }
         }
+        return prev;
     }
 
     private static void logBudgetChange(String action, long prev, long next, long bulkBytes) {
