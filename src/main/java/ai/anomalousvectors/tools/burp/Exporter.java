@@ -44,7 +44,6 @@ public class Exporter implements BurpExtension {
     private volatile Registration proxyWebSocketRegistration;
     private volatile Registration requestEditorRegistration;
     private volatile Registration responseEditorRegistration;
-    private volatile Registration contextMenuRegistration;
     private volatile Registration webSocketCreatedRegistration;
     private volatile ExporterIndexLogForwarder logForwarder;
     private volatile BurpExporterPanel exporterPanel;
@@ -100,8 +99,6 @@ public class Exporter implements BurpExtension {
                 RepeaterTabsIndexReporter.requestEditorProvider());
         responseEditorRegistration = api.userInterface().registerHttpResponseEditorProvider(
                 RepeaterTabsIndexReporter.responseEditorProvider());
-        contextMenuRegistration = api.userInterface().registerContextMenuItemsProvider(
-                RepeaterTabsIndexReporter.contextMenuItemsProvider());
     }
 
     /** Registers Swing components on the EDT while preserving startup failure propagation. */
@@ -190,8 +187,6 @@ public class Exporter implements BurpExtension {
         requestEditorRegistration = null;
         safeDeregister(responseEditorRegistration);
         responseEditorRegistration = null;
-        safeDeregister(contextMenuRegistration);
-        contextMenuRegistration = null;
         safeDeregister(suiteTabRegistration);
         suiteTabRegistration = null;
     }

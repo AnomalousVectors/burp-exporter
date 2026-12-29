@@ -18,27 +18,23 @@ final class RepeaterTabsCapturePolicy {
     /**
      * Builds the capture decision for one observed Repeater-tab binding.
      *
-     * <p>Startup captures prefer logical slot keys so distinct tabs with identical traffic still
+     * <p>Startup captures require logical slot keys so distinct tabs with identical traffic still
      * export separately. Startup callbacks without an approved walker slot are treated as editor
      * noise and ignored, even when a descendant extension pane exposes a readable label. Bindings
      * whose inferred {@code tab_name} is an auxiliary message-view label (Inspector, Notes,
-     * Explanations, Raw, …) are suppressed even outside the startup capture window.</p>
+     * Explanations, Raw, …) are suppressed.</p>
      */
     static CaptureDecision decide(
             String fingerprint,
-            RepeaterTabsIndexReporter.RepeaterTabMetadata metadata,
-            boolean startupCaptureWindowOpen) {
-        String startupSlotKey = startupCaptureWindowOpen ? startupSlotKey(metadata) : null;
-        String topLevelSlotKey = topLevelSlotKey(metadata);
-        String captureSlotKey = startupSlotKey == null ? topLevelSlotKey : startupSlotKey;
-        String captureKey = captureSlotKey == null ? fingerprint : "slot:" + captureSlotKey;
-        boolean ignoreAnonymousStartupBinding = startupCaptureWindowOpen && startupSlotKey == null;
+            RepeaterTabsIndexReporter.RepeaterTabMetadata metadata) {
+        String startupSlotKey = startupSlotKey(metadata);
+        String captureKey = startupSlotKey == null ? fingerprint : "slot:" + startupSlotKey;
         boolean ignoreAuxiliaryTabNameBinding = metadata != null
                 && RepeaterTabMetadataHeuristics.isAuxiliaryRepeaterTabLabel(metadata.tabName());
         return new CaptureDecision(
                 captureKey,
                 startupSlotKey,
-                ignoreAnonymousStartupBinding,
+                startupSlotKey == null,
                 ignoreAuxiliaryTabNameBinding);
     }
 
@@ -59,15 +55,6 @@ final class RepeaterTabsCapturePolicy {
                 + safeLogValue(paneClass)
                 + "#"
                 + selectedIndex;
-    }
-
-    private static String topLevelSlotKey(RepeaterTabsIndexReporter.RepeaterTabMetadata metadata) {
-        if (metadata == null || metadata.slotIdentityKey() == null) {
-            return null;
-        }
-        return metadata.slotIdentityKey().startsWith(TOP_LEVEL_SLOT_PREFIX)
-                ? metadata.slotIdentityKey()
-                : null;
     }
 
     static String describeMetadata(RepeaterTabsIndexReporter.RepeaterTabMetadata metadata) {

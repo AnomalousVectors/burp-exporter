@@ -12,13 +12,11 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JTabbedPane;
 import javax.swing.SwingUtilities;
@@ -42,10 +40,6 @@ import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.http.message.responses.HttpResponse;
-import burp.api.montoya.ui.contextmenu.ContextMenuEvent;
-import burp.api.montoya.ui.contextmenu.ContextMenuItemsProvider;
-import burp.api.montoya.ui.contextmenu.InvocationType;
-import burp.api.montoya.ui.contextmenu.MessageEditorHttpRequestResponse;
 import burp.api.montoya.ui.Selection;
 import burp.api.montoya.ui.editor.extension.EditorCreationContext;
 import burp.api.montoya.ui.editor.extension.ExtensionProvidedHttpRequestEditor;
@@ -57,11 +51,9 @@ import burp.api.montoya.ui.editor.extension.HttpResponseEditorProvider;
  * Best-effort Repeater tab snapshot capture for historic request/response pairs.
  *
  * <p>Montoya does not currently expose a first-class Repeater tabs API, so this reporter uses
- * extension editor hooks plus a manual context-menu fallback to observe request/response pairs
- * currently bound into Repeater tabs. Captured items use a top-level tab-slot identity when the
- * Repeater tree exposes one and otherwise fall back to a request/response content hash. They are
- * retained until admission completes and exported to the traffic index with {@code tool=Repeater
- * Tabs} when that traffic option is enabled.</p>
+ * editor hooks to observe request/response pairs during the startup tab walk. Only complete
+ * exchanges associated with a logical tab slot are captured for the historic snapshot.
+ * The same hooks supply metadata for live Repeater traffic independently of that snapshot.</p>
  */
 public final class RepeaterTabsIndexReporter {
 
@@ -143,11 +135,6 @@ public final class RepeaterTabsIndexReporter {
     /** Provider registered with Burp to observe response-side Repeater editor bindings. */
     public static HttpResponseEditorProvider responseEditorProvider() {
         return CaptureResponseEditor::new;
-    }
-
-    /** Returns the Repeater-only context-menu provider used for manual fallback capture. */
-    public static ContextMenuItemsProvider contextMenuItemsProvider() {
-        return new RepeaterTabsContextMenuItemsProvider();
     }
 
     /**
@@ -284,37 +271,6 @@ public final class RepeaterTabsIndexReporter {
                 Logger::logWarnPanelOnly, "Capture availability summary");
     }
 
-    /**
-     * Captures the current Repeater tab from a Repeater-scoped context-menu invocation.
-     *
-     * <p>This is a manual fallback for cases where Burp has not rebound the current tab through the
-     * extension-provided editor hooks yet.</p>
-     *
-     * @return {@code true} when a request/response pair was available to capture
-     */
-    static boolean captureCurrentRepeaterTab(ContextMenuEvent event) {
-        CaptureState state = runState;
-        ExportRunToken token = ExportRunContext.captureToken();
-        if (!isRepeaterContextMenuEvent(event)) {
-            return false;
-        }
-        return ExportRunContext.call(token, () -> {
-            try {
-                if (!isCurrentState(state)) return false;
-                Optional<MessageEditorHttpRequestResponse> current = event.messageEditorRequestResponse();
-                if (current.isPresent()) {
-                    return capture(state, current.get().requestResponse(), "context_menu", currentRepeaterTabMetadata(null));
-                }
-                List<HttpRequestResponse> selected = event.selectedRequestResponses();
-                if (selected == null || selected.isEmpty()) return false;
-                return capture(state, selected.getFirst(), "context_menu", currentRepeaterTabMetadata(null));
-            } catch (RuntimeException failure) {
-                recordEditorFailure(state, "manual_capture", failure);
-                return false;
-            }
-        });
-    }
-
     static int capturedItemCount() {
         return runState.captured.size();
     }
@@ -432,8 +388,8 @@ public final class RepeaterTabsIndexReporter {
             HttpRequestResponse requestResponse,
             String capturePath,
             RepeaterTabMetadata repeaterTabMetadata) {
-        if (!isCurrentState(state)
-                || requestResponse == null || !shouldCaptureForCurrentRun(capturePath)) {
+        if (!isCurrentState(state) || requestResponse == null || !isStartupCaptureWindowOpen()
+                || !RuntimeConfig.isTrafficToolTypeEnabled(TOOL_TYPE_KEY)) {
             return false;
         }
         if (requestResponse.response() == null) {
@@ -441,13 +397,11 @@ public final class RepeaterTabsIndexReporter {
         }
         if (!isCurrentState(state)) return false;
         String fingerprint = fingerprintFor(requestResponse);
-        if (!isCurrentState(state)) return false;
-        boolean startupCaptureWindowOpen = isStartupCaptureWindowOpen();
+        if (!isCurrentState(state) || !isStartupCaptureWindowOpen()) return false;
         RepeaterTabsCapturePolicy.CaptureDecision captureDecision =
-                RepeaterTabsCapturePolicy.decide(fingerprint, repeaterTabMetadata, startupCaptureWindowOpen);
-        String previousStartupSlotFingerprint = startupCaptureWindowOpen
-                ? replaceStartupSlotFingerprint(state, captureDecision.startupSlotKey(), fingerprint)
-                : null;
+                RepeaterTabsCapturePolicy.decide(fingerprint, repeaterTabMetadata);
+        String previousStartupSlotFingerprint =
+                replaceStartupSlotFingerprint(state, captureDecision.startupSlotKey(), fingerprint);
         boolean repeatedStartupFingerprint = previousStartupSlotFingerprint != null
                 && previousStartupSlotFingerprint.equals(fingerprint);
         boolean replacedStartupBinding = previousStartupSlotFingerprint != null
@@ -512,27 +466,18 @@ public final class RepeaterTabsIndexReporter {
             return false;
         }
         long now = System.currentTimeMillis();
-        boolean[] newCapture = { false };
         boolean[] metadataUpgraded = { false };
         boolean[] existingCaptureReused = { false };
         RepeaterTabMetadata[] previousMetadata = { null };
         String captureKey = captureDecision.captureKey();
-        CapturedRepeaterItem prior = state.captured.get(captureKey);
-        boolean refreshReleasedCapture = "context_menu".equals(capturePath) && prior != null
-                && prior.payload.exchange.get() == null && !state.queued.contains(captureKey);
         // Captures are not removed within a run. Acquire persistent bytes before map mutation
         // so neither another binding of this slot nor lifecycle cleanup waits on Burp accessors.
-        HttpRequestResponse retained = replacedStartupBinding || refreshReleasedCapture || prior == null
+        HttpRequestResponse retained = replacedStartupBinding || !state.captured.containsKey(captureKey)
                 ? persistentCopy(requestResponse) : null;
         if (!isCurrentState(state)) return false;
         state.captured.compute(captureKey, (ignored, existing) -> {
             if (existing != null) {
                 previousMetadata[0] = existing.asMetadata();
-                if (refreshReleasedCapture && !state.queued.contains(captureKey)) {
-                    newCapture[0] = true;
-                    return new CapturedRepeaterItem(captureKey, fingerprint, retained,
-                            existing.firstSeenAtMs, repeaterTabMetadata.tabName(), repeaterTabMetadata.groupName());
-                }
                 if (replacedStartupBinding) {
                     return new CapturedRepeaterItem(
                             existing.captureKey,
@@ -550,7 +495,6 @@ public final class RepeaterTabsIndexReporter {
                 return new CapturedRepeaterItem(existing,
                         repeaterTabMetadata.tabName(), repeaterTabMetadata.groupName());
             }
-            newCapture[0] = true;
             return new CapturedRepeaterItem(
                     captureKey,
                     fingerprint,
@@ -587,13 +531,6 @@ public final class RepeaterTabsIndexReporter {
                     + " previousFingerprint=" + safeLogValue(previousStartupSlotFingerprint)
                     + " fingerprint=" + safeLogValue(fingerprint)
                     + " metadata={" + RepeaterTabsCapturePolicy.describeMetadata(repeaterTabMetadata) + "}");
-        }
-        if (newCapture[0] && !isStartupCaptureWindowOpen()) {
-            Logger.logDebug("[RepeaterTabs] Captured Repeater tab via " + capturePath + ".");
-        }
-        if (!startupCaptureWindowOpen
-                && (newCapture[0] || metadataUpgraded[0] || replacedStartupBinding)) {
-            queueForCurrentRun(state, state.captured.get(captureKey));
         }
         return true;
     }
@@ -932,20 +869,6 @@ public final class RepeaterTabsIndexReporter {
                 + restoration + ".");
     }
 
-    /** Queues one capture without acquiring or revisiting a Repeater UI selection. */
-    private static void queueForCurrentRun(CaptureState state, CapturedRepeaterItem item) {
-        if (!isCurrentState(state)) return;
-        if (SwingUtilities.isEventDispatchThread()) {
-            requestPreparation(state);
-            return;
-        }
-        ExportRunToken token = ExportRunContext.captureToken();
-        ExportRunContext.run(token, () -> {
-            if (queueForRun(item, token, state, false)) queueForRun(item, token, state, true);
-            flushPreparationFailures(state, token);
-        });
-    }
-
     /** Publishes terminal counts once the immediate retry pass has finished, without a UI visit. */
     private static void flushPreparationFailures(CaptureState state, ExportRunToken token) {
         if (isCurrentState(state) && RuntimeConfig.isExportRunActive(token)) {
@@ -1058,10 +981,7 @@ public final class RepeaterTabsIndexReporter {
 
     /** Coalesces UI triggers without a task or payload queue per editor observation. */
     private static void requestPreparation() {
-        requestPreparation(runState);
-    }
-
-    private static void requestPreparation(CaptureState state) {
+        CaptureState state = runState;
         synchronized (PREPARATION_LOCK) {
             ExportRunToken token = ExportRunContext.captureToken();
             if (!isCurrentState(state) || !RuntimeConfig.isExportRunActive(token)) return;
@@ -1141,15 +1061,6 @@ public final class RepeaterTabsIndexReporter {
         }
     }
 
-    private static boolean shouldCaptureForCurrentRun(String capturePath) {
-        if (!RuntimeConfig.isExportRunning()
-                || !RuntimeConfig.isTrafficToolTypeEnabled(TOOL_TYPE_KEY)) {
-            return false;
-        }
-        return CAPTURE_WINDOW_GENERATION.get() == RUN_GENERATION.get()
-                || "context_menu".equals(capturePath);
-    }
-
     private static String describeRuntimeTrafficToolTypes() {
         var current = RuntimeConfig.getState();
         return current == null || current.trafficToolTypes() == null
@@ -1215,17 +1126,6 @@ public final class RepeaterTabsIndexReporter {
 
     private static boolean isRepeaterToolSource(ToolSource toolSource) {
         return toolSource != null && toolSource.toolType() == ToolType.REPEATER;
-    }
-
-    private static boolean isRepeaterContextMenuEvent(ContextMenuEvent event) {
-        if (event == null || event.toolType() != ToolType.REPEATER) {
-            return false;
-        }
-        InvocationType invocationType = event.invocationType();
-        return invocationType == InvocationType.MESSAGE_EDITOR_REQUEST
-                || invocationType == InvocationType.MESSAGE_EDITOR_RESPONSE
-                || invocationType == InvocationType.MESSAGE_VIEWER_REQUEST
-                || invocationType == InvocationType.MESSAGE_VIEWER_RESPONSE;
     }
 
     private static Map<String, Object> buildDocument(
@@ -1490,25 +1390,6 @@ public final class RepeaterTabsIndexReporter {
         @Override
         protected String capturePath() {
             return "response_editor";
-        }
-    }
-
-    private static final class RepeaterTabsContextMenuItemsProvider implements ContextMenuItemsProvider {
-        @Override
-        public List<Component> provideMenuItems(ContextMenuEvent event) {
-            if (!isRepeaterContextMenuEvent(event)) {
-                return List.of();
-            }
-            JMenuItem item = new JMenuItem("Capture current Repeater tab for export");
-            item.addActionListener(ignored -> {
-                boolean captured = captureCurrentRepeaterTab(event);
-                if (captured) {
-                    Logger.logInfoPanelOnly("[RepeaterTabs] Captured current tab for export.");
-                } else {
-                    Logger.logWarnPanelOnly("[RepeaterTabs] Unable to capture current tab from context menu.");
-                }
-            });
-            return List.of(item);
         }
     }
 

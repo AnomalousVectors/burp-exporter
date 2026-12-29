@@ -103,6 +103,7 @@ class ExporterLifecycleTest {
 
             verify(fixture.extension).setName(ProductInfo.EXTENSION_NAME);
             verify(fixture.extension).registerUnloadingHandler(any(ExtensionUnloadingHandler.class));
+            verify(fixture.userInterface, never()).registerContextMenuItemsProvider(any());
             verify(fixture.userInterface).registerSuiteTab(eq(ProductInfo.SUITE_TAB_TITLE), any(Component.class));
             verify(fixture.http).registerHttpHandler(argThat(
                     handler -> handler instanceof TrafficHttpHandler));
@@ -132,7 +133,6 @@ class ExporterLifecycleTest {
             startup.verify(fixture.extension).registerUnloadingHandler(any());
             startup.verify(fixture.userInterface).registerHttpRequestEditorProvider(any());
             startup.verify(fixture.userInterface).registerHttpResponseEditorProvider(any());
-            startup.verify(fixture.userInterface).registerContextMenuItemsProvider(any());
             startup.verify(fixture.userInterface).registerSuiteTab(eq(ProductInfo.SUITE_TAB_TITLE), any());
             startup.verify(fixture.http).registerHttpHandler(any());
             startup.verify(fixture.proxy).registerRequestHandler(any());
@@ -145,7 +145,7 @@ class ExporterLifecycleTest {
             InOrder cleanup = inOrder(fixture.webSocketRegistration, fixture.proxyWebSocketRegistration,
                     fixture.httpRegistration, fixture.proxyResponseRegistration, fixture.proxyRequestRegistration,
                     fixture.requestEditorRegistration, fixture.responseEditorRegistration,
-                    fixture.contextMenuRegistration, fixture.suiteTabRegistration, fixture.unloadRegistration);
+                    fixture.suiteTabRegistration, fixture.unloadRegistration);
             cleanup.verify(fixture.webSocketRegistration).deregister();
             cleanup.verify(fixture.proxyWebSocketRegistration).deregister();
             cleanup.verify(fixture.httpRegistration).deregister();
@@ -153,7 +153,6 @@ class ExporterLifecycleTest {
             cleanup.verify(fixture.proxyRequestRegistration).deregister();
             cleanup.verify(fixture.requestEditorRegistration).deregister();
             cleanup.verify(fixture.responseEditorRegistration).deregister();
-            cleanup.verify(fixture.contextMenuRegistration).deregister();
             cleanup.verify(fixture.suiteTabRegistration).deregister();
             cleanup.verify(fixture.unloadRegistration).deregister();
         } finally {
@@ -176,13 +175,13 @@ class ExporterLifecycleTest {
             } else {
                 when(fixture.webSockets.registerWebSocketCreatedHandler(any()))
                         .thenThrow(new IllegalStateException("registration refused"));
-                acquired = 8;
+                acquired = 7;
             }
 
             new Exporter().initialize(fixture.api);
 
             List<Registration> handles = List.of(fixture.requestEditorRegistration,
-                    fixture.responseEditorRegistration, fixture.contextMenuRegistration, fixture.suiteTabRegistration,
+                    fixture.responseEditorRegistration, fixture.suiteTabRegistration,
                     fixture.httpRegistration, fixture.proxyRequestRegistration, fixture.proxyResponseRegistration,
                     fixture.proxyWebSocketRegistration, fixture.webSocketRegistration);
             for (int i = 0; i < handles.size(); i++) {
@@ -513,7 +512,6 @@ class ExporterLifecycleTest {
         final Registration unloadRegistration = mock(Registration.class);
         final Registration requestEditorRegistration = mock(Registration.class);
         final Registration responseEditorRegistration = mock(Registration.class);
-        final Registration contextMenuRegistration = mock(Registration.class);
         final Registration suiteTabRegistration = mock(Registration.class);
         final Registration httpRegistration = mock(Registration.class);
         final Registration proxyRequestRegistration = mock(Registration.class);
@@ -543,7 +541,6 @@ class ExporterLifecycleTest {
                     .thenReturn(suiteTabRegistration);
             when(userInterface.registerHttpRequestEditorProvider(any())).thenReturn(requestEditorRegistration);
             when(userInterface.registerHttpResponseEditorProvider(any())).thenReturn(responseEditorRegistration);
-            when(userInterface.registerContextMenuItemsProvider(any())).thenReturn(contextMenuRegistration);
             when(http.registerHttpHandler(any())).thenReturn(httpRegistration);
             when(proxy.registerRequestHandler(any())).thenReturn(proxyRequestRegistration);
             when(proxy.registerResponseHandler(any())).thenReturn(proxyResponseRegistration);

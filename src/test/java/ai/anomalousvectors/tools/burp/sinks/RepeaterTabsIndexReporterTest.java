@@ -259,6 +259,7 @@ class RepeaterTabsIndexReporterTest {
             TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater_tabs"));
             token = RuntimeConfig.currentExportRunToken();
             HttpRequestResponse exchange = capturedStartupFixture();
+            org.mockito.Mockito.verify(exchange).copyToTempFile();
             HttpRequest request = exchange.request();
             ByteArray bytes = request.toByteArray();
             when(request.toByteArray()).thenAnswer(invocation -> {
@@ -523,47 +524,6 @@ class RepeaterTabsIndexReporterTest {
     }
 
     @Test
-    void manualCapturePersistsOnCallbackAndPreparesOffEdt() throws Exception {
-        ConfigState.State previousState = RuntimeConfig.getState();
-        boolean previousRunning = RuntimeConfig.isExportRunning();
-        var held = SnapshotMemoryBudget.shared().tryAcquire(Long.MAX_VALUE, () -> true);
-        try {
-            assertThat(held).isNotNull();
-            TrafficExportQueue.setDrainDisabledForTests(true);
-            TrafficExportQueueTestSupport.configureRunningTraffic(List.of("repeater_tabs"));
-            HttpRequestResponse exchange = repeaterRequestResponseWithResponse(
-                    "GET /manual HTTP/1.1\r\nHost: example.test\r\n\r\n",
-                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-            when(exchange.copyToTempFile()).thenAnswer(invocation -> {
-                assertThat(SwingUtilities.isEventDispatchThread()).isTrue();
-                return exchange;
-            });
-            var event = mock(burp.api.montoya.ui.contextmenu.ContextMenuEvent.class);
-            when(event.toolType()).thenReturn(ToolType.REPEATER);
-            when(event.invocationType()).thenReturn(
-                    burp.api.montoya.ui.contextmenu.InvocationType.MESSAGE_EDITOR_REQUEST);
-            when(event.messageEditorRequestResponse()).thenReturn(java.util.Optional.empty());
-            when(event.selectedRequestResponses()).thenReturn(List.of(exchange));
-            SwingUtilities.invokeAndWait(() ->
-                    assertThat(RepeaterTabsIndexReporter.captureCurrentRepeaterTab(event)).isTrue());
-            assertThat(TrafficExportQueue.getCurrentSize()).isZero();
-            held.close();
-            assertThat(StartupSnapshotCoordinator.awaitIdle(RuntimeConfig.currentExportRunToken(), 5_000L)).isTrue();
-            assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
-            assertThat(ai.anomalousvectors.tools.burp.utils.ExportStats.getSnapshotBuildAheadReservedPermits()).isZero();
-        } finally {
-            if (held != null) held.close();
-            RuntimeConfig.setExportRunning(false);
-            StartupSnapshotCoordinator.resetForTests();
-            TrafficExportQueue.setDrainDisabledForTests(false);
-            TrafficExportQueue.stopWorker();
-            TrafficExportQueue.clearPendingWork();
-            RuntimeConfig.updateState(previousState);
-            RuntimeConfig.setExportRunning(previousRunning);
-        }
-    }
-
-    @Test
     void metadataFailureDoesNotPreventIndependentHistoricCapture() throws Exception {
         ConfigState.State previousState = RuntimeConfig.getState();
         boolean previousRunning = RuntimeConfig.isExportRunning();
@@ -658,7 +618,7 @@ class RepeaterTabsIndexReporterTest {
             Object freshItem = constructor.newInstance("slot-1", "fingerprint",
                     scopedRepeaterRequestResponse("https://example.test/tab"), 3L, "Tab", null);
             put.invoke(capturedField.get(captureState()), "slot-1", freshItem);
-            callStatic(RepeaterTabsIndexReporter.class, "queueForCurrentRun", captureState(), freshItem);
+            RepeaterTabsIndexReporter.pushSnapshotNow();
             assertThat(TrafficExportQueue.getCurrentSize()).isEqualTo(1);
         } finally {
             release.countDown();
@@ -1087,7 +1047,7 @@ class RepeaterTabsIndexReporterTest {
                             "startup-slot-rail");
 
             RepeaterTabsCapturePolicy.CaptureDecision decision =
-                    RepeaterTabsCapturePolicy.decide("fp-1", metadata, true);
+                    RepeaterTabsCapturePolicy.decide("fp-1", metadata);
 
             assertThat(decision.ignoreAuxiliaryTabNameBinding()).isTrue();
             assertThat(decision.captureKey()).isEqualTo("slot:startup-slot-rail");
@@ -1097,7 +1057,7 @@ class RepeaterTabsIndexReporterTest {
     }
 
     @Test
-    void capturePolicy_decide_ignoresAuxiliaryTabNameOutsideStartupWindow() throws Exception {
+    void capturePolicy_decide_rejectsAnonymousAuxiliaryBinding() throws Exception {
         try {
             RepeaterTabsIndexReporter.RepeaterTabMetadata metadata =
                     (RepeaterTabsIndexReporter.RepeaterTabMetadata) repeaterTabMetadata(
@@ -1106,8 +1066,9 @@ class RepeaterTabsIndexReporterTest {
                             null);
 
             RepeaterTabsCapturePolicy.CaptureDecision decision =
-                    RepeaterTabsCapturePolicy.decide("fp-notes", metadata, false);
+                    RepeaterTabsCapturePolicy.decide("fp-notes", metadata);
 
+            assertThat(decision.ignoreAnonymousStartupBinding()).isTrue();
             assertThat(decision.ignoreAuxiliaryTabNameBinding()).isTrue();
             assertThat(decision.captureKey()).isEqualTo("fp-notes");
         } finally {

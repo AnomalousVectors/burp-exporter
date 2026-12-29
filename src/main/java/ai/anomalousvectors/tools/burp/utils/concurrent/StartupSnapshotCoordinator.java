@@ -44,7 +44,7 @@ public final class StartupSnapshotCoordinator {
         PROXY_HISTORY,
         /** Proxy WebSocket history backlog. */
         PROXY_WEBSOCKET,
-        /** Captured Repeater tabs, including manual capture after startup. */
+        /** Existing Repeater tabs captured during the startup walk. */
         REPEATER_TABS
     }
 
