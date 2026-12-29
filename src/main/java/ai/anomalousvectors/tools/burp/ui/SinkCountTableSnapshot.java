@@ -45,7 +45,7 @@ record SinkCountTableSnapshot(List<String> columns, List<Row> rows) {
         }
     }
 
-    /** Immutable typed row whose numeric values remain sortable in the Swing table. */
+    /** Immutable row shared by the table and the full Stats clipboard snapshot. */
     record Row(List<Object> values) {
         Row {
             values = List.copyOf(values);
@@ -268,8 +268,8 @@ record SinkCountTableSnapshot(List<String> columns, List<Row> rows) {
         return String.valueOf(value);
     }
 
-    /** Sortable numeric byte value whose Swing display retains the existing IEC labels. */
-    private static final class HumanByteCount extends Number implements Comparable<HumanByteCount> {
+    /** Numeric byte value with an IEC display label. */
+    private static final class HumanByteCount extends Number {
         @Serial private static final long serialVersionUID = 1L;
 
         private final long bytes;
@@ -296,11 +296,6 @@ record SinkCountTableSnapshot(List<String> columns, List<Row> rows) {
         @Override
         public double doubleValue() {
             return bytes;
-        }
-
-        @Override
-        public int compareTo(HumanByteCount other) {
-            return Long.compare(bytes, other.bytes);
         }
 
         @Override

@@ -25,7 +25,7 @@ class SinkCountTableSnapshotTest {
     }
 
     @Test
-    void fileSnapshot_hasExactRowWidthsAndSortableNumericValues() {
+    void fileSnapshot_hasExactRowWidthsAndNumericByteValues() {
         FileExportStats.recordSuccess("traffic", 1_234L);
         FileExportStats.recordTrafficToolTypeSuccess("PROXY", 1_234L);
         FileExportStats.recordArtifactRegistration("traffic", 1_024L);

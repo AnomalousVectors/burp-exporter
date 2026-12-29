@@ -30,6 +30,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import ai.anomalousvectors.tools.burp.testutils.Reflect;
+import ai.anomalousvectors.tools.burp.utils.ExportStats;
+import ai.anomalousvectors.tools.burp.utils.FileExportStats;
 
 /** Verifies the production UI bindings without reading or replacing the workstation clipboard. */
 class CopyActionsTest {
@@ -143,21 +145,27 @@ class CopyActionsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"byIndexTable", "fileByIndexTable"})
-    void bothStatsTablesBindSelectedCellCopyToTheSharedOwner(String field) throws Exception {
+    void bothStatsTablesCopyRefreshedValuesForTheSelectedRow(String field) throws Exception {
         LinkedBlockingQueue<String> copied = new LinkedBlockingQueue<>();
         ClipboardCopy clipboard = new ClipboardCopy(contents -> copied.add(text(contents)));
+        ExportStats.resetForTests();
         StatsPanel panel = onEdt(() -> StatsPanel.withClipboard(clipboard));
         try {
             onEdt(() -> {
                 JTable table = Reflect.get(panel, field, JTable.class);
-                assertThat(table.getRowCount()).isGreaterThan(0);
-                table.setRowSelectionInterval(0, 0);
+                int total = table.getRowCount() - 1;
+                table.setRowSelectionInterval(total, total);
+                ExportStats.recordExported("traffic", 7);
+                FileExportStats.recordSuccess("traffic", 11);
+                Reflect.call(panel, "refreshDashboard");
                 table.getActionMap().get("copy").actionPerformed(new ActionEvent(table, 0, "copy"));
             });
-            assertThat(copied.poll(5, TimeUnit.SECONDS)).isNotEmpty();
+            String expected = field.equals("byIndexTable") ? "Total\t7\t" : "Total\t11\t";
+            assertThat(copied.poll(5, TimeUnit.SECONDS)).startsWith(expected).doesNotContain("\n");
         } finally {
             clipboard.close();
             onEdt(panel::removeNotify);
+            ExportStats.resetForTests();
         }
     }
 

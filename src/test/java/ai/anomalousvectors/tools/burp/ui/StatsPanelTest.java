@@ -29,8 +29,6 @@ import javax.swing.JPanel;
 import javax.swing.JTable;
 import javax.swing.JButton;
 import javax.swing.JToolTip;
-import javax.swing.RowSorter;
-import javax.swing.SortOrder;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.table.DefaultTableModel;
@@ -333,12 +331,43 @@ class StatsPanelTest {
     }
 
     @Test
-    void byIndexTable_hasNoDefaultActiveSortKey() {
-        StatsPanel panel = onEdt(StatsPanel::new);
-        JTable byIndexTable = JTable.class.cast(get(panel, "byIndexTable"));
-        RowSorter<? extends javax.swing.table.TableModel> sorter = byIndexTable.getRowSorter();
-        assertThat(sorter).isNotNull();
-        assertThat(sorter.getSortKeys()).isEmpty();
+    void countTablesKeepFixedRowOrderAndSelectionAcrossRefreshes() {
+        ExportStats.resetForTests();
+        try {
+            FileExportStats.recordArtifactRegistration("traffic", 1024);
+            StatsPanel panel = onEdt(StatsPanel::new);
+            for (String field : List.of("byIndexTable", "fileByIndexTable")) {
+                onEdt(() -> assertCountTableSelection(panel, field));
+            }
+        } finally {
+            ExportStats.resetForTests();
+        }
+    }
+
+    private static void assertCountTableSelection(StatsPanel panel, String field) {
+        JTable table = get(panel, field, JTable.class);
+        assertThat(table.getRowSorter()).isNull();
+        int total = table.getRowCount() - 1;
+        assertThat(table.getValueAt(total, 0)).isEqualTo("Total");
+        table.setRowSelectionInterval(total, total);
+        List<Integer> changes = new ArrayList<>();
+        table.getModel().addTableModelListener(event -> changes.add(event.getFirstRow()));
+        call(panel, "refreshDashboard");
+        assertThat(changes).isEmpty();
+        assertThat(table.getSelectedRows()).containsExactly(total);
+
+        table.addRowSelectionInterval(0, 1);
+        ExportStats.recordExported("traffic", 3);
+        FileExportStats.recordSuccess("traffic", 3);
+        call(panel, "refreshDashboard");
+        assertThat(changes).contains(total);
+        assertThat(table.getSelectedRows()).containsExactly(0, 1, total);
+        assertThat(table.getSelectionModel().getAnchorSelectionIndex()).isZero();
+        assertThat(table.getSelectionModel().getLeadSelectionIndex()).isEqualTo(1);
+        assertThat(table.getValueAt(total, 0)).isEqualTo("Total");
+        table.clearSelection();
+        call(panel, "refreshDashboard");
+        assertThat(table.getSelectedRows()).isEmpty();
     }
 
     @Test
@@ -383,7 +412,7 @@ class StatsPanelTest {
         // The trailing "Total" summary row is appended unconditionally; before it sits a block
         // of indented traffic-source sub-rows that are nested under the Traffic index row but
         // not part of the alphabetical group. Strip the indented block and the Total row, then
-        // verify the remaining index rows stay alphabetically sorted across rebuilds.
+        // verify the remaining index rows stay alphabetically sorted across refreshes.
         assertThat(allRows).isNotEmpty();
         assertThat(allRows.get(allRows.size() - 1)).isEqualTo("Total");
         List<String> indexRows = new ArrayList<>();
@@ -1713,33 +1742,6 @@ class StatsPanelTest {
         int refreshIntervalMs = Reflect.getStaticInt(StatsPanel.class, "REFRESH_INTERVAL_MS");
         int requiredPoints = (int) (chartWindowMs / refreshIntervalMs);
         assertThat(chartMaxPoints).isGreaterThanOrEqualTo(requiredPoints);
-    }
-
-    @Test
-    void mergedIndexTable_sortsNumericColumnsNumerically() {
-        StatsPanel panel = onEdt(StatsPanel::new);
-        JTable indexTable = JTable.class.cast(get(panel, "byIndexTable"));
-        DefaultTableModel indexModel = DefaultTableModel.class.cast(get(panel, "byIndexModel"));
-
-        onEdt(() -> {
-            indexModel.setRowCount(0);
-            indexModel.addRow(new Object[] { "Traffic", 3242L, 0, 0L, 0L, 0L, "154083", "-" });
-            indexModel.addRow(new Object[] { "Sitemap", 423L, 0, 0L, 0L, 0L, "-", "-" });
-            indexModel.addRow(new Object[] { "Findings", 505L, 0, 0L, 0L, 0L, "-", "-" });
-            indexTable.getRowSorter().setSortKeys(List.of(new RowSorter.SortKey(1, SortOrder.DESCENDING)));
-        });
-
-        // Numeric column 1 ("Docs Exported") sorts by long value, not lexicographically: with
-        // descending sort the row with 3242 sits above 505 even though its first digit is "3"
-        // and a string sort would place "5..." above "3...".
-        List<String> indexOrder = onEdt(() -> {
-            List<String> rows = new ArrayList<>();
-            for (int i = 0; i < indexTable.getRowCount(); i++) {
-                rows.add(String.valueOf(indexTable.getValueAt(i, 0)));
-            }
-            return rows;
-        });
-        assertThat(indexOrder).containsExactly("Traffic", "Findings", "Sitemap");
     }
 
     @Test

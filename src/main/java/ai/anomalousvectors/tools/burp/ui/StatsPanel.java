@@ -45,7 +45,6 @@ import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.JTableHeader;
 import javax.swing.table.TableColumnModel;
-import javax.swing.table.TableRowSorter;
 
 import org.jfree.chart.ChartFactory;
 import org.jfree.chart.ChartPanel;
@@ -916,7 +915,7 @@ public final class StatsPanel extends JPanel {
      *
      * <p>While {@link RuntimeConfig#isExportRunning()} is {@code true} every tick refreshes the
      * dashboard. While idle, only one in {@link #IDLE_REFRESH_SKIP_FACTOR} ticks runs, so the
-     * table-model rebuilds, formatters, and chart sampling that dominate the per-tick allocation
+     * table snapshots, formatters, and chart sampling that dominate the per-tick allocation
      * cost stop running on the 3 s base cadence and effectively drop to one per 15 s. The
      * counter resets to zero whenever a run resumes, so the next idle period starts with a fresh
      * "emit-the-first-tick" sample.</p>
@@ -1075,8 +1074,8 @@ public final class StatsPanel extends JPanel {
         }
         processMetrics.request();
 
-        rebuildByIndexTable();
-        rebuildFileByIndexTable();
+        applySinkCountSnapshot(byIndexModel, SinkCountTableSnapshot.database());
+        applySinkCountSnapshot(fileByIndexModel, SinkCountTableSnapshot.file());
         updateTablePreferredHeight(byIndexTable);
         updateTablePreferredHeight(fileByIndexTable);
         updateSectionVisibility();
@@ -1100,33 +1099,28 @@ public final class StatsPanel extends JPanel {
     }
 
     /**
-     * Rebuilds the merged search database counts table.
+     * Updates the fixed index, traffic-source and Total rows on the EDT.
      *
-     * <p>Row order is: index rows in alphabetical order, the Traffic row, traffic-source
-     * sub-rows directly under it (indented in the first column), then a Total row that
-     * aggregates only the index rows. Sub-rows show route-attributed Failures, Queued, Recovered
-     * Failures, Retry Drops, and Permanent Drops; Last Live Bulk / Last Error stay {@code "-"}
-     * because those are index-level only.</p>
+     * <p>Both snapshots use stable index and tool catalogs. Updating cells in place keeps
+     * Swing's row selection and keyboard anchor intact across refreshes.</p>
      */
-    private void rebuildByIndexTable() {
-        applySinkCountSnapshot(byIndexModel, SinkCountTableSnapshot.database());
-    }
-
-    /**
-     * Rebuilds the merged File counts table; mirrors {@link #rebuildByIndexTable} but uses
-     * the trimmed file schema. Queue / retry-drop / permanent-drop columns are omitted because
-     * file writes use bounded immediate retries rather than an asynchronous retry queue.
-     */
-    private void rebuildFileByIndexTable() {
-        applySinkCountSnapshot(fileByIndexModel, SinkCountTableSnapshot.file());
-    }
-
     private static void applySinkCountSnapshot(
             DefaultTableModel model,
             SinkCountTableSnapshot snapshot) {
-        model.setRowCount(0);
-        for (SinkCountTableSnapshot.Row row : snapshot.rows()) {
-            model.addRow(row.toSwingValues());
+        if (model.getRowCount() == 0) {
+            for (SinkCountTableSnapshot.Row row : snapshot.rows()) {
+                model.addRow(row.toSwingValues());
+            }
+            return;
+        }
+        for (int row = 0; row < snapshot.rows().size(); row++) {
+            List<Object> values = snapshot.rows().get(row).values();
+            for (int column = 0; column < values.size(); column++) {
+                Object value = values.get(column);
+                if (!value.equals(model.getValueAt(row, column))) {
+                    model.setValueAt(value, row, column);
+                }
+            }
         }
     }
 
@@ -1134,9 +1128,8 @@ public final class StatsPanel extends JPanel {
      * Builds a single per-sink card: a titled outer panel containing one merged counts table.
      *
      * <p>The card uses {@link BorderLayout} with the table column header + body in the
-     * {@code CENTER} slot. {@link CardCopySupport#attachCopyButton} stacks a Copy header
-     * above the column header so a single click captures the full TSV including index rows
-     * and indented traffic-source sub-rows.</p>
+     * {@code CENTER} slot. The shared Stats toolbar copies both enabled tables, including
+     * index rows and indented traffic-source sub-rows.</p>
      */
     private static JPanel createSinkCard(String cardTitle, String cardName, JTable table) {
         JPanel card = new JPanel(new BorderLayout(0, 0));
@@ -1249,7 +1242,6 @@ public final class StatsPanel extends JPanel {
     }
 
     private static JTable createStatsTable(DefaultTableModel model) {
-        model.setRowCount(0);
         JTable table = new JTable(model) {
             @Serial private static final long serialVersionUID = 1L;
 
@@ -1259,16 +1251,6 @@ public final class StatsPanel extends JPanel {
             }
         };
         table.setFillsViewportHeight(true);
-        table.setAutoCreateRowSorter(true);
-        if (table.getRowSorter() instanceof TableRowSorter<?> sorter) {
-            // Every column between the leading label and the trailing free-text "Last Error"
-            // holds a numeric or "-" sentinel; use the numeric comparator for all of them so the
-            // table stays sortable regardless of how many counters a given table exposes.
-            int lastNumericColumn = Math.max(1, table.getColumnCount() - 2);
-            for (int columnIndex = 1; columnIndex <= lastNumericColumn; columnIndex++) {
-                sorter.setComparator(columnIndex, StatsPanel::compareNumericCell);
-            }
-        }
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         table.setRowHeight(22);
         DefaultTableCellRenderer leftAligned = new DefaultTableCellRenderer();
@@ -1674,8 +1656,7 @@ public final class StatsPanel extends JPanel {
      * Returns the vertical pixels needed by one merged sink card body: the JTable column-header row
      * plus the JTable preferred body height.
      * {@link #updateTablePreferredHeight} keeps the table's preferred size aligned with row
-     * count, so this stays accurate across rebuilds (sub-rows added under the Traffic index
-     * row are counted just like any other row).
+     * count, including the source rows under the Traffic index.
      */
     private static int sinkCardBodyHeight(JTable table) {
         int header = table.getTableHeader() != null ? table.getTableHeader().getPreferredSize().height : 24;
@@ -2057,13 +2038,9 @@ public final class StatsPanel extends JPanel {
     }
 
     /**
-     * Sizes every column to fit its widest visible cell or header text. Column 0 (the label
-     * column) gets a comfortable minimum so source/index names like {@code Repeater existing}
-     * always fit, and every column has a generous max cap so a single long {@code Last Error}
-     * cannot blow the table beyond what the panel can render. When a cell still overflows the
-     * cap the default {@link DefaultTableCellRenderer} truncates the visible text with an
-     * ellipsis; the underlying model keeps the full string so {@link CardCopySupport#tableToTsv}
-     * still copies the complete error.
+     * Sizes each column to its widest cell or header, up to {@link #COLUMN_MAX_AUTO_WIDTH}.
+     * The renderer can truncate long errors with an ellipsis. Keyboard Copy reads the full
+     * value from the model.
      */
     private static void updateAllColumnWidths(JTable table) {
         if (table == null || table.getColumnCount() == 0) {
@@ -2078,9 +2055,7 @@ public final class StatsPanel extends JPanel {
     }
 
     /**
-     * Maximum width in pixels for any auto-fit column. Long error strings beyond this width
-     * fall back to ellipsis truncation in the cell, but the model still holds the full text so
-     * the per-table Copy button reproduces it verbatim.
+     * Maximum width in pixels for any auto-fit column.
      */
     private static final int COLUMN_MAX_AUTO_WIDTH = 800;
 
@@ -2115,41 +2090,6 @@ public final class StatsPanel extends JPanel {
         }
         int min = (columnIndex == 0) ? 120 : 60;
         return Math.clamp(widest + 18, min, COLUMN_MAX_AUTO_WIDTH);
-    }
-
-    private static int compareNumericCell(Object left, Object right) {
-        Long leftValue = toSortableLong(left);
-        Long rightValue = toSortableLong(right);
-        if (leftValue == null && rightValue == null) {
-            return 0;
-        }
-        if (leftValue == null) {
-            return -1;
-        }
-        if (rightValue == null) {
-            return 1;
-        }
-        return Long.compare(leftValue, rightValue);
-    }
-
-    private static Long toSortableLong(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number number) {
-            return number.longValue();
-        }
-        String text = value instanceof String stringValue
-                ? stringValue.trim()
-                : value.toString().trim();
-        if (text.isEmpty() || "-".equals(text)) {
-            return null;
-        }
-        try {
-            return Long.valueOf(text.indexOf(',') >= 0 ? text.replace(",", "") : text);
-        } catch (NumberFormatException ignored) {
-            return null;
-        }
     }
 
     private static void applyMiscStatTooltips(Map<String, List<Component>> sectionComponents) {
